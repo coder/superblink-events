@@ -1,19 +1,20 @@
 # Field filters
 
-An agent asks for only the events it wants by a field of their data: `base_branch`, `head_branch` or `conclusion`, in `events/poll`, `events/subscribe` and the [wait tool](wait-tool.md). Each filter is named after the data field it matches. A list means any of its values, and different filters must all match.
+An agent asks for only the events it wants by a field of their data: `base_branch`, `head_branch`, `conclusion` or `author_association`, in `events/poll`, `events/subscribe` and the [wait tool](wait-tool.md). Each filter is named after the data field it matches. A list means any of its values, and different filters must all match.
 
 ## Sub-features
 
-- `events/list` offers a filter only on a family whose data has the field: `ci.runs` takes `head_branch` and `conclusion`, `ci.jobs`, `ci.checks` and `ci.suites` take `conclusion`, and `pr.activity` takes `base_branch` and `head_branch`. `ci.statuses` and the exact types offer none. A null field, such as the `conclusion` of a job that has not completed, matches no value. A filter that the name does not offer, an empty list or a value that is not a list of strings is `InvalidParams` for a poll and for a subscribe, and the subscribe stores nothing.
+- `events/list` offers a filter only on a family whose data has the field: `ci.runs` takes `head_branch` and `conclusion`, `ci.jobs`, `ci.checks` and `ci.suites` take `conclusion`, `pr.activity` takes `base_branch`, `head_branch` and `author_association`, and `pr.reviews`, `pr.comments`, `pr.review_comments` and `pr.review_threads` take `author_association`. `ci.statuses` and the exact types offer none. A null field, such as the `conclusion` of a job that has not completed, matches no value. A filter that the name does not offer, an empty list or a value that is not a list of strings is `InvalidParams` for a poll and for a subscribe, and the subscribe stores nothing.
 - "CI failed on main" is `ci.runs` with `actions: ["completed"]`, `head_branch: ["main"]` and `conclusion: ["failure", "timed_out"]`. "Pull requests into main to review" is `pr.activity` with the actions that ask for a review and `base_branch: ["main"]`.
 - The store applies the filters before the page limit, so `maxEvents` and `hasMore` count only the matching events, a full page's cursor stands at its last matching event, and a webhook subscription is sent only them.
 - `head_branch` never matches a branch of a fork. `ci.runs` and `pr.activity` events carry `from_fork`, true when the head repository is another one or, for a pull request, a fork that was deleted, and the filter matches only events whose `from_fork` is false.
+- `author_association` is GitHub's value, copied as sent: that of the review's or the comment's author, of the comment that started a thread, and for `pr.activity` of the pull request's author, never the sender's. A payload without one stores no field. It is a hint, not a permission, as the payload schemas and `docs/security.md` say. Its items take only GitHub's eight values, so `member` is `InvalidParams` for a poll and a subscribe and a tool error for the wait tool, and an event stored before the field existed matches no value.
 - The subscription key sorts each list and drops repeats, so reordered or repeated values address the same subscription.
 - The wait tool takes the same filters. Each narrows only the names in `types` that offer it and leaves the others whole, as `actions` does, and a filter that no name in `types` offers is a tool error that names the families that do.
 
 ## How to get to it (user POV)
 
-As for [events/poll](events-poll.md), [events/subscribe](events-subscribe.md) and the [wait tool](wait-tool.md), with the filters in `arguments` (or in the tool's arguments). The test sends recorded GitHub payloads from `faucet/testdata`, edited to the branch and the conclusion that a case needs. octokit/webhooks records no payload from a fork, so the fork cases edit the head repository of a recorded one.
+As for [events/poll](events-poll.md), [events/subscribe](events-subscribe.md) and the [wait tool](wait-tool.md), with the filters in `arguments` (or in the tool's arguments). The test sends recorded GitHub payloads from `faucet/testdata`, edited to the branch, the conclusion or the `author_association` that a case needs. octokit/webhooks records no payload from a fork, so the fork cases edit the head repository of a recorded one.
 
 ## Driving it with e2e
 

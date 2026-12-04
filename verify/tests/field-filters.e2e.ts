@@ -15,6 +15,8 @@ interface Polled {
 interface Payload {
   workflow_run: Record<string, unknown>;
   pull_request: { base: Record<string, unknown>; head: Record<string, unknown> };
+  review: Record<string, unknown>;
+  comment: Record<string, unknown>;
 }
 
 // The recorded samples run CI on master and open the pull request from changes into master. run and pullRequest edit a
@@ -41,6 +43,20 @@ function runFromFork(payload: Payload): Payload {
 
 function pullRequestFrom(payload: Payload, repo: object | null): Payload {
   payload.pull_request.head.repo = repo;
+  return payload;
+}
+
+// The recorded review and comment are by the repository's OWNER. review and comment edit a sample so that GitHub
+// relates its author to the repository as association. The pull request of the review keeps its OWNER.
+function review(name: string, repoId: number, association: string): Payload {
+  const payload = recorded(name, repoId) as Payload;
+  payload.review.author_association = association;
+  return payload;
+}
+
+function comment(repoId: number, association: string): Payload {
+  const payload = recorded('issue_comment_created_on_pr', repoId) as Payload;
+  payload.comment.author_association = association;
   return payload;
 }
 
@@ -91,6 +107,21 @@ const USE_CASES: Record<string, UseCase> = {
     },
     seen: (data) => `${String(data.action)} into ${String(data.base_branch)}`,
     matched: ['opened into main', 'synchronize into main'],
+  },
+  'reviews by members': {
+    family: 'pr.reviews',
+    args: { author_association: ['MEMBER'] },
+    store: async (faucet, repoId) => {
+      const approved = await store(faucet, 'pull_request_review', review('pull_request_review_submitted', repoId, 'MEMBER'));
+      await store(faucet, 'pull_request_review', review('pull_request_review_submitted', repoId, 'NONE'));
+      await store(faucet, 'pull_request_review', review('pull_request_review_submitted', repoId, 'CONTRIBUTOR'));
+      await store(faucet, 'pull_request_review', recorded('pull_request_review_submitted', repoId));
+      const dismissed = await store(faucet, 'pull_request_review', review('pull_request_review_dismissed', repoId, 'MEMBER'));
+      await store(faucet, 'issue_comment', comment(repoId, 'MEMBER'));
+      return [approved, dismissed];
+    },
+    seen: (data) => `${String(data.state)} by ${String(data.author_association)}`,
+    matched: ['approved by MEMBER', 'dismissed by MEMBER'],
   },
 };
 
@@ -202,6 +233,8 @@ describe('field filters', () => {
       ['ci.run_completed', { head_branch: ['main'] }],
       ['ci.runs', { head_branch: [] }],
       ['ci.runs', { head_branch: 'main' }],
+      ['ci.runs', { author_association: ['MEMBER'] }],
+      ['pr.reviews', { author_association: ['member'] }],
     ] as const) {
       const label = `${name} ${JSON.stringify(args)}`;
       const polledReply = await poll(faucet, name, { repo, ...args }, { cursor: 'v2.0' });
@@ -234,5 +267,24 @@ describe('field filters', () => {
     const refused = await faucet.waitForEvents({ repo, types: ['ci.runs'], base_branch: ['main'], cursor: idle.cursor, timeout_s: 1 });
     expect(refused.isError).toBe(true);
     expect(refused.text).toContain('base_branch is a filter of none of the names in types, only of pr.activity');
+  });
+
+  test('an author_association filter takes only the values that GitHub sends, and keeps out the other authors', async ({ faucet }) => {
+    const repoId = newRepoId();
+    const repo = repoOf(repoId);
+    const idle = await faucet.waitForEvents({ repo, types: ['pr.reviews'], timeout_s: 1 });
+    await store(faucet, 'pull_request_review', review('pull_request_review_submitted', repoId, 'NONE'));
+    await store(faucet, 'pull_request_review', review('pull_request_review_submitted', repoId, 'MEMBER'));
+    await store(faucet, 'issue_comment', comment(repoId, 'NONE'));
+
+    const members = await faucet.waitForEvents({
+      repo, types: ['pr.reviews', 'pr.comments'], author_association: ['MEMBER'], cursor: idle.cursor, timeout_s: 5,
+    });
+    expect(members.isError).toBe(false);
+    expect(members.events?.map((e) => `${e.type} by ${String(e.data.author_association)}`)).toEqual(['pr.review_submitted by MEMBER']);
+
+    const lowercase = await faucet.waitForEvents({ repo, types: ['pr.reviews'], author_association: ['member'], cursor: idle.cursor, timeout_s: 1 });
+    expect(lowercase.isError, 'GitHub writes the values in capitals, so member is refused and does not match nothing').toBe(true);
+    expect(lowercase.text).toContain('author_association');
   });
 });
