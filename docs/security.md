@@ -32,7 +32,7 @@ One login can hold 10 waits open at once per process, and run 5 `events/poll` ca
 
 ## A review or a comment grants nothing
 
-On a public repository any GitHub account can review a pull request, `approved` included, and comment on it. So a review or comment event is no permission signal. The webhook signature proves that GitHub sent the event, not that its author may approve. Its `author_association` is a hint: a member of the organization whose membership is private can show as `CONTRIBUTOR` or `COLLABORATOR`, and an approval counts toward branch protection only from an account with write access. Before an agent merges or deploys on a review, it asks GitHub: the pull request's `reviewDecision`, or the author's permission from the collaborator permission API.
+On a public repository any GitHub account can review a pull request, `approved` included, and comment on it. So a review or comment event is no permission signal. The webhook signature proves that GitHub sent the event, not that its author may approve. Its `author_association` is a hint: a member of the organization whose membership is private can show as `"CONTRIBUTOR"` or `"COLLABORATOR"`, and an approval counts toward branch protection only from an account with write access. Before an agent merges or deploys on a review, it asks GitHub: the pull request's `reviewDecision`, or the author's permission from the collaborator permission API.
 
 ## Principals and scopes
 
