@@ -30,6 +30,10 @@ A GitHub rate-limit answer counts as a failed check that the caller can retry, n
 
 One login can hold 10 waits open at once per process, and run 5 `events/poll` calls at once, typed or raw names together. The call over either limit fails at once, and a poll over it gets `ResourceExhausted` with `data.limit` `polls`. Embedders can change them with `Deps.MaxWaitsPerLogin` and `Deps.MaxPollsPerLogin`. These limits hold per process, so the production deployment also limits each IP address at the edge (see the [firewall](deploy.md#firewall)).
 
+## A review or a comment grants nothing
+
+On a public repository any GitHub account can review a pull request, `approved` included, and comment on it. So a review or comment event is no permission signal. The webhook signature proves that GitHub sent the event, not that its author may approve. Its `author_association` is a hint: a member of the organization whose membership is private can show as `CONTRIBUTOR` or `COLLABORATOR`, and an approval counts toward branch protection only from an account with write access. Before an agent merges or deploys on a review, it asks GitHub: the pull request's `reviewDecision`, or the author's permission from the collaborator permission API.
+
 ## Principals and scopes
 
 A host that embeds Superblink Events tells it who calls. Its `PrincipalFrom` returns a `Principal` from `NewOAuthUser` (a user of a browser login), `NewService` (a service) or `NewPrincipal` (a GitHub user whose GitHub token `TokenAuthorizer` asks GitHub with, which holds every scope). The wait tool and `events/poll` need `events:read`, `events/subscribe` and `events/unsubscribe` need `events:subscribe`, and `events/list` needs none. A `Principal` built by hand, or one whose `Login` changed after a constructor built it, is no kind of caller: every method but `events/list` answers it `authentication required`.
