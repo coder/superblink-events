@@ -447,37 +447,39 @@ func (pr pullRequestHead) fields(data map[string]any) fields {
 
 type reviewPayload struct {
 	Review struct {
-		ID      int64  `json:"id"`
-		State   string `json:"state"`
-		User    user   `json:"user"`
-		HTMLURL string `json:"html_url"`
+		ID                int64  `json:"id"`
+		State             string `json:"state"`
+		User              user   `json:"user"`
+		AuthorAssociation string `json:"author_association"`
+		HTMLURL           string `json:"html_url"`
 	} `json:"review"`
 	PullRequest pullRequestHead `json:"pull_request"`
 	Sender      user            `json:"sender"`
 }
 
 func review(p reviewPayload) (fields, bool) {
-	return p.PullRequest.fields(withSender(map[string]any{
+	return p.PullRequest.fields(withAuthorAssociation(withSender(map[string]any{
 		"review_id":  p.Review.ID,
 		"state":      p.Review.State,
 		"user_login": p.Review.User.Login,
 		"html_url":   p.Review.HTMLURL,
-	}, p.Sender)), true
+	}, p.Sender), p.Review.AuthorAssociation)), true
 }
 
 type pullRequestPayload struct {
 	Number      int32   `json:"number"`
 	Repository  repoRef `json:"repository"`
 	PullRequest struct {
-		HTMLURL        string    `json:"html_url"`
-		Title          string    `json:"title"`
-		State          string    `json:"state"`
-		Draft          bool      `json:"draft"`
-		Merged         bool      `json:"merged"`
-		MergeCommitSHA *string   `json:"merge_commit_sha"`
-		User           user      `json:"user"`
-		Head           branchRef `json:"head"`
-		Base           branchRef `json:"base"`
+		HTMLURL           string    `json:"html_url"`
+		Title             string    `json:"title"`
+		State             string    `json:"state"`
+		Draft             bool      `json:"draft"`
+		Merged            bool      `json:"merged"`
+		MergeCommitSHA    *string   `json:"merge_commit_sha"`
+		User              user      `json:"user"`
+		AuthorAssociation string    `json:"author_association"`
+		Head              branchRef `json:"head"`
+		Base              branchRef `json:"base"`
 	} `json:"pull_request"`
 	Sender user `json:"sender"`
 	// The fields below come with some actions only.
@@ -512,7 +514,7 @@ type pullRequestExtra func(p pullRequestPayload, data map[string]any)
 func pullRequest(extras ...pullRequestExtra) func(pullRequestPayload) (fields, bool) {
 	return func(p pullRequestPayload) (fields, bool) {
 		pr := p.PullRequest
-		data := withSender(map[string]any{
+		data := withAuthorAssociation(withSender(map[string]any{
 			"html_url":     pr.HTMLURL,
 			"title":        pr.Title,
 			"state":        pr.State,
@@ -522,7 +524,7 @@ func pullRequest(extras ...pullRequestExtra) func(pullRequestPayload) (fields, b
 			"head_branch":  pr.Head.Ref,
 			"from_fork":    pr.Head.Repo == nil || pr.Head.Repo.ID != p.Repository.ID,
 			"author_login": pr.User.Login,
-		}, p.Sender)
+		}, p.Sender), pr.AuthorAssociation)
 		for _, extra := range extras {
 			extra(p, data)
 		}
@@ -571,6 +573,16 @@ func withSender(data map[string]any, sender user) map[string]any {
 	return data
 }
 
+// withAuthorAssociation adds how GitHub relates the author to the repository.
+// A payload without one leaves the field out, as an event stored before the
+// field existed has it, instead of an empty value that GitHub never sends.
+func withAuthorAssociation(data map[string]any, association string) map[string]any {
+	if association != "" {
+		data["author_association"] = association
+	}
+	return data
+}
+
 type issueCommentPayload struct {
 	Issue struct {
 		Number int32 `json:"number"`
@@ -578,9 +590,10 @@ type issueCommentPayload struct {
 		PullRequest *struct{} `json:"pull_request"`
 	} `json:"issue"`
 	Comment struct {
-		ID      int64  `json:"id"`
-		User    user   `json:"user"`
-		HTMLURL string `json:"html_url"`
+		ID                int64  `json:"id"`
+		User              user   `json:"user"`
+		AuthorAssociation string `json:"author_association"`
+		HTMLURL           string `json:"html_url"`
 	} `json:"comment"`
 	Sender user `json:"sender"`
 }
@@ -591,42 +604,44 @@ func issueComment(p issueCommentPayload) (fields, bool) {
 	}
 	return fields{
 		prs: []int32{p.Issue.Number},
-		data: withSender(map[string]any{
+		data: withAuthorAssociation(withSender(map[string]any{
 			"comment_id": p.Comment.ID,
 			"user_login": p.Comment.User.Login,
 			"html_url":   p.Comment.HTMLURL,
-		}, p.Sender),
+		}, p.Sender), p.Comment.AuthorAssociation),
 	}, true
 }
 
 type reviewCommentPayload struct {
 	Comment struct {
-		ID       int64  `json:"id"`
-		ReviewID int64  `json:"pull_request_review_id"`
-		User     user   `json:"user"`
-		HTMLURL  string `json:"html_url"`
+		ID                int64  `json:"id"`
+		ReviewID          int64  `json:"pull_request_review_id"`
+		User              user   `json:"user"`
+		AuthorAssociation string `json:"author_association"`
+		HTMLURL           string `json:"html_url"`
 	} `json:"comment"`
 	PullRequest pullRequestHead `json:"pull_request"`
 	Sender      user            `json:"sender"`
 }
 
 func reviewComment(p reviewCommentPayload) (fields, bool) {
-	return p.PullRequest.fields(withSender(map[string]any{
+	return p.PullRequest.fields(withAuthorAssociation(withSender(map[string]any{
 		"comment_id": p.Comment.ID,
 		"review_id":  p.Comment.ReviewID,
 		"user_login": p.Comment.User.Login,
 		"html_url":   p.Comment.HTMLURL,
-	}, p.Sender)), true
+	}, p.Sender), p.Comment.AuthorAssociation)), true
 }
 
 type reviewThreadPayload struct {
 	Thread struct {
 		NodeID   string `json:"node_id"`
 		Comments []struct {
-			ID          int64  `json:"id"`
-			InReplyToID *int64 `json:"in_reply_to_id"`
-			User        user   `json:"user"`
-			HTMLURL     string `json:"html_url"`
+			ID                int64  `json:"id"`
+			InReplyToID       *int64 `json:"in_reply_to_id"`
+			User              user   `json:"user"`
+			AuthorAssociation string `json:"author_association"`
+			HTMLURL           string `json:"html_url"`
 		} `json:"comments"`
 	} `json:"thread"`
 	PullRequest pullRequestHead `json:"pull_request"`
@@ -649,6 +664,7 @@ func reviewThread(p reviewThreadPayload) (fields, bool) {
 		if c.InReplyToID == nil {
 			data["user_login"] = c.User.Login
 			data["html_url"] = c.HTMLURL
+			withAuthorAssociation(data, c.AuthorAssociation)
 			break
 		}
 	}

@@ -106,8 +106,9 @@ type waitRequest struct {
 }
 
 // waitInputSchema is the schema that the SDK infers from waitInput, with all
-// held to true, repos to one repository at least and every list to
-// maxListItems, as the inputSchema of every event name holds them.
+// held to true, repos to one repository at least, every list to maxListItems
+// and a field filter with values to them, as the inputSchema of every event
+// name holds them.
 func waitInputSchema() *jsonschema.Schema {
 	schema, err := jsonschema.For[waitInput](nil)
 	if err != nil {
@@ -118,6 +119,11 @@ func waitInputSchema() *jsonschema.Schema {
 	for _, property := range schema.Properties {
 		if property.Type == "array" || slices.Contains(property.Types, "array") {
 			property.MaxItems = jsonschema.Ptr(maxListItems)
+		}
+	}
+	for _, f := range fieldFilters {
+		for _, value := range f.values {
+			schema.Properties[f.name].Items.Enum = append(schema.Properties[f.name].Items.Enum, value)
 		}
 	}
 	return schema

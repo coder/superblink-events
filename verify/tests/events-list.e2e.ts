@@ -15,8 +15,15 @@ const fieldFilters: Record<string, string[]> = {
   'ci.jobs': ['conclusion'],
   'ci.checks': ['conclusion'],
   'ci.suites': ['conclusion'],
-  'pr.activity': ['base_branch', 'head_branch'],
+  'pr.activity': ['author_association', 'base_branch', 'head_branch'],
+  'pr.reviews': ['author_association'],
+  'pr.comments': ['author_association'],
+  'pr.review_comments': ['author_association'],
+  'pr.review_threads': ['author_association'],
 };
+// GITHUB_AUTHOR_ASSOCIATIONS are the values of author-association in GitHub's REST API description
+// (github/rest-api-description). The author_association filter takes these only, and the other filters any string.
+const GITHUB_AUTHOR_ASSOCIATIONS = ['COLLABORATOR', 'CONTRIBUTOR', 'FIRST_TIMER', 'FIRST_TIME_CONTRIBUTOR', 'MANNEQUIN', 'MEMBER', 'NONE', 'OWNER'];
 const WEBHOOK_UNSUPPORTED = {
   code: -32026,
   message: 'webhook delivery is not supported by this server',
@@ -85,6 +92,12 @@ describe('events list', () => {
         (families.includes(event.name) ? ['actions', ...properties, ...filters] : properties).sort(),
       );
       expect(Object.keys(event.payloadSchema.properties), `${event.name} filters fields of its data`).toEqual(expect.arrayContaining(filters));
+      for (const filter of filters) {
+        const items = (event.inputSchema.properties[filter] as { items: { type: string; enum?: string[] } }).items;
+        expect(items, `${event.name} ${filter} items`).toEqual(
+          filter === 'author_association' ? { type: 'string', enum: GITHUB_AUTHOR_ASSOCIATIONS } : { type: 'string' },
+        );
+      }
       expect(event.inputSchema.required, `${event.name} names its target with repo, owner or all, so it requires none`).toBeUndefined();
       expect(event.payloadSchema.type, `${event.name} payloadSchema`).toBe('object');
       expect(Object.keys(event.payloadSchema.properties).includes('head_sha'), `${event.name} payloadSchema head_sha`).toBe(hasHeadCommit);

@@ -24,17 +24,18 @@ func fixture(t *testing.T, name string) []byte {
 // every octokit sample of the event shows, and the extras of its action.
 func helloWorldPR(state string, merged bool, extras map[string]any) string {
 	data := map[string]any{
-		"html_url":     "https://github.com/Codertocat/Hello-World/pull/2",
-		"title":        "Update the README with new information.",
-		"state":        state,
-		"draft":        false,
-		"merged":       merged,
-		"base_branch":  "master",
-		"head_branch":  "changes",
-		"from_fork":    false,
-		"author_login": "Codertocat",
-		"sender_login": "Codertocat",
-		"sender_id":    21031067,
+		"html_url":           "https://github.com/Codertocat/Hello-World/pull/2",
+		"title":              "Update the README with new information.",
+		"state":              state,
+		"draft":              false,
+		"merged":             merged,
+		"base_branch":        "master",
+		"head_branch":        "changes",
+		"from_fork":          false,
+		"author_login":       "Codertocat",
+		"author_association": "OWNER",
+		"sender_login":       "Codertocat",
+		"sender_id":          21031067,
 	}
 	maps.Copy(data, extras)
 	b, err := json.Marshal(data)
@@ -177,7 +178,7 @@ func TestNormalize(t *testing.T) {
 			wantRepo: 186853002,
 			wantPRs:  []int32{2},
 			wantSHA:  "ec26c3e57ca3a959ca5aad62de7213c562f8c821",
-			wantData: `{"review_id":237895671,"state":"approved","user_login":"Codertocat","html_url":"https://github.com/Codertocat/Hello-World/pull/2#pullrequestreview-237895671","sender_login":"Codertocat","sender_id":21031067}`,
+			wantData: `{"review_id":237895671,"state":"approved","user_login":"Codertocat","author_association":"OWNER","html_url":"https://github.com/Codertocat/Hello-World/pull/2#pullrequestreview-237895671","sender_login":"Codertocat","sender_id":21031067}`,
 		},
 		{
 			name:     "ReviewDismissed",
@@ -187,7 +188,7 @@ func TestNormalize(t *testing.T) {
 			wantRepo: 186853002,
 			wantPRs:  []int32{2},
 			wantSHA:  "ec26c3e57ca3a959ca5aad62de7213c562f8c821",
-			wantData: `{"review_id":237895671,"state":"dismissed","user_login":"Codertocat","html_url":"https://github.com/Codertocat/Hello-World/pull/2#pullrequestreview-237895671","sender_login":"Codertocat","sender_id":21031067}`,
+			wantData: `{"review_id":237895671,"state":"dismissed","user_login":"Codertocat","author_association":"OWNER","html_url":"https://github.com/Codertocat/Hello-World/pull/2#pullrequestreview-237895671","sender_login":"Codertocat","sender_id":21031067}`,
 		},
 		{
 			name:     "PullRequestClosedUnmerged",
@@ -280,7 +281,7 @@ func TestNormalize(t *testing.T) {
 			wantRepo: 186853002,
 			wantPRs:  []int32{1},
 			wantSHA:  "",
-			wantData: `{"comment_id":492700400,"user_login":"Codertocat","html_url":"https://github.com/Codertocat/Hello-World/issues/1#issuecomment-492700400","sender_login":"Codertocat","sender_id":21031067}`,
+			wantData: `{"comment_id":492700400,"user_login":"Codertocat","author_association":"OWNER","html_url":"https://github.com/Codertocat/Hello-World/issues/1#issuecomment-492700400","sender_login":"Codertocat","sender_id":21031067}`,
 		},
 		{
 			name:     "CommentDeletedOnPullRequest",
@@ -290,7 +291,7 @@ func TestNormalize(t *testing.T) {
 			wantRepo: 186853002,
 			wantPRs:  []int32{1},
 			wantSHA:  "",
-			wantData: `{"comment_id":492700400,"user_login":"Codertocat","html_url":"https://github.com/Codertocat/Hello-World/issues/1#issuecomment-492700400","sender_login":"Codertocat","sender_id":21031067}`,
+			wantData: `{"comment_id":492700400,"user_login":"Codertocat","author_association":"OWNER","html_url":"https://github.com/Codertocat/Hello-World/issues/1#issuecomment-492700400","sender_login":"Codertocat","sender_id":21031067}`,
 		},
 		{
 			name:     "ReviewCommentCreated",
@@ -300,7 +301,7 @@ func TestNormalize(t *testing.T) {
 			wantRepo: 186853002,
 			wantPRs:  []int32{2},
 			wantSHA:  "ec26c3e57ca3a959ca5aad62de7213c562f8c821",
-			wantData: `{"comment_id":284312630,"review_id":237895671,"user_login":"Codertocat","html_url":"https://github.com/Codertocat/Hello-World/pull/2#discussion_r284312630","sender_login":"Codertocat","sender_id":21031067}`,
+			wantData: `{"comment_id":284312630,"review_id":237895671,"user_login":"Codertocat","author_association":"OWNER","html_url":"https://github.com/Codertocat/Hello-World/pull/2#discussion_r284312630","sender_login":"Codertocat","sender_id":21031067}`,
 		},
 		{
 			name:     "ReviewThreadResolved",
@@ -310,7 +311,7 @@ func TestNormalize(t *testing.T) {
 			wantRepo: 186853002,
 			wantPRs:  []int32{2},
 			wantSHA:  "ec26c3e57ca3a959ca5aad62de7213c562f8c821",
-			wantData: `{"thread_node_id":"PRRT_kwDOFd42Pc4rQOUv","comment_ids":[284312630],"user_login":"Codertocat","html_url":"https://github.com/Codertocat/Hello-World/pull/2#discussion_r284312630","sender_login":"Codertocat","sender_id":21031067}`,
+			wantData: `{"thread_node_id":"PRRT_kwDOFd42Pc4rQOUv","comment_ids":[284312630],"user_login":"Codertocat","author_association":"OWNER","html_url":"https://github.com/Codertocat/Hello-World/pull/2#discussion_r284312630","sender_login":"Codertocat","sender_id":21031067}`,
 		},
 	}
 	for _, tt := range tests {
@@ -380,6 +381,30 @@ func TestNormalizeReadsTheDocumentedFieldsThatNoSampleRecords(t *testing.T) {
 			require.NotNil(t, ev)
 			require.Equal(t, tc.wantType, ev.Type)
 			require.JSONEq(t, helloWorldPR("open", false, tc.want), string(ev.Data))
+		})
+	}
+}
+
+func TestNormalizeLeavesOutAnAuthorAssociationThatThePayloadLacks(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct{ event, fixture string }{
+		{"pull_request", "pull_request_opened"},
+		{"pull_request_review", "pull_request_review_submitted"},
+		{"issue_comment", "issue_comment_created_on_pr"},
+		{"pull_request_review_comment", "pull_request_review_comment_created"},
+		{"pull_request_review_thread", "pull_request_review_thread_resolved"},
+	} {
+		t.Run(tc.event, func(t *testing.T) {
+			t.Parallel()
+
+			ev, err := faucet.Normalize(tc.event, mutate(t, tc.fixture, authoredAs(t, tc.event, "")), "delivery-1")
+			require.NoError(t, err)
+			require.NotNil(t, ev)
+			var data map[string]any
+			require.NoError(t, json.Unmarshal(ev.Data, &data))
+			require.Contains(t, data, "sender_login")
+			require.NotContains(t, data, "author_association", "no value is stored for an author_association that GitHub did not send")
 		})
 	}
 }

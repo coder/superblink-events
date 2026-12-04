@@ -29,6 +29,9 @@ type family struct {
 	// properties are the payload properties of the family's data, written as
 	// a JSON object.
 	properties string
+	// author names the data field of the account whose author_association the
+	// data carries. It is empty when the data carries none.
+	author string
 	// actions are GitHub's action words in sorted order, and types holds the
 	// stored type of each. Both are filled from rules.
 	actions []string
@@ -158,9 +161,10 @@ var families = []*family{
 	},
 	{
 		name:        "pr.activity",
+		author:      "author_login",
 		githubEvent: "pull_request",
 		description: "Pull requests: every action of GitHub's pull_request event, for example opened, synchronize, labeled or closed.",
-		filters:     []string{"base_branch", "head_branch"},
+		filters:     []string{"base_branch", "head_branch", "author_association"},
 		properties: `{
     "merged": {"type": "boolean"},
     "merge_commit_sha": {"type": ["string", "null"], "description": "The merge commit, in closed events only. When the pull request closed unmerged it is the test-merge commit of GitHub or null, so it does not mean the pull request merged. Read merged."},
@@ -185,11 +189,13 @@ var families = []*family{
 	},
 	{
 		name:        "pr.reviews",
+		author:      "user_login",
 		githubEvent: "pull_request_review",
 		description: "Reviews on a pull request that were submitted, edited or dismissed.",
+		filters:     []string{"author_association"},
 		properties: `{
     "review_id": {"type": "integer"},
-    "state": {"type": "string", "description": "The review state, for example approved, changes_requested, commented or dismissed."},
+    "state": {"type": "string", "description": "The review state, for example approved, changes_requested, commented or dismissed. On a public repository any GitHub account can submit approved."},
     "user_login": {"type": "string", "description": "The author of the review."},
     "html_url": {"type": "string"},
     "sender_login": {"type": "string", "description": "The account that made the change."},
@@ -198,9 +204,11 @@ var families = []*family{
 	},
 	{
 		name:        "pr.comments",
+		author:      "user_login",
 		githubEvent: "issue_comment",
 		description: "Comments in the conversation of a pull request that were created, edited or deleted. GitHub names no head commit in these events, so filter by pr and not by sha.",
 		noHeadSHA:   true,
+		filters:     []string{"author_association"},
 		properties: `{
     "comment_id": {"type": "integer"},
     "user_login": {"type": "string", "description": "The author of the comment."},
@@ -211,8 +219,10 @@ var families = []*family{
 	},
 	{
 		name:        "pr.review_comments",
+		author:      "user_login",
 		githubEvent: "pull_request_review_comment",
 		description: "Comments on the diff of a pull request that were created, edited or deleted. Each belongs to a review.",
+		filters:     []string{"author_association"},
 		properties: `{
     "comment_id": {"type": "integer"},
     "review_id": {"type": "integer", "description": "The review that the comment belongs to."},
@@ -224,8 +234,10 @@ var families = []*family{
 	},
 	{
 		name:        "pr.review_threads",
+		author:      "user_login",
 		githubEvent: "pull_request_review_thread",
 		description: "Threads of review comments on a pull request that were resolved or unresolved.",
+		filters:     []string{"author_association"},
 		properties: `{
     "thread_node_id": {"type": "string", "description": "The GraphQL node ID of the thread, its only ID in the payload."},
     "comment_ids": {"type": "array", "items": {"type": "integer"}, "description": "The review comments in the thread."},
@@ -245,6 +257,9 @@ type fieldFilter struct {
 	// requireFalse names a boolean data field that must be false for an event
 	// to pass, as well. An event without the field does not pass.
 	requireFalse string
+	// values, when set, are the only values that the filter takes, so a value
+	// that the field never holds is refused instead of matching nothing.
+	values []string
 }
 
 var fieldFilters = []fieldFilter{
@@ -255,22 +270,49 @@ var fieldFilters = []fieldFilter{
 		requireFalse: "from_fork",
 	},
 	{name: "conclusion", description: "Only events whose conclusion is one of these, for example failure or timed_out. An event whose conclusion is null, one that has not completed, never matches."},
+	{
+		name:        "author_association",
+		description: "Only events whose author_association is one of these. It cuts noise from accounts that have no tie to the repository, and it is not a permission check. An event stored before the field existed has no value, so it never matches.",
+		values:      authorAssociations,
+	},
+}
+
+// authorAssociations are the values of author_association that GitHub
+// documents: the author-association schema of its REST API description
+// (github/rest-api-description), which webhooks send as they are.
+var authorAssociations = []string{"COLLABORATOR", "CONTRIBUTOR", "FIRST_TIMER", "FIRST_TIME_CONTRIBUTOR", "MANNEQUIN", "MEMBER", "NONE", "OWNER"}
+
+// authorAssociationProperty is the payload property author_association of a
+// family whose data names the author in the field author.
+func authorAssociationProperty(author string) map[string]any {
+	return map[string]any{
+		"type": "string",
+		"description": "How GitHub related " + author + " to the repository when it sent the event: " + strings.Join(authorAssociations, ", ") + ". " +
+			"A hint, not a permission. On a public repository any GitHub account can review, approved included, or comment. " +
+			"A member of the organization whose membership is private can show as CONTRIBUTOR or COLLABORATOR. " +
+			"An approval counts toward branch protection only from an account with write access. " +
+			"Check GitHub before you act on it: the reviewDecision of the pull request, or the collaborator permission API.",
+	}
 }
 
 // fieldArguments are the field filters of the arguments, by the name of their
 // data field. A list means any of its values.
 type fieldArguments struct {
-	BaseBranch []string `json:"base_branch,omitempty" jsonschema:"only events whose base_branch, the branch that a pull request merges into, is one of these"`
-	HeadBranch []string `json:"head_branch,omitempty" jsonschema:"only events whose head_branch is one of these branches of the repository; a branch of a fork never matches"`
-	Conclusion []string `json:"conclusion,omitempty" jsonschema:"only events whose conclusion is one of these, such as failure or timed_out"`
+	BaseBranch        []string `json:"base_branch,omitempty" jsonschema:"only events whose base_branch, the branch that a pull request merges into, is one of these"`
+	HeadBranch        []string `json:"head_branch,omitempty" jsonschema:"only events whose head_branch is one of these branches of the repository; a branch of a fork never matches"`
+	Conclusion        []string `json:"conclusion,omitempty" jsonschema:"only events whose conclusion is one of these, such as failure or timed_out"`
+	AuthorAssociation []string `json:"author_association,omitempty" jsonschema:"only events whose author_association, how GitHub relates the author to the repository, is one of these; a hint that cuts noise, not a permission check"`
 }
 
 func (a fieldArguments) byName() map[string][]string {
-	return map[string][]string{"base_branch": a.BaseBranch, "head_branch": a.HeadBranch, "conclusion": a.Conclusion}
+	return map[string][]string{"base_branch": a.BaseBranch, "head_branch": a.HeadBranch, "conclusion": a.Conclusion, "author_association": a.AuthorAssociation}
 }
 
 func (a fieldArguments) canonical() fieldArguments {
-	return fieldArguments{BaseBranch: sortedSet(a.BaseBranch), HeadBranch: sortedSet(a.HeadBranch), Conclusion: sortedSet(a.Conclusion)}
+	return fieldArguments{
+		BaseBranch: sortedSet(a.BaseBranch), HeadBranch: sortedSet(a.HeadBranch), Conclusion: sortedSet(a.Conclusion),
+		AuthorAssociation: sortedSet(a.AuthorAssociation),
+	}
 }
 
 // fieldFilters is the store's form of the arguments. typesOf gives the stored
@@ -340,7 +382,7 @@ const maxListItems = 100
 // as the inputSchema holds a list argument to. A subscription stored before
 // the limit can hold more.
 func (a pollArguments) withinLimits() bool {
-	for _, list := range [][]string{a.Repos, a.Actions, a.BaseBranch, a.HeadBranch, a.Conclusion} {
+	for _, list := range [][]string{a.Repos, a.Actions, a.BaseBranch, a.HeadBranch, a.Conclusion, a.AuthorAssociation} {
 		if len(list) > maxListItems {
 			return false
 		}
@@ -385,12 +427,17 @@ func argumentsSchema(f *family, actions, filters []string) json.RawMessage {
 		}
 	}
 	for _, name := range filters {
+		filter := lookupFieldFilter(name)
+		items := map[string]any{"type": "string"}
+		if filter.values != nil {
+			items["enum"] = filter.values
+		}
 		properties[name] = map[string]any{
 			"type":        "array",
 			"minItems":    1,
 			"maxItems":    maxListItems,
-			"items":       map[string]any{"type": "string"},
-			"description": lookupFieldFilter(name).description,
+			"items":       items,
+			"description": filter.description,
 		}
 	}
 	return marshalRaw(map[string]any{"type": "object", "properties": properties, "additionalProperties": false})
@@ -493,14 +540,15 @@ func payloadSchemaOf(f *family, types, actions, required []string, frozenPropert
 	if !f.noHeadSHA {
 		properties["head_sha"] = headSHAProperty
 	}
-	for _, own := range []string{f.properties, cmp.Or(frozenProperties, "{}")} {
-		var object map[string]json.RawMessage
-		if err := json.Unmarshal([]byte(own), &object); err != nil {
-			panic(fmt.Sprintf("payload properties of %s: %v", f.name, err))
-		}
-		for name, property := range object {
-			properties[name] = property
-		}
+	for name, property := range ownProperties(f) {
+		properties[name] = property
+	}
+	var frozen map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(cmp.Or(frozenProperties, "{}")), &frozen); err != nil {
+		panic(fmt.Sprintf("payload properties of %s: %v", f.name, err))
+	}
+	for name, property := range frozen {
+		properties[name] = property
 	}
 	schema := marshalRaw(map[string]any{"type": "object", "properties": properties, "required": required})
 	mustResolve(string(schema))
@@ -604,12 +652,25 @@ func lookupFieldFilter(name string) fieldFilter {
 }
 
 func hasProperty(f *family, name string) bool {
+	_, ok := ownProperties(f)[name]
+	return ok
+}
+
+// ownProperties are the payload properties of the family's data: those that
+// it writes and, when its data names an author, author_association.
+func ownProperties(f *family) map[string]any {
 	var own map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(f.properties), &own); err != nil {
 		panic(fmt.Sprintf("payload properties of %s: %v", f.name, err))
 	}
-	_, ok := own[name]
-	return ok
+	properties := make(map[string]any, len(own)+1)
+	for name, property := range own {
+		properties[name] = property
+	}
+	if f.author != "" {
+		properties["author_association"] = authorAssociationProperty(f.author)
+	}
+	return properties
 }
 
 func mustResolve(schema string) *jsonschema.Resolved {

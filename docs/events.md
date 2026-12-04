@@ -17,11 +17,11 @@ flowchart LR
 | `ci.checks` | `completed`, `created` | `conclusion` |
 | `ci.suites` | `completed` | `conclusion` |
 | `ci.statuses` | `error`, `failure`, `pending`, `success` | none |
-| `pr.activity` | `assigned`, `auto_merge_disabled`, `auto_merge_enabled`, `closed`, `converted_to_draft`, `demilestoned`, `dequeued`, `edited`, `enqueued`, `labeled`, `locked`, `milestoned`, `opened`, `ready_for_review`, `reopened`, `review_request_removed`, `review_requested`, `synchronize`, `unassigned`, `unlabeled`, `unlocked` | `base_branch`, `head_branch` |
-| `pr.reviews` | `dismissed`, `edited`, `submitted` | none |
-| `pr.comments` | `created`, `deleted`, `edited` | none |
-| `pr.review_comments` | `created`, `deleted`, `edited` | none |
-| `pr.review_threads` | `resolved`, `unresolved` | none |
+| `pr.activity` | `assigned`, `auto_merge_disabled`, `auto_merge_enabled`, `closed`, `converted_to_draft`, `demilestoned`, `dequeued`, `edited`, `enqueued`, `labeled`, `locked`, `milestoned`, `opened`, `ready_for_review`, `reopened`, `review_request_removed`, `review_requested`, `synchronize`, `unassigned`, `unlabeled`, `unlocked` | `base_branch`, `head_branch`, `author_association` |
+| `pr.reviews` | `dismissed`, `edited`, `submitted` | `author_association` |
+| `pr.comments` | `created`, `deleted`, `edited` | `author_association` |
+| `pr.review_comments` | `created`, `deleted`, `edited` | `author_association` |
+| `pr.review_threads` | `resolved`, `unresolved` | `author_association` |
 <!-- END generated:event-actions -->
 
 ## Families and exact types
@@ -70,11 +70,12 @@ A family also takes filters named after a field of its data, so an agent wakes o
 - "Pull requests into main to review" is `pr.activity` with `actions: ["opened", "reopened", "ready_for_review", "synchronize"]` and `base_branch: ["main"]`.
 - A field that is null passes no value, so a `conclusion` filter matches no run, job or check that has not completed.
 - `head_branch` never matches a branch of a fork, because a fork's `main` is not this repository's. It matches only events whose `from_fork` is false, so an event stored before `from_fork` existed matches none.
+- `author_association` cuts the noise of accounts with no tie to the repository, such as `"NONE"`, and grants nothing: GitHub's value is a hint, not a permission (see [security](security.md#a-review-or-a-comment-grants-nothing)). A member of the organization whose membership is private can show as `"CONTRIBUTOR"`, so a `"MEMBER"` filter can miss them. It takes only GitHub's values, in capitals as GitHub sends them, and an event stored before the field existed matches none.
 - The store applies the filters before it cuts a page, so `maxEvents`, `hasMore`, the cursor and the 100 deliveries that a subscription may hold count only the events that match. It reads the `data` of the rows that the target and the cursor select, with no index of its own, and one read looks at no more than 50000 events of the target. A poll that stopped there before the newest event says `hasMore`, also when it found nothing, and its cursor goes on from there. A wait reads on through the windows without sleeping.
 
 ## What an event carries
 
-A typed event carries enough to route it and to fetch the rest from GitHub, and no free text: no pull request, comment or review body, no `changes`, no log, step output or commit message, and no status description. A `pr.activity` event does carry short names: the title, the branches, a label or a milestone. Each `payloadSchema` lists every field. `pr.comments` events carry no head SHA, because GitHub names no head commit in a comment. `ci.jobs` and `ci.statuses` events name no pull request, so their `prs` is empty and they take no `pr` argument.
+A typed event carries enough to route it and to fetch the rest from GitHub, and no free text: no pull request, comment or review body, no `changes`, no log, step output or commit message, and no status description. A `pr.activity` event does carry short names: the title, the branches, a label or a milestone. Each `payloadSchema` lists every field. `pr.comments` events carry no head SHA, because GitHub names no head commit in a comment. `ci.jobs` and `ci.statuses` events name no pull request, so their `prs` is empty and they take no `pr` argument. Review, comment and thread events carry GitHub's `author_association` of their author, and `pr.activity` events that of the pull request's author. It is a hint, not a permission.
 
 ## Raw events
 
