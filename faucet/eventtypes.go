@@ -29,6 +29,9 @@ type family struct {
 	// properties are the payload properties of the family's data, written as
 	// a JSON object.
 	properties string
+	// author names the data field of the account whose author_association the
+	// data carries. It is empty when the data carries none.
+	author string
 	// actions are GitHub's action words in sorted order, and types holds the
 	// stored type of each. Both are filled from rules.
 	actions []string
@@ -158,6 +161,7 @@ var families = []*family{
 	},
 	{
 		name:        "pr.activity",
+		author:      "author_login",
 		githubEvent: "pull_request",
 		description: "Pull requests: every action of GitHub's pull_request event, for example opened, synchronize, labeled or closed.",
 		filters:     []string{"base_branch", "head_branch", "author_association"},
@@ -172,7 +176,6 @@ var families = []*family{
     "head_branch": {"type": "string", "description": "The branch that holds the changes."},
     "from_fork": {"type": "boolean", "description": "True when head_branch is a branch of another repository, a fork, or of a fork that was deleted. A head_branch filter never matches the event then."},
     "author_login": {"type": "string", "description": "The account that opened the pull request."},
-    "author_association": ` + authorAssociationProperty("author_login") + `,
     "sender_login": {"type": "string", "description": "The account that made the change."},
     "sender_id": {"type": "integer", "description": "The GitHub user ID of sender_login."},
     "before": {"type": "string", "description": "In synchronize events, the head commit before the push."},
@@ -186,6 +189,7 @@ var families = []*family{
 	},
 	{
 		name:        "pr.reviews",
+		author:      "user_login",
 		githubEvent: "pull_request_review",
 		description: "Reviews on a pull request that were submitted, edited or dismissed.",
 		filters:     []string{"author_association"},
@@ -193,7 +197,6 @@ var families = []*family{
     "review_id": {"type": "integer"},
     "state": {"type": "string", "description": "The review state, for example approved, changes_requested, commented or dismissed. On a public repository any GitHub account can submit approved."},
     "user_login": {"type": "string", "description": "The author of the review."},
-    "author_association": ` + authorAssociationProperty("user_login") + `,
     "html_url": {"type": "string"},
     "sender_login": {"type": "string", "description": "The account that made the change."},
     "sender_id": {"type": "integer", "description": "The GitHub user ID of sender_login."}
@@ -201,6 +204,7 @@ var families = []*family{
 	},
 	{
 		name:        "pr.comments",
+		author:      "user_login",
 		githubEvent: "issue_comment",
 		description: "Comments in the conversation of a pull request that were created, edited or deleted. GitHub names no head commit in these events, so filter by pr and not by sha.",
 		noHeadSHA:   true,
@@ -208,7 +212,6 @@ var families = []*family{
 		properties: `{
     "comment_id": {"type": "integer"},
     "user_login": {"type": "string", "description": "The author of the comment."},
-    "author_association": ` + authorAssociationProperty("user_login") + `,
     "html_url": {"type": "string"},
     "sender_login": {"type": "string", "description": "The account that made the change."},
     "sender_id": {"type": "integer", "description": "The GitHub user ID of sender_login."}
@@ -216,6 +219,7 @@ var families = []*family{
 	},
 	{
 		name:        "pr.review_comments",
+		author:      "user_login",
 		githubEvent: "pull_request_review_comment",
 		description: "Comments on the diff of a pull request that were created, edited or deleted. Each belongs to a review.",
 		filters:     []string{"author_association"},
@@ -223,7 +227,6 @@ var families = []*family{
     "comment_id": {"type": "integer"},
     "review_id": {"type": "integer", "description": "The review that the comment belongs to."},
     "user_login": {"type": "string", "description": "The author of the comment."},
-    "author_association": ` + authorAssociationProperty("user_login") + `,
     "html_url": {"type": "string"},
     "sender_login": {"type": "string", "description": "The account that made the change."},
     "sender_id": {"type": "integer", "description": "The GitHub user ID of sender_login."}
@@ -231,6 +234,7 @@ var families = []*family{
 	},
 	{
 		name:        "pr.review_threads",
+		author:      "user_login",
 		githubEvent: "pull_request_review_thread",
 		description: "Threads of review comments on a pull request that were resolved or unresolved.",
 		filters:     []string{"author_association"},
@@ -238,7 +242,6 @@ var families = []*family{
     "thread_node_id": {"type": "string", "description": "The GraphQL node ID of the thread, its only ID in the payload."},
     "comment_ids": {"type": "array", "items": {"type": "integer"}, "description": "The review comments in the thread."},
     "user_login": {"type": "string", "description": "The author of the comment that started the thread."},
-    "author_association": ` + authorAssociationProperty("user_login") + `,
     "html_url": {"type": "string", "description": "The comment that started the thread."},
     "sender_login": {"type": "string", "description": "The account that made the change."},
     "sender_id": {"type": "integer", "description": "The GitHub user ID of sender_login."}
@@ -281,15 +284,15 @@ var authorAssociations = []string{"COLLABORATOR", "CONTRIBUTOR", "FIRST_TIMER", 
 
 // authorAssociationProperty is the payload property author_association of a
 // family whose data names the author in the field author.
-func authorAssociationProperty(author string) string {
-	return string(marshalRaw(map[string]any{
+func authorAssociationProperty(author string) map[string]any {
+	return map[string]any{
 		"type": "string",
 		"description": "How GitHub related " + author + " to the repository when it sent the event: " + strings.Join(authorAssociations, ", ") + ". " +
 			"A hint, not a permission. On a public repository any GitHub account can review, approved included, or comment. " +
 			"A member of the organization whose membership is private can show as CONTRIBUTOR or COLLABORATOR. " +
 			"An approval counts toward branch protection only from an account with write access. " +
 			"Check GitHub before you act on it: the reviewDecision of the pull request, or the collaborator permission API.",
-	}))
+	}
 }
 
 // fieldArguments are the field filters of the arguments, by the name of their
@@ -537,14 +540,15 @@ func payloadSchemaOf(f *family, types, actions, required []string, frozenPropert
 	if !f.noHeadSHA {
 		properties["head_sha"] = headSHAProperty
 	}
-	for _, own := range []string{f.properties, cmp.Or(frozenProperties, "{}")} {
-		var object map[string]json.RawMessage
-		if err := json.Unmarshal([]byte(own), &object); err != nil {
-			panic(fmt.Sprintf("payload properties of %s: %v", f.name, err))
-		}
-		for name, property := range object {
-			properties[name] = property
-		}
+	for name, property := range ownProperties(f) {
+		properties[name] = property
+	}
+	var frozen map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(cmp.Or(frozenProperties, "{}")), &frozen); err != nil {
+		panic(fmt.Sprintf("payload properties of %s: %v", f.name, err))
+	}
+	for name, property := range frozen {
+		properties[name] = property
 	}
 	schema := marshalRaw(map[string]any{"type": "object", "properties": properties, "required": required})
 	mustResolve(string(schema))
@@ -648,12 +652,25 @@ func lookupFieldFilter(name string) fieldFilter {
 }
 
 func hasProperty(f *family, name string) bool {
+	_, ok := ownProperties(f)[name]
+	return ok
+}
+
+// ownProperties are the payload properties of the family's data: those that
+// it writes and, when its data names an author, author_association.
+func ownProperties(f *family) map[string]any {
 	var own map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(f.properties), &own); err != nil {
 		panic(fmt.Sprintf("payload properties of %s: %v", f.name, err))
 	}
-	_, ok := own[name]
-	return ok
+	properties := make(map[string]any, len(own)+1)
+	for name, property := range own {
+		properties[name] = property
+	}
+	if f.author != "" {
+		properties["author_association"] = authorAssociationProperty(f.author)
+	}
+	return properties
 }
 
 func mustResolve(schema string) *jsonschema.Resolved {
