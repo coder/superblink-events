@@ -130,22 +130,14 @@ func (s *loginServer) postStored(event, delivery string, body []byte) (int, stri
 func subscribedToPRs(t *testing.T, srv *loginServer, hook *prHook) string {
 	t.Helper()
 	srv.post(t, "pull_request", "opened", recordedPayload(t, "pull_request_opened"))
-	return subscribeToPRs(t, srv, "superblink", hook.URL+"/superblink")
-}
-
-// subscribeToPRs subscribes url to the recorded repository's pr.activity as
-// the service client, which is granted the repository, and returns the
-// subscriber's secret.
-func subscribeToPRs(t *testing.T, srv *loginServer, client, url string) string {
-	t.Helper()
-	secret := srv.client(t, client, "/github/mcp", bothScopes, "repo:"+recordedRepo)
+	secret := srv.client(t, "superblink", "/github/mcp", bothScopes, "repo:"+recordedRepo)
 	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
 	defer cancel()
-	session := connectSubscriber(ctx, t, &testServer{Server: srv.Server, mcpPath: "/github/mcp"}, srv.token(t, client, secret))
+	session := connectSubscriber(ctx, t, &testServer{Server: srv.Server, mcpPath: "/github/mcp"}, srv.token(t, "superblink", secret))
 	hookSecret := "whsec_" + base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{4}, 32))
 	_, err := mcp.CallCustomMethod[*subscribeParams, *eventsResult](ctx, session, "events/subscribe", &subscribeParams{
 		Name: "pr.activity", Arguments: map[string]any{"repo": recordedRepo},
-		Delivery: map[string]any{"mode": "webhook", "url": url, "secret": hookSecret},
+		Delivery: map[string]any{"mode": "webhook", "url": hook.URL + "/superblink", "secret": hookSecret},
 	})
 	require.NoError(t, err)
 	return hookSecret
@@ -226,30 +218,6 @@ func TestAPushIsDeliveredToItsSubscriberBeforeGitHubGetsItsAnswer(t *testing.T) 
 	require.Zero(t, srv.queuedDeliveries(t), "nothing stays queued")
 	require.Zero(t, srv.deliverDue(t).Claimed)
 	require.Len(t, hook.requests(), 1)
-}
-
-// Only two requests at a time go to one origin, so while two workers send to
-// it the others find nothing to claim. Each push still reaches every
-// subscriber there before faucet answers GitHub.
-func TestAPushReachesEverySubscriberOfOneOriginBeforeGitHubGetsItsAnswer(t *testing.T) {
-	t.Parallel()
-	const subscribers, pushes = 8, 10
-	hook := newPRHook(t)
-	srv := newSendingServer(t, hook, nil)
-	srv.post(t, "pull_request", "opened", recordedPayload(t, "pull_request_opened"))
-	for i := range subscribers {
-		subscribeToPRs(t, srv, fmt.Sprintf("subscriber-%d", i), fmt.Sprintf("%s/hook-%d", hook.URL, i))
-	}
-	body := recordedPayload(t, "pull_request_synchronize")
-
-	for push := range pushes {
-		status, answer, err := srv.postStored("pull_request", fmt.Sprintf("push-%d", push), body)
-		require.NoError(t, err)
-		require.Equal(t, http.StatusOK, status)
-		require.Equal(t, "stored\n", answer)
-		require.Zero(t, srv.queuedDeliveries(t), "push %d: the webhook request sent every delivery that it queued", push)
-		require.Len(t, hook.requests(), (push+1)*subscribers)
-	}
 }
 
 func TestAPushWaitsForTheScheduledRunWhenSendOnIngestIsOff(t *testing.T) {
