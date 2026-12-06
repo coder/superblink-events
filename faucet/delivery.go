@@ -315,8 +315,9 @@ type DeliverResult struct {
 	// them before the run read them, and for which the run queued a gap
 	// envelope. GapsSent and GapsFailed count the envelopes that the run
 	// attempted, which can include one that an earlier run queued but did not
-	// send: the endpoint answered with 2xx, or it did not, with no retry. A gap
-	// that no worker took stays queued for the next run, and Incomplete says so.
+	// send and one that a delivery that gave up owes: the endpoint answered
+	// with 2xx, or it did not, with no retry. A gap that no worker took stays
+	// queued for the next run, and Incomplete says so.
 	Gaps       int
 	GapsSent   int
 	GapsFailed int
