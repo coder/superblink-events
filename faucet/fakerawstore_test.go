@@ -195,6 +195,7 @@ func (s *fakeStore) IngestRaw(ctx context.Context, d faucet.RawDelivery, now tim
 	for _, o := range p.Deliveries {
 		s.rawOutbox[fakeRawOutboxKey{o.Key, id}] = &fakeRawOutbox{incarnation: o.Incarnation, enqueuedAt: now, nextAttempt: now}
 	}
+	s.rawQueued += len(p.Deliveries)
 	for _, g := range p.Gaps {
 		s.raiseRawGapLocked(fakeRawGapKey{g.Key, g.Incarnation.UnixNano()}, id)
 	}
