@@ -584,7 +584,7 @@ func TestDeliverDueTellsARawSubscriptionOfAnEventThatAPurgeTookBeforeItWasSent(t
 	}
 }
 
-// A raw gap that the endpoint fails stays owed and goes again after its lease,
+// A raw gap that the endpoint fails stays owed and goes again after its backoff,
 // under the webhook-id of its first send. A gap that grew since carries another
 // webhook-id and the new cursor, and once the endpoint takes it, it ends.
 func TestDeliverDueSendsARawGapAgainUntilTheEndpointTakesIt(t *testing.T) {
@@ -621,7 +621,7 @@ func TestDeliverDueSendsARawGapAgainUntilTheEndpointTakesIt(t *testing.T) {
 
 	d.advance(time.Minute)
 	res = d.deliverDue()
-	require.Equal(t, 1, res.GapsFailed, "after its lease the gap goes again")
+	require.Equal(t, 1, res.GapsFailed, "after its backoff the gap goes again")
 	gaps := d.rcv.envelopesOf("/hook", "gap")
 	require.Len(t, gaps, 2)
 	require.Equal(t, gaps[0].messageID(), gaps[1].messageID(), "a retry of a gap carries the webhook-id of its first send")
@@ -642,6 +642,32 @@ func TestDeliverDueSendsARawGapAgainUntilTheEndpointTakesIt(t *testing.T) {
 	res = d.deliverDue()
 	require.Zero(t, res.GapsFailed+res.GapsSent, "a gap that the endpoint took is not sent again")
 	require.Len(t, d.rcv.envelopesOf("/hook", "gap"), 3)
+}
+
+// A raw gap that its endpoint never takes goes 5 times, and then the
+// subscription lapses, also though the subscriber renews before each run. Its
+// next renewal makes it again and answers truncated: true, so the subscriber
+// learns of the loss there.
+func TestARawGapThatItsEndpointNeverTakesGoesFiveTimesAndThenTheSubscriptionLapses(t *testing.T) {
+	t.Parallel()
+
+	for reason, outage := range gapOutages() {
+		t.Run(reason, func(t *testing.T) {
+			t.Parallel()
+			g := newGapOwed(t, true, outage())
+			d := g.d
+			g.failSends(faucet.MaxDeliveryAttempts)
+			renewed := g.step()
+			for range 2 {
+				require.False(t, g.step().Truncated)
+			}
+			require.Len(t, g.down.sent(), faucet.MaxDeliveryAttempts, "renewals keep no gap going after its fifth send")
+			d.requireLapseLogged(g.id)
+			require.True(t, renewed.Truncated, "the renewal after the lapse made the subscription again and said that it missed events")
+			g.store()
+			require.Equal(t, 1, d.deliverDue().Delivered, "delivery starts again with the next event")
+		})
+	}
 }
 
 func TestDeliverDueSendsTypedAndRawDeliveriesInOneRun(t *testing.T) {

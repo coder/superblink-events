@@ -806,7 +806,8 @@ export class Faucet {
   }
 
   // makeGapsDue ends the lease of every gap that a run claimed and did not end, typed and raw, which is how a test gets past
-  // the 30 seconds that a gap whose send failed waits before it goes again. It returns how many rows it changed.
+  // the backoff of 15 seconds to 6 minutes that a gap whose send failed waits before it goes again. It returns how many rows
+  // it changed.
   async makeGapsDue(): Promise<number> {
     const query = `with typed as (update faucet_subscriptions set gap_lease_until = null where gap_lease_until is not null returning 1),
       raw as (update faucet_raw_gaps set lease_until = null where lease_until is not null returning 1)

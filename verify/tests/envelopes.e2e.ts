@@ -130,7 +130,7 @@ describe('control envelopes', () => {
     });
   });
 
-  test('a gap envelope that the endpoint fails is counted and sent again after its lease with the same webhook-id, and the events still flow', async ({ faucet, receiver }) => {
+  test('a gap envelope that the endpoint fails is counted and sent again after its backoff with the same webhook-id, and the events still flow', async ({ faucet, receiver }) => {
     await withDeliveryFaucet(faucet, async (started, output) => {
       const repoId = newRepoId();
       const at = await endpoint(receiver, 'fail500');
@@ -143,16 +143,51 @@ describe('control envelopes', () => {
         counts({ enqueued: 1, gaps: 1, gaps_failed: 1, claimed: 1, sent: 1, retried: 1 }),
       );
       await started.makeDeliveriesDue();
-      expect(await deliverDue(started), 'the failed gap waits for its lease').toEqual(counts({ claimed: 1, sent: 1, retried: 1 }));
+      expect(await deliverDue(started), 'the failed gap waits for its backoff').toEqual(counts({ claimed: 1, sent: 1, retried: 1 }));
       const [event] = await eventRequests(receiver, at);
       expect((JSON.parse(event!.body) as { cursor: string }).cursor, 'while the gap is owed, a body\'s cursor stays below the purge mark of the line, 1').toBe('v2.0');
 
       expect(await started.makeGapsDue(), 'the failed gap is still owed').toBe(1);
-      expect(await deliverDue(started), 'after its lease the gap goes again').toEqual(counts({ gaps_failed: 1 }));
+      expect(await deliverDue(started), 'after its backoff the gap goes again').toEqual(counts({ gaps_failed: 1 }));
       const gaps = await envelopeRequests(receiver, at, 'gap');
       expect(gaps).toHaveLength(2);
       expect(gaps[1]!.headers['webhook-id'], 'a retry of the gap carries the webhook-id of its first send').toBe(gaps[0]!.headers['webhook-id']);
       expect(output().match(/gap envelope was not delivered.*reason=http_5xx/g)).toHaveLength(2);
+      expect(started.leaksSecret(output())).toBe(false);
+    });
+  });
+
+  // The subscriber renews before each run with the cursor that it received last, as SEP-3415 has a client do, which is the
+  // cursor of its subscribe: its endpoint took no body.
+  test('a gap that the endpoint never takes goes 5 times, then the subscription lapses, and the next renewal reports the loss', async ({ faucet, receiver }) => {
+    await withDeliveryFaucet(faucet, async (started, output) => {
+      const repoId = newRepoId();
+      const at = await endpoint(receiver, 'fail500');
+      const params = paramsFor(repoId, at);
+      const subscription = await subscribed(started, params);
+      const renew = (): Promise<unknown> => subscribed(started, { ...params, cursor: subscription.cursor });
+      await storeOld(started, repoId, 9301);
+      await purge(started);
+      await storeRun(started, repoId, 9302);
+
+      expect((await deliverDue(started)).gaps_failed, 'send 1 of the gap fails').toBe(1);
+      for (let send = 2; send <= 5; send++) {
+        await renew();
+        expect(await started.makeGapsDue(), `the gap is still owed after send ${send - 1}`).toBe(1);
+        expect((await deliverDue(started)).gaps_failed, `send ${send} fails too`).toBe(1);
+      }
+      const gaps = await envelopeRequests(receiver, at, 'gap');
+      expect(gaps).toHaveLength(5);
+      expect(new Set(gaps.map((g) => g.headers['webhook-id'])).size, 'one webhook-id for all five').toBe(1);
+
+      await renew();
+      await started.makeGapsDue();
+      const after = await deliverDue(started);
+      expect(after.gaps_sent + after.gaps_failed, 'a renewal keeps no gap going after its fifth send').toBe(0);
+      expect(await envelopeRequests(receiver, at, 'gap')).toHaveLength(5);
+      expect(output()).toMatch(new RegExp(`\\[warn\\]\\s+.*took none of the 5 sends of a gap.*\\ssubscription=${subscription.id}\\b`));
+      const again = await subscribed(started, { ...params, cursor: subscription.cursor });
+      expect(again.truncated, 'the renewal made the subscription again from the cursor that the subscriber kept, which a purge passed').toBe(true);
       expect(started.leaksSecret(output())).toBe(false);
     });
   });

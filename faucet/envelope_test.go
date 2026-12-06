@@ -1,14 +1,20 @@
 package faucet_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
+	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -212,11 +218,11 @@ func TestDeliverDueCountsAGapEnvelopeThatDidNotArrive(t *testing.T) {
 
 	d.newRunEvent()
 	d.deliverDue()
-	require.Len(t, d.rcv.requests("/hook"), 3, "the failed gap envelope waits for its lease, and the next event goes out")
+	require.Len(t, d.rcv.requests("/hook"), 3, "the failed gap envelope waits for the backoff of its first send, and the next event goes out")
 
-	d.advance(faucet.DeliveryLease)
+	d.advance(gapBackoff[0])
 	again := d.deliverDue()
-	require.Equal(t, 1, again.GapsFailed, "after its lease the gap goes again, and its failure is counted again")
+	require.Equal(t, 1, again.GapsFailed, "after the backoff the gap goes again, and its failure is counted again")
 	require.Len(t, d.rcv.envelopesOf("/hook", "gap"), 2)
 	d.requireNoCredentialInLogs(ep)
 }
@@ -225,7 +231,7 @@ func TestDeliverDueCountsAGapEnvelopeThatDidNotArrive(t *testing.T) {
 func cursorBelow(ev faucet.Event) string { return fmt.Sprintf("v2.%d", ev.RepoPosition-1) }
 
 // The endpoint is down when a delivery gives up, and answers the first send of
-// the gap with 500 too. The gap stays owed and goes again after its lease,
+// the gap with 500 too. The gap stays owed and goes again after its backoff,
 // under the webhook-id of its first send, until the endpoint takes it. Until
 // then, the cursor of every body stays at the gap's, so no body moves the
 // subscriber past the event that it lost.
@@ -270,14 +276,14 @@ func TestDeliverDueSendsAGapAgainUntilAnEndpointThatWasDownTakesIt(t *testing.T)
 	next := d.newRunEvent()
 	res := d.deliverDue()
 	require.Equal(t, 1, res.Delivered, "the endpoint is back, and the next event reaches it")
-	require.Zero(t, res.GapsSent+res.GapsFailed, "the gap waits for its lease")
+	require.Zero(t, res.GapsSent+res.GapsFailed, "the gap waits for the backoff of its first send")
 	events := d.rcv.eventRequests("/hook")
 	require.Equal(t, cursorBelow(lost), events[len(events)-1].body(t).Cursor, "while the gap is owed, the next event's cursor stays below the lost event")
 
-	d.advance(faucet.DeliveryLease)
+	d.advance(gapBackoff[0])
 	d.subscribeEndpoint(ep)
 	res = d.deliverDue()
-	require.Equal(t, 1, res.GapsSent, "after its lease the gap goes again, and the endpoint takes it")
+	require.Equal(t, 1, res.GapsSent, "after the backoff the gap goes again, and the endpoint takes it")
 	gaps = d.rcv.envelopesOf("/hook", "gap")
 	require.Len(t, gaps, 2)
 	require.Equal(t, gaps[0].messageID(), gaps[1].messageID(), "a retry of a gap carries the webhook-id of its first send")
@@ -399,6 +405,302 @@ func TestAResumeFromABodyCursorReportsAPurgeWhoseGapIsStillOwed(t *testing.T) {
 	resubscribe := subscribeTo(ep.args, d.rcv.url(ep.path), ep.secret)
 	resubscribe.Cursor = cursorOf(kept)
 	require.True(t, d.subscribe(resubscribe).Truncated, "a subscribe after the lapse from the body's cursor reports the purge")
+}
+
+// gapsDown plays an endpoint that never takes a gap: it answers each gap
+// envelope with status, or, with a zero status, fails it with err before any
+// answer, as a request that times out or a connection that is refused does.
+// Every other request goes to the endpoint. It keeps the gaps that it got.
+type gapsDown struct {
+	status atomic.Int32
+	err    error
+
+	mu   sync.Mutex
+	gaps []hookRequest
+}
+
+func (g *gapsDown) RoundTrip(req *http.Request) (*http.Response, error) {
+	body, err := io.ReadAll(req.Body)
+	_ = req.Body.Close()
+	if err != nil {
+		return nil, err
+	}
+	var typed struct {
+		Type string `json:"type"`
+	}
+	if json.Unmarshal(body, &typed) != nil || typed.Type != "gap" {
+		out := req.Clone(req.Context())
+		out.Body = io.NopCloser(bytes.NewReader(body))
+		return http.DefaultTransport.RoundTrip(out)
+	}
+	g.mu.Lock()
+	g.gaps = append(g.gaps, hookRequest{Path: req.URL.Path, Header: req.Header.Clone(), Body: body})
+	g.mu.Unlock()
+	if status := int(g.status.Load()); status != 0 {
+		return &http.Response{StatusCode: status, Body: http.NoBody, Header: http.Header{}, Request: req}, nil
+	}
+	return nil, g.err
+}
+
+func (g *gapsDown) sent() []hookRequest {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.gaps)
+}
+
+// gapOutages are the ways an endpoint can fail every send of a gap, by the
+// reason that the log names.
+func gapOutages() map[string]func() *gapsDown {
+	return map[string]func() *gapsDown{
+		"http_5xx": func() *gapsDown {
+			g := &gapsDown{}
+			g.status.Store(http.StatusInternalServerError)
+			return g
+		},
+		"timeout": func() *gapsDown { return &gapsDown{err: context.DeadlineExceeded} },
+		"connection_refused": func() *gapsDown {
+			return &gapsDown{err: &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}}
+		},
+	}
+}
+
+// withGapsTo sends the run's requests through down.
+func withGapsTo(down *gapsDown) func(*faucet.Deps) {
+	return func(deps *faucet.Deps) { deps.Webhook.Client = &http.Client{Transport: down} }
+}
+
+// gapBackoff is the wait after each failed send of a gap but the last: the
+// backoff of a delivery's attempts.
+var gapBackoff = []time.Duration{15 * time.Second, time.Minute, 3 * time.Minute, 6 * time.Minute}
+
+// sepSubscriber renews a subscription as SEP-3415 has a client do it: it keeps
+// the cursor that it received last, from a body that its endpoint took or from
+// a renewal, and supplies it on every renewal.
+type sepSubscriber struct {
+	d      *deliverHarness
+	params func() *rawParams
+	kept   string
+}
+
+func (s *sepSubscriber) renew() subscribed {
+	s.d.t.Helper()
+	params := s.params()
+	if s.kept != "" {
+		params.Cursor = cursorOf(s.kept)
+	}
+	res := s.d.subscribe(params)
+	s.kept = res.Cursor
+	return res
+}
+
+// keep takes the cursor of the last body that the endpoint at path got.
+func (s *sepSubscriber) keep(path string) {
+	s.d.t.Helper()
+	events := s.d.rcv.eventRequests(path)
+	require.NotEmpty(s.d.t, events)
+	s.kept = events[len(events)-1].body(s.d.t).Cursor
+}
+
+// gapOwed is a subscription, typed or raw, whose endpoint refused an event
+// with 413 and took the next one, so that it is owed a gap, which went out
+// once through down by the end of the run after the give-up.
+type gapOwed struct {
+	d    *deliverHarness
+	down *gapsDown
+	ep   hookEndpoint
+	sub  *sepSubscriber
+	id   string
+	// refused is the request of the event that the endpoint refused.
+	refused hookRequest
+	// store stores one more event for the subscription.
+	store func()
+}
+
+func newGapOwed(t *testing.T, raw bool, down *gapsDown) *gapOwed {
+	t.Helper()
+	g := &gapOwed{down: down}
+	if raw {
+		g.d = newRawDeliverHarness(t, withGapsTo(down))
+	} else {
+		g.d = newDeliverHarness(t, withGapsTo(down))
+	}
+	d := g.d
+	g.ep = d.endpoint("/hook")
+	g.sub = &sepSubscriber{d: d, params: func() *rawParams { return subscribeTo(g.ep.args, d.rcv.url(g.ep.path), g.ep.secret) }}
+	g.store = func() { d.newRunEvent() }
+	if raw {
+		g.sub.params = func() *rawParams { return rawSubscribeTo("github.push", g.ep.args, d.rcv.url(g.ep.path), g.ep.secret) }
+		g.store = func() { d.pushRaw(nil) }
+	}
+	g.id = g.sub.renew().ID
+	d.advance(time.Second)
+	d.rcv.answer("/hook", func(n int) int {
+		if n == 1 {
+			return http.StatusRequestEntityTooLarge
+		}
+		return http.StatusOK
+	})
+	g.store()
+	require.Equal(t, map[faucet.GiveUpReason]int{faucet.GiveUpEndpointPayloadTooLarge: 1}, d.deliverDue().GaveUp)
+	g.refused = d.rcv.eventRequests("/hook")[0]
+	g.store()
+	require.Equal(t, 1, d.deliverDue().Delivered)
+	g.sub.keep("/hook")
+	require.Len(t, down.sent(), 1, "the run after the give-up sent the gap")
+	return g
+}
+
+// failSends runs until the gap has gone out n times in all, which down fails:
+// each run comes after the longest backoff, and the subscriber renews before
+// it, so that each run sends the gap again.
+func (g *gapOwed) failSends(n int) {
+	g.d.t.Helper()
+	for range n {
+		if len(g.down.sent()) >= n {
+			break
+		}
+		g.step()
+	}
+	require.Len(g.d.t, g.down.sent(), n, "the gap went out %d times", n)
+}
+
+// step is the next run after the longest backoff, before which the subscriber
+// renews. It returns the answer of the renewal.
+func (g *gapOwed) step() subscribed {
+	g.d.t.Helper()
+	g.d.advance(gapBackoff[len(gapBackoff)-1])
+	renewed := g.sub.renew()
+	g.d.deliverDue()
+	return renewed
+}
+
+// requireGapSchedule runs the sends of a gap after its first, which down got:
+// each one waits the backoff after the send before it, and the subscriber
+// renews before every run. It checks that no send comes a second early, and
+// that each comes at its time with the webhook-id of the first.
+func (g *gapOwed) requireGapSchedule() {
+	d, down := g.d, g.down
+	d.t.Helper()
+	first := len(down.sent()) - 1
+	require.GreaterOrEqual(d.t, first, 0, "the gap went out once")
+	for i, wait := range gapBackoff {
+		d.advance(wait - time.Second)
+		g.sub.renew()
+		d.deliverDue()
+		require.Len(d.t, down.sent(), first+i+1, "send %d of the gap waits %s after send %d", i+2, wait, i+1)
+		d.advance(time.Second)
+		g.sub.renew()
+		d.deliverDue()
+		sends := down.sent()
+		require.Len(d.t, sends, first+i+2, "send %d of the gap comes %s after send %d", i+2, wait, i+1)
+		require.Equal(d.t, wait, sendTime(d.t, sends[first+i+1])-sendTime(d.t, sends[first+i]), "from the webhook-timestamp of the sends")
+		require.Equal(d.t, sends[first].messageID(), sends[first+i+1].messageID(), "every send of one gap carries the webhook-id of its first")
+	}
+}
+
+// sendTime is the webhook-timestamp of a request.
+func sendTime(t *testing.T, g hookRequest) time.Duration {
+	t.Helper()
+	seconds, err := strconv.ParseInt(g.Header.Get("webhook-timestamp"), 10, 64)
+	require.NoError(t, err)
+	return time.Duration(seconds) * time.Second
+}
+
+// requireLapseLogged checks the warning that a subscription lapsed because
+// its endpoint took none of the sends of a gap.
+func (d *deliverHarness) requireLapseLogged(subscriptionID string) {
+	d.t.Helper()
+	line := logLine(d.t, d.logs.String(), "took none of the 5 sends of a gap")
+	require.Contains(d.t, line, "[warn]")
+	require.Contains(d.t, line, "subscription="+subscriptionID)
+}
+
+// A gap that its endpoint fails goes again on the backoff of a delivery's
+// attempts: 15 seconds, 1, 3 and 6 minutes after the send before it, with one
+// webhook-id, however the endpoint fails it.
+func TestAGapThatItsEndpointFailsGoesAgainOnTheBackoffOfADeliverysAttempts(t *testing.T) {
+	t.Parallel()
+
+	for _, raw := range []bool{false, true} {
+		for reason, outage := range gapOutages() {
+			t.Run(fmt.Sprintf("raw=%t/%s", raw, reason), func(t *testing.T) {
+				t.Parallel()
+				g := newGapOwed(t, raw, outage())
+				require.Contains(t, logLine(t, g.d.logs.String(), "the gap envelope was not delivered"), "reason="+reason)
+				g.requireGapSchedule()
+			})
+		}
+	}
+}
+
+// An endpoint that is down when a delivery gives up, and stays down, gets the
+// gap that it is owed 5 times. Then the subscription lapses, also though the
+// subscriber renews before each run, and the gap goes no more: renewals alone
+// keep no gap going. The cursor that the subscriber kept never passed the lost
+// event, so its next renewal makes the subscription again from it and gets
+// the lost event back, under its webhook-id.
+func TestAGapThatItsEndpointNeverTakesGoesFiveTimesAndThenTheSubscriptionLapses(t *testing.T) {
+	t.Parallel()
+
+	for reason, outage := range gapOutages() {
+		t.Run(reason, func(t *testing.T) {
+			t.Parallel()
+			g := newGapOwed(t, false, outage())
+			d := g.d
+			g.failSends(faucet.MaxDeliveryAttempts)
+			for range 3 {
+				require.False(t, g.step().Truncated, "the lost event is still stored")
+			}
+			require.Len(t, g.down.sent(), faucet.MaxDeliveryAttempts, "renewals keep no gap going after its fifth send")
+			d.requireLapseLogged(g.id)
+			var again []string
+			for _, r := range d.rcv.eventRequests("/hook")[2:] {
+				again = append(again, r.messageID())
+			}
+			require.Contains(t, again, g.refused.messageID(), "the renewal made the subscription again from the cursor that the subscriber kept, so the lost event came again under its webhook-id")
+			d.requireNoCredentialInLogs(g.ep)
+		})
+	}
+}
+
+// A gap that the endpoint takes, also at its fifth send, ends without a lapse,
+// and the next gap that the subscription is owed gets its own 5 sends.
+func TestAGapThatTheEndpointTookLeavesTheNextGapItsFiveSends(t *testing.T) {
+	t.Parallel()
+
+	down := gapOutages()["http_5xx"]()
+	g := newGapOwed(t, false, down)
+	d := g.d
+	g.failSends(faucet.MaxDeliveryAttempts - 1)
+	down.status.Store(http.StatusOK)
+	d.advance(gapBackoff[len(gapBackoff)-1])
+	g.sub.renew()
+	require.Equal(t, 1, d.deliverDue().GapsSent, "the endpoint took the gap at its fifth send")
+	require.False(t, d.logsContain("took none of the 5 sends of a gap"), "a gap that the endpoint took lapses nothing")
+	d.newRunEvent()
+	require.Equal(t, 1, d.deliverDue().Delivered, "the subscription lives on")
+	first := down.sent()[0].messageID()
+
+	down.status.Store(http.StatusInternalServerError)
+	var refuseNext atomic.Bool
+	refuseNext.Store(true)
+	d.rcv.answer("/hook", func(int) int {
+		if refuseNext.Swap(false) {
+			return http.StatusRequestEntityTooLarge
+		}
+		return http.StatusOK
+	})
+	d.newRunEvent()
+	require.Equal(t, 1, d.deliverDue().GaveUp[faucet.GiveUpEndpointPayloadTooLarge], "the endpoint refused another event")
+	d.deliverDue()
+	require.Len(t, down.sent(), faucet.MaxDeliveryAttempts+1, "the next loss owes a gap, which goes out")
+	g.failSends(2 * faucet.MaxDeliveryAttempts)
+	for range 3 {
+		g.step()
+	}
+	require.Len(t, down.sent(), 2*faucet.MaxDeliveryAttempts, "the next gap got its own 5 sends, and no more")
+	require.NotEqual(t, first, down.sent()[faucet.MaxDeliveryAttempts].messageID(), "the next gap carries a webhook-id of its own")
+	d.requireLapseLogged(g.id)
 }
 
 type rivalStore struct {

@@ -115,9 +115,9 @@ describe('webhook delivery, failures and retries', () => {
       const [lost] = await started.rows(repoId);
       expect(expectSignedEnvelope(gaps[0]!, 'gap', subscription.id).cursor, 'the gap names the place below the lost event').toBe(`v2.${lost!.repo_seq - 1}`);
       expect(output().match(/gap envelope was not delivered.*reason=http_5xx/g), 'the endpoint answers the gap with 500 too').toHaveLength(1);
-      expect(await deliverDue(started), 'the gap waits for its lease').toEqual(counts());
+      expect(await deliverDue(started), 'the gap waits for its backoff').toEqual(counts());
       expect(await started.makeGapsDue(), 'the failed gap is still owed').toBe(1);
-      expect(await deliverDue(started), 'after its lease the gap goes again').toEqual(counts({ gaps_failed: 1 }));
+      expect(await deliverDue(started), 'after its backoff the gap goes again').toEqual(counts({ gaps_failed: 1 }));
       const retried = await envelopeRequests(receiver, at, 'gap');
       expect(retried).toHaveLength(2);
       expect(retried[1]!.headers['webhook-id'], 'a retry of the gap carries the webhook-id of its first send').toBe(gaps[0]!.headers['webhook-id']);
