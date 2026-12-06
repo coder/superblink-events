@@ -2,11 +2,13 @@ package faucet_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -582,17 +584,34 @@ func TestDeliverDueTellsARawSubscriptionOfAnEventThatAPurgeTookBeforeItWasSent(t
 	}
 }
 
-func TestDeliverDueDoesNotSendARawGapASecondTimeWhenTheEndpointRefusesIt(t *testing.T) {
+// A raw gap that the endpoint fails stays owed and goes again after its lease,
+// under the webhook-id of its first send. A gap that grew since carries another
+// webhook-id and the new cursor, and once the endpoint takes it, it ends.
+func TestDeliverDueSendsARawGapAgainUntilTheEndpointTakesIt(t *testing.T) {
 	t.Parallel()
 
 	d := newRawDeliverHarness(t)
 	ep := d.endpoint("/hook")
-	d.subscribeRaw("github.push", ep)
+	sub := d.subscribeRaw("github.push", ep)
 	d.advance(time.Second)
-	for range 101 {
-		d.pushRaw(nil)
+	missOne := func() int64 {
+		t.Helper()
+		var missed int64
+		for range 101 {
+			missed = d.pushRaw(nil)
+		}
+		return missed
 	}
-	d.rcv.answerEnvelope("/hook", "gap", func() int { return http.StatusInternalServerError })
+	missed := missOne()
+	var answer atomic.Int32
+	answer.Store(http.StatusInternalServerError)
+	d.rcv.answerEnvelope("/hook", "gap", func() int { return int(answer.Load()) })
+	gapCursor := func(g hookRequest) string {
+		t.Helper()
+		var cursor string
+		require.NoError(t, json.Unmarshal(d.requireEnvelope(g, "gap", ep.secret, sub.ID)["cursor"], &cursor))
+		return cursor
+	}
 
 	res := d.deliverDue()
 	require.Equal(t, 1, res.GapsFailed)
@@ -602,8 +621,27 @@ func TestDeliverDueDoesNotSendARawGapASecondTimeWhenTheEndpointRefusesIt(t *test
 
 	d.advance(time.Minute)
 	res = d.deliverDue()
-	require.Zero(t, res.GapsFailed+res.GapsSent, "a gap gets one attempt")
-	require.Len(t, d.rcv.envelopesOf("/hook", "gap"), 1)
+	require.Equal(t, 1, res.GapsFailed, "after its lease the gap goes again")
+	gaps := d.rcv.envelopesOf("/hook", "gap")
+	require.Len(t, gaps, 2)
+	require.Equal(t, gaps[0].messageID(), gaps[1].messageID(), "a retry of a gap carries the webhook-id of its first send")
+	require.Equal(t, fmt.Sprintf("r1.%d", missed), gapCursor(gaps[1]))
+
+	missedAgain := missOne()
+	answer.Store(http.StatusOK)
+	d.advance(time.Minute)
+	res = d.deliverDue()
+	require.Equal(t, 1, res.GapsSent, "the endpoint takes the gap")
+	require.Equal(t, 100, res.Delivered)
+	gaps = d.rcv.envelopesOf("/hook", "gap")
+	require.Len(t, gaps, 3)
+	require.Equal(t, fmt.Sprintf("r1.%d", missedAgain), gapCursor(gaps[2]), "the gap grew while it was owed")
+	require.NotEqual(t, gaps[0].messageID(), gaps[2].messageID(), "a gap that grew carries another webhook-id")
+
+	d.advance(time.Minute)
+	res = d.deliverDue()
+	require.Zero(t, res.GapsFailed+res.GapsSent, "a gap that the endpoint took is not sent again")
+	require.Len(t, d.rcv.envelopesOf("/hook", "gap"), 3)
 }
 
 func TestDeliverDueSendsTypedAndRawDeliveriesInOneRun(t *testing.T) {

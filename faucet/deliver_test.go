@@ -775,6 +775,22 @@ func TestDeliverDueEndsADeliveryWhoseSecretDoesNotOpen(t *testing.T) {
 	require.Empty(t, d.rcv.envelopesOf("/hook", "gap"), "the dead subscription was deleted with the secret that could sign a gap, and the new one lost nothing")
 }
 
+// The log line of a give-up says whether the store recorded a gap. A dead
+// delivery whose subscription the store deleted owes none.
+func TestDeliverDueLogsNoGapOwedForADeadDeliveryWhoseSubscriptionWasDeleted(t *testing.T) {
+	t.Parallel()
+
+	d := newDeliverHarness(t)
+	d.subscribeEndpoint(d.endpoint("/hook"))
+	d.advance(time.Second)
+	d.newRunEvent()
+	d.store.tamperSecret(d.rows()[0].KeyHash)
+
+	require.Equal(t, map[faucet.GiveUpReason]int{faucet.GiveUpSecretUnreadable: 1}, d.deliverDue().GaveUp)
+	require.Empty(t, d.rows(), "the store deleted the subscription with the delivery")
+	require.Contains(t, logLine(t, d.logs.String(), "webhook given up"), "gap_owed=false", "no subscription is left to owe a gap to")
+}
+
 // renewBeforeDead renews a subscription once, between the claim of a dead
 // delivery and its end. The renewal seals the secret again, so the row no
 // longer holds the sealed bytes that the claim read.
@@ -825,6 +841,7 @@ func TestDeliverDueSendsAGapWhenARenewalKeepsASubscriptionWhoseSecretDidNotOpen(
 	require.Equal(t, map[faucet.GiveUpReason]int{faucet.GiveUpSecretUnreadable: 1}, res.GaveUp, "the delivery that was tried ends")
 	require.Empty(t, d.rcv.eventRequests("/hook"), "nothing is sent without the secret")
 	require.Len(t, d.rows(), 1, "the renewal sealed a new secret, so the subscription stays")
+	require.Contains(t, logLine(t, d.logs.String(), "webhook given up"), "gap_owed=true", "the subscription that stays is owed a gap")
 	d.requireGapOfGiveUp(ep, sub.ID, "v2."+strconv.FormatInt(int64(lost.RepoPosition)-1, 10))
 }
 

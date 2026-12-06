@@ -130,7 +130,7 @@ describe('control envelopes', () => {
     });
   });
 
-  test('a gap envelope that the endpoint refuses is counted once and not retried, and the events still flow', async ({ faucet, receiver }) => {
+  test('a gap envelope that the endpoint fails is counted and sent again after its lease with the same webhook-id, and the events still flow', async ({ faucet, receiver }) => {
     await withDeliveryFaucet(faucet, async (started, output) => {
       const repoId = newRepoId();
       const at = await endpoint(receiver, 'fail500');
@@ -143,10 +143,16 @@ describe('control envelopes', () => {
         counts({ enqueued: 1, gaps: 1, gaps_failed: 1, claimed: 1, sent: 1, retried: 1 }),
       );
       await started.makeDeliveriesDue();
-      expect(await deliverDue(started)).toEqual(counts({ claimed: 1, sent: 1, retried: 1 }));
+      expect(await deliverDue(started), 'the failed gap waits for its lease').toEqual(counts({ claimed: 1, sent: 1, retried: 1 }));
+      const [event] = await eventRequests(receiver, at);
+      expect((JSON.parse(event!.body) as { cursor: string }).cursor, 'while the gap is owed, a body\'s cursor stays below the purge mark of the line, 1').toBe('v2.0');
 
-      expect(await envelopeRequests(receiver, at, 'gap'), 'one attempt, however many runs follow').toHaveLength(1);
-      expect(output().match(/gap envelope was not delivered.*reason=http_5xx/g)).toHaveLength(1);
+      expect(await started.makeGapsDue(), 'the failed gap is still owed').toBe(1);
+      expect(await deliverDue(started), 'after its lease the gap goes again').toEqual(counts({ gaps_failed: 1 }));
+      const gaps = await envelopeRequests(receiver, at, 'gap');
+      expect(gaps).toHaveLength(2);
+      expect(gaps[1]!.headers['webhook-id'], 'a retry of the gap carries the webhook-id of its first send').toBe(gaps[0]!.headers['webhook-id']);
+      expect(output().match(/gap envelope was not delivered.*reason=http_5xx/g)).toHaveLength(2);
       expect(started.leaksSecret(output())).toBe(false);
     });
   });

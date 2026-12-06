@@ -3,6 +3,7 @@ package faucet_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -211,8 +212,193 @@ func TestDeliverDueCountsAGapEnvelopeThatDidNotArrive(t *testing.T) {
 
 	d.newRunEvent()
 	d.deliverDue()
-	require.Len(t, d.rcv.requests("/hook"), 3, "a failed gap envelope is not retried: it was one gap and one attempt")
+	require.Len(t, d.rcv.requests("/hook"), 3, "the failed gap envelope waits for its lease, and the next event goes out")
+
+	d.advance(faucet.DeliveryLease)
+	again := d.deliverDue()
+	require.Equal(t, 1, again.GapsFailed, "after its lease the gap goes again, and its failure is counted again")
+	require.Len(t, d.rcv.envelopesOf("/hook", "gap"), 2)
 	d.requireNoCredentialInLogs(ep)
+}
+
+// cursorBelow is the cursor of the place below ev on the line of its repository.
+func cursorBelow(ev faucet.Event) string { return fmt.Sprintf("v2.%d", ev.RepoPosition-1) }
+
+// The endpoint is down when a delivery gives up, and answers the first send of
+// the gap with 500 too. The gap stays owed and goes again after its lease,
+// under the webhook-id of its first send, until the endpoint takes it. Until
+// then, the cursor of every body stays at the gap's, so no body moves the
+// subscriber past the event that it lost.
+func TestDeliverDueSendsAGapAgainUntilAnEndpointThatWasDownTakesIt(t *testing.T) {
+	t.Parallel()
+
+	d := newDeliverHarness(t)
+	ep := d.endpoint("/hook")
+	sub := d.subscribeEndpoint(ep)
+	d.advance(time.Second)
+	var gapTried atomic.Bool
+	d.rcv.answer("/hook", func(int) int {
+		if gapTried.Load() {
+			return http.StatusOK
+		}
+		return http.StatusInternalServerError
+	})
+	d.rcv.answerEnvelope("/hook", "gap", func() int {
+		if gapTried.Swap(true) {
+			return http.StatusOK
+		}
+		return http.StatusInternalServerError
+	})
+
+	lost := d.newRunEvent()
+	tally := faucet.DeliverResult{GaveUp: map[faucet.GiveUpReason]int{}}
+	for _, wait := range []time.Duration{0, 15 * time.Second, time.Minute, 3 * time.Minute, 6 * time.Minute, 0} {
+		d.advance(wait)
+		d.subscribeEndpoint(ep)
+		res := d.deliverDue()
+		tally.GapsFailed += res.GapsFailed
+		tally.GapsSent += res.GapsSent
+		tally.GaveUp[faucet.GiveUpAttemptsExhausted] += res.GaveUp[faucet.GiveUpAttemptsExhausted]
+	}
+	require.Equal(t, 1, tally.GaveUp[faucet.GiveUpAttemptsExhausted], "the delivery used all its attempts while the endpoint was down")
+	require.Equal(t, 1, tally.GapsFailed, "and the endpoint answered the gap that it owes with 500 too")
+	require.Zero(t, tally.GapsSent)
+	gaps := d.rcv.envelopesOf("/hook", "gap")
+	require.Len(t, gaps, 1)
+	require.Equal(t, cursorBelow(lost), d.gapCursor(gaps[0], ep, sub.ID))
+
+	next := d.newRunEvent()
+	res := d.deliverDue()
+	require.Equal(t, 1, res.Delivered, "the endpoint is back, and the next event reaches it")
+	require.Zero(t, res.GapsSent+res.GapsFailed, "the gap waits for its lease")
+	events := d.rcv.eventRequests("/hook")
+	require.Equal(t, cursorBelow(lost), events[len(events)-1].body(t).Cursor, "while the gap is owed, the next event's cursor stays below the lost event")
+
+	d.advance(faucet.DeliveryLease)
+	d.subscribeEndpoint(ep)
+	res = d.deliverDue()
+	require.Equal(t, 1, res.GapsSent, "after its lease the gap goes again, and the endpoint takes it")
+	gaps = d.rcv.envelopesOf("/hook", "gap")
+	require.Len(t, gaps, 2)
+	require.Equal(t, gaps[0].messageID(), gaps[1].messageID(), "a retry of a gap carries the webhook-id of its first send")
+	require.Equal(t, cursorBelow(lost), d.gapCursor(gaps[1], ep, sub.ID))
+	require.Contains(t, logLine(t, d.logs.String(), "the gap envelope was not delivered"), "reason=http_5xx")
+
+	d.advance(faucet.DeliveryLease)
+	d.subscribeEndpoint(ep)
+	require.Zero(t, d.deliverDue().GapsSent, "a gap that the endpoint took is not sent again")
+	after := d.newRunEvent()
+	d.deliverDue()
+	events = d.rcv.eventRequests("/hook")
+	require.Equal(t, cursorBelow(after), events[len(events)-1].body(t).Cursor, "once the gap went out, the cursor moves past the lost event")
+	require.Equal(t, next.RepoPosition+1, after.RepoPosition)
+
+	d.rcv.answer("/hook", always(http.StatusRequestEntityTooLarge))
+	refused := d.newRunEvent()
+	d.deliverDue()
+	d.deliverDue()
+	gaps = d.rcv.envelopesOf("/hook", "gap")
+	require.Len(t, gaps, 3, "a later give-up owes a gap of its own")
+	require.Equal(t, cursorBelow(refused), d.gapCursor(gaps[2], ep, sub.ID))
+	require.NotEqual(t, gaps[0].messageID(), gaps[2].messageID(), "a gap for another loss carries another webhook-id")
+	d.requireNoCredentialInLogs(ep)
+}
+
+// A gap that the endpoint answers with 2xx, 410 or 413 ends: 2xx took it, a 410
+// turns it down on purpose, and a 413 to a body this small never succeeds. It
+// is not sent again, and the cursor of the next event moves on.
+func TestDeliverDueSendsAGapNoMoreOnceTheEndpointTookOrRefusedIt(t *testing.T) {
+	t.Parallel()
+
+	for _, status := range []int{http.StatusOK, http.StatusNoContent, http.StatusGone, http.StatusRequestEntityTooLarge} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			t.Parallel()
+			d := newDeliverHarness(t)
+			ep := d.endpoint("/hook")
+			d.rcv.answerEnvelope("/hook", "gap", func() int { return status })
+			d.purgedBeforeRead(ep)
+
+			res := d.deliverDue()
+			require.Equal(t, 1, res.GapsSent+res.GapsFailed)
+			for range 3 {
+				d.advance(faucet.DeliveryLease)
+				d.subscribeEndpoint(ep)
+				again := d.deliverDue()
+				require.Zero(t, again.GapsSent+again.GapsFailed, "the gap ended at its first answer")
+			}
+			require.Len(t, d.rcv.envelopesOf("/hook", "gap"), 1)
+
+			next := d.newRunEvent()
+			d.deliverDue()
+			events := d.rcv.eventRequests("/hook")
+			require.Equal(t, cursorBelow(next), events[len(events)-1].body(t).Cursor, "no gap is owed, so the cursor of the next event passes the purge")
+		})
+	}
+}
+
+// A subscriber whose endpoint never took the gap of a give-up, and whose
+// subscription lapses, subscribes again from the cursor of the last body that
+// it got. While the gap was owed that cursor stayed below the lost event, so
+// the lost event comes again, under the webhook-id that it had.
+func TestASubscriberThatLapsesWhileAGapIsOwedGetsTheLostEventAgainFromTheCursorItKept(t *testing.T) {
+	t.Parallel()
+
+	d := newDeliverHarness(t)
+	ep := d.endpoint("/hook")
+	d.subscribeEndpoint(ep)
+	d.advance(time.Second)
+	d.rcv.answer("/hook", func(n int) int {
+		if n == 1 {
+			return http.StatusRequestEntityTooLarge
+		}
+		return http.StatusOK
+	})
+	d.rcv.answerEnvelope("/hook", "gap", func() int { return http.StatusInternalServerError })
+
+	d.newRunEvent()
+	require.Equal(t, map[faucet.GiveUpReason]int{faucet.GiveUpEndpointPayloadTooLarge: 1}, d.deliverDue().GaveUp)
+	refused := d.rcv.eventRequests("/hook")[0]
+	d.newRunEvent()
+	require.Equal(t, 1, d.deliverDue().Delivered)
+	events := d.rcv.eventRequests("/hook")
+	require.Len(t, events, 2)
+	kept := events[1].body(t).Cursor
+	require.NotEmpty(t, d.rcv.envelopesOf("/hook", "gap"), "the endpoint got the gap and failed it")
+
+	d.advance(11 * time.Minute)
+	require.Zero(t, d.deliverDue().Sent, "the subscription lapsed")
+	resubscribe := subscribeTo(ep.args, d.rcv.url(ep.path), ep.secret)
+	resubscribe.Cursor = cursorOf(kept)
+	require.False(t, d.subscribe(resubscribe).Truncated)
+	d.deliverDue()
+	var again []string
+	for _, g := range d.rcv.eventRequests("/hook")[2:] {
+		again = append(again, g.messageID())
+	}
+	require.Contains(t, again, refused.messageID(), "the subscription made again from the kept cursor gets the lost event, under its webhook-id")
+}
+
+// A purge gap that the endpoint did not take holds the cursor of every body
+// below the purge mark, so a subscriber that lapses and resumes from a body's
+// cursor hears of the purge.
+func TestAResumeFromABodyCursorReportsAPurgeWhoseGapIsStillOwed(t *testing.T) {
+	t.Parallel()
+
+	d := newDeliverHarness(t)
+	ep := d.endpoint("/hook")
+	d.rcv.answerEnvelope("/hook", "gap", func() int { return http.StatusInternalServerError })
+	d.purgedBeforeRead(ep)
+
+	res := d.deliverDue()
+	require.Equal(t, 1, res.GapsFailed)
+	require.Equal(t, 1, res.Delivered, "the event that survived the purge is delivered")
+	kept := d.rcv.eventRequests("/hook")[0].body(t).Cursor
+	require.True(t, d.poll(pollParams("ci.run_completed", repoArgs(), cursorOf(kept))).Truncated, "a poll from the body's cursor reports the purge")
+
+	d.advance(11 * time.Minute)
+	resubscribe := subscribeTo(ep.args, d.rcv.url(ep.path), ep.secret)
+	resubscribe.Cursor = cursorOf(kept)
+	require.True(t, d.subscribe(resubscribe).Truncated, "a subscribe after the lapse from the body's cursor reports the purge")
 }
 
 type rivalStore struct {

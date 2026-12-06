@@ -38,6 +38,8 @@ var deliverySubtests = []subtest{
 	{"FinishGapKeepsALostGapThatAGiveUpRaisedWhileTheEnvelopeWasOut", finishGapKeepsALostGapThatAGiveUpRaisedWhileTheEnvelopeWasOut},
 	{"FinishDeliveryRaisesNoGapForAnAttemptItRefuses", finishDeliveryRaisesNoGapForAnAttemptItRefuses},
 	{"ClaimGapPassesOverALostGapOfAnExpiredOrRecreatedSubscription", claimGapPassesOverALostGapOfAnExpiredOrRecreatedSubscription},
+	{"ClaimDeliveryHoldsTheWatermarkAtAnOwedLostGap", claimDeliveryHoldsTheWatermarkAtAnOwedLostGap},
+	{"ClaimDeliveryHoldsTheWatermarkBelowThePurgeMarkWhileAPurgeGapIsOwed", claimDeliveryHoldsTheWatermarkBelowThePurgeMarkWhileAPurgeGapIsOwed},
 	{"ClaimDeliveryGivesOneAttemptToOneCaller", claimDeliveryGivesOneAttemptToOneCaller},
 	{"ClaimDeliveryLeaseRunsOutAndTheNextAttemptCounts", claimDeliveryLeaseRunsOutAndTheNextAttemptCounts},
 	{"ClaimDeliverySkipsExpiredSubscriptions", claimDeliverySkipsExpiredSubscriptions},
@@ -1370,4 +1372,57 @@ func claimGapPassesOverALostGapOfAnExpiredOrRecreatedSubscription(t *testing.T, 
 	require.NoError(t, err)
 	_, ok = r.claimGap()
 	require.False(t, ok, "the subscription made again after a delete lost nothing")
+}
+
+// retryNow ends the attempt as a failure that is due again at once.
+func (r *rig) retryNow(claim faucet.DeliveryClaim) {
+	r.t.Helper()
+	require.True(r.t, r.finish(claim.Ref, r.now, faucet.Finish{Kind: faucet.FinishRetry, RetryAt: r.now, Failure: faucet.CallbackHTTP5xx}).Accepted)
+}
+
+// While a lost gap is owed, every claim's watermark stays at the gap's cursor,
+// also while a claim of the gap is out, so no body moves the subscriber past an
+// event that it lost and was not told of. Once the gap ends, it moves on.
+func claimDeliveryHoldsTheWatermarkAtAnOwedLostGap(t *testing.T, s faucet.Store) {
+	r := newRig(t, s, 2)
+	r.enqueue(r.events...)
+	r.giveUpLosing(r.mustClaim(r.now))
+
+	held := r.mustClaim(r.now)
+	require.Equal(t, r.events[1].ID, held.Ref.EventID)
+	require.Equal(t, r.events[0].RepoPosition-1, held.Watermark, "a lost gap is owed, so the watermark stays below the lost event")
+	r.retryNow(held)
+
+	gap := r.mustClaimGap()
+	require.Equal(t, r.events[0].RepoPosition-1, gap.Cursor)
+	again := r.mustClaim(r.now)
+	require.Equal(t, gap.Cursor, again.Watermark, "a gap that is out and not yet taken still holds the watermark at its cursor")
+	r.retryNow(again)
+
+	require.NoError(t, s.FinishGap(r.ctx, gap.Ref))
+	after := r.mustClaim(r.now)
+	require.Equal(t, r.events[1].RepoPosition-1, after.Watermark, "once the gap ended, the watermark moves past the lost event")
+}
+
+// While a purge gap is owed, every claim's watermark stays below the line's
+// purge mark, so a resume from a body's cursor reports the purge. Once the gap
+// ends, it moves on.
+func claimDeliveryHoldsTheWatermarkBelowThePurgeMarkWhileAPurgeGapIsOwed(t *testing.T, s faucet.Store) {
+	r := newRig(t, s, 1)
+	_, err := s.Purge(r.ctx, time.Now().Add(time.Hour))
+	require.NoError(t, err)
+	purged := r.events[0]
+	r.recordGap(purged.ID)
+	survivor := r.addEvent()
+	r.enqueue(survivor)
+
+	held := r.mustClaim(r.now)
+	require.Equal(t, purged.RepoPosition-1, held.Watermark, "a purge gap is owed, so the watermark stays below the purge mark")
+	r.retryNow(held)
+
+	gap := r.mustClaimGap()
+	require.Equal(t, purged.RepoPosition, gap.Cursor, "the gap itself carries the purge mark")
+	require.NoError(t, s.FinishGap(r.ctx, gap.Ref))
+	after := r.mustClaim(r.now)
+	require.Equal(t, survivor.RepoPosition-1, after.Watermark, "once the gap ended, the watermark reaches the purge mark")
 }
