@@ -83,7 +83,9 @@ type webhookBody struct {
 // service's guarded client, and records how each attempt ended. Hosts call it
 // on a schedule, for example every minute from a cron route, and a call
 // finishes inside the deadline of ctx: it starts no attempt with less than 10
-// seconds left.
+// seconds left. With WebhookDeps.SendOnIngest the webhook handler sends most
+// deliveries before DeliverDue sees them, and DeliverDue sends the retries,
+// what the handler had no time or attempts for, and the gaps.
 //
 // A subscription gets only the events of the repository it was granted, of its
 // event type, that match its sha, pr and field filter arguments, and only while
@@ -124,8 +126,9 @@ type webhookBody struct {
 // at a time, for deliveries and gaps alike, so one endpoint that stalls cannot
 // hold up the others. WebhookDeps.MaxWorkersPerOrigin changes the number.
 //
-// Calls may overlap, in one process or in several. A claim gives an attempt to
-// one caller for 30 seconds, and a caller whose claim lapsed records nothing.
+// Calls may overlap, in one process or in several, and with the sends of the
+// webhook handler. A claim gives an attempt to one caller for 30 seconds, and
+// a caller whose claim lapsed records nothing.
 // A call that dies between a claim and its result leaves the delivery to the
 // next call after the lease, and the attempt counts.
 //

@@ -12,7 +12,7 @@ A signed delivery of a handled event and action is normalized and stored as one 
 - Every action of `issue_comment` on a pull request becomes `pr.comment_<action>`, for example `pr.comment_created` and `pr.comment_deleted`.
 - Every action of `pull_request_review_comment` becomes `pr.review_comment_<action>`, and every action of `pull_request_review_thread` becomes `pr.review_thread_<action>`.
 - `workflow_run`, `check_run` and `check_suite` store only the pull requests whose base is this repository. A pull request whose base is another repository, such as a fork's pull request to upstream, is dropped from `prs`. `workflow_job` and `status` name no pull request, so their `prs` is empty.
-- The reply is 200 with the body `stored`.
+- The reply is 200 with the body `stored`. In webhook mode with `FAUCET_WEBHOOK_SEND_ON_INGEST` not `false`, it comes after the request sent the webhook deliveries that the event queued (see [delivery](delivery.md)), up to 8 seconds after the request arrived, and a send that failed leaves it `stored`.
 
 ## How to get to it (user POV)
 

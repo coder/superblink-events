@@ -17,6 +17,8 @@ const (
 	// envWebhookSendOnIngest turns off the sends inside the webhook request
 	// when it is false.
 	envWebhookSendOnIngest = "FAUCET_WEBHOOK_SEND_ON_INGEST"
+	sendOnIngestOn         = "true"
+	sendOnIngestOff        = "false"
 
 	verifyAllowlist = "allowlist"
 	verifyHandshake = "handshake"
@@ -78,12 +80,12 @@ func loadWebhookConfig(getenv func(string) string, cfg *config) error {
 // off, and with webhook delivery off too.
 func loadSendOnIngest(getenv func(string) string) (bool, error) {
 	switch getenv(envWebhookSendOnIngest) {
-	case "", "true":
+	case "", sendOnIngestOn:
 		return true, nil
-	case "false":
+	case sendOnIngestOff:
 		return false, nil
 	}
-	return false, xerrors.Errorf("%s must be true or false", envWebhookSendOnIngest)
+	return false, xerrors.Errorf("%s must be %s or %s", envWebhookSendOnIngest, sendOnIngestOn, sendOnIngestOff)
 }
 
 func newAllowlist(rawOrigins string) (faucet.CallbackVerifier, error) {

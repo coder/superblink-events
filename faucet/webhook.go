@@ -42,6 +42,14 @@ const (
 // repository records it first, ping and ignored events too. A repository
 // event that renamed or transferred the repository answers 500 when faucet
 // could not record it.
+//
+// With WebhookDeps.SendOnIngest, a delivery that stored an event sends the
+// webhook deliveries that it queued before it answers: at most 8, each started
+// in the first second after the request arrived, in a run that ends 8 seconds
+// after it, so GitHub's answer comes inside the 10 seconds that GitHub waits.
+// The run's failures are logged and leave the answer at 200: the event is
+// stored, and DeliverDue sends what the run did not. A duplicate, a ping and
+// an ignored event send nothing.
 func (s *Service) WebhookHandler() http.Handler {
 	return http.HandlerFunc(s.serveWebhook)
 }
