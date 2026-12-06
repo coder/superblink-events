@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -103,9 +104,29 @@ type eventsHarness struct {
 	store      *fakeStore
 	clock      *quartz.Mock
 	authz      *fakeAuthorizer
-	logs       *bytes.Buffer
+	logs       *syncBuffer
 	session    *mcp.ClientSession
 	deliveries int
+}
+
+// syncBuffer holds a harness's logs. A test reads them while the service can
+// still log from a goroutine of its own, such as an MCP handler that outlived
+// the client's call.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 func newEventsHarness(t *testing.T, mutate ...func(*faucet.Deps)) *eventsHarness {
@@ -116,7 +137,7 @@ func newEventsHarness(t *testing.T, mutate ...func(*faucet.Deps)) *eventsHarness
 	clock := quartz.NewMock(t)
 	store := &fakeStore{now: func() time.Time { return clock.Now() }}
 	authz := &fakeAuthorizer{repos: map[string]int64{testRepo: repoID, otherRepo: otherRepoID}}
-	logs := &bytes.Buffer{}
+	logs := &syncBuffer{}
 
 	deps := testDeps(store)
 	deps.Authorizer = authz
