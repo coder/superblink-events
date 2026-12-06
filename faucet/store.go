@@ -508,7 +508,8 @@ type Store interface {
 	// out. Its cursor is the place on the line below the lowest event that the
 	// subscription still holds a delivery of, ref.EventID included, and stays
 	// at the lowest place that such a give-up named until FinishGap ends the
-	// gap.
+	// gap. A FinishDead with f.Gap records it only when the subscription
+	// stays, because a renewal sealed a new secret after the claim.
 	FinishDelivery(ctx context.Context, ref DeliveryRef, now time.Time, f Finish) (FinishResult, error)
 	// ExpireDeliveries deletes the deliveries of subscriptions that expired at
 	// or before now, except the ones that a claim holds, and returns how many

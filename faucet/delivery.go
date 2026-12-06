@@ -230,9 +230,11 @@ type Finish struct {
 	// Unreadable is the sealed secret that could not be opened, for FinishDead.
 	Unreadable []byte
 	// Gap owes the subscription a gap through the delivery's event, for a
-	// FinishGiveUp whose subscriber did not get the event. Store.FinishDelivery
-	// and RawStore.FinishRawDelivery record it with the end of the delivery,
-	// and only for an attempt that they accept.
+	// FinishGiveUp whose subscriber did not get the event, and for every
+	// FinishDead. Store.FinishDelivery and RawStore.FinishRawDelivery record it
+	// with the end of the delivery, and only for an attempt that they accept.
+	// For a FinishDead they record it only when the subscription stays,
+	// because a renewal sealed a new secret after the claim.
 	Gap bool
 }
 
@@ -247,8 +249,8 @@ func (f Finish) Validate() error {
 		return xerrors.New("a give-up carries no retry time or sealed secret, and its failure must be a category")
 	case f.Kind == FinishDead && (len(f.Unreadable) == 0 || !f.RetryAt.IsZero() || f.Failure != ""):
 		return xerrors.New("a dead delivery needs the sealed secret and nothing else")
-	case f.Gap && f.Kind != FinishGiveUp:
-		return xerrors.New("only a give-up owes a gap")
+	case f.Gap && f.Kind != FinishGiveUp && f.Kind != FinishDead:
+		return xerrors.New("only a give-up or a dead delivery owes a gap")
 	case f.Kind < FinishDelivered || f.Kind > FinishDead:
 		return xerrors.New("unknown finish kind")
 	}
@@ -277,7 +279,9 @@ type GiveUpReason string
 //   - repo_mismatch: the event is outside what the subscription is granted,
 //     so it was never the subscriber's to get.
 //   - secret_unreadable and arguments_undecodable: the subscription is
-//     deleted with its deliveries, and nothing is left to sign a gap.
+//     deleted with its deliveries, and nothing is left to sign a gap. When a
+//     renewal sealed a new secret first, the subscription stays, and the
+//     FinishDead's own Gap owes it one.
 //   - subscription_expired: no subscription is left to tell, and a subscribe
 //     from the cursor that the subscriber kept sends the event again.
 func (r GiveUpReason) losesEvent() bool {

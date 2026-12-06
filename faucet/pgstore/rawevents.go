@@ -441,12 +441,7 @@ func finishRawLocked(ctx context.Context, q *database.Queries, ref faucet.Delive
 	if f.Kind != faucet.FinishRetry {
 		result.Removed = 1
 	}
-	if f.Gap {
-		err = q.RaiseRawGaps(ctx, database.RaiseRawGapsParams{Through: ref.EventID, KeyHashes: [][]byte{ref.Key[:]}, Incarnations: []time.Time{ref.Incarnation}})
-		if err != nil {
-			return faucet.FinishResult{}, xerrors.Errorf("raise raw gap: %w", err)
-		}
-	}
+	var deleted bool
 	switch {
 	case f.Kind == faucet.FinishDelivered:
 		err = q.RecordDeliverySuccess(ctx, database.RecordDeliverySuccessParams{Now: sql.NullTime{Time: now, Valid: true}, KeyHash: ref.Key[:]})
@@ -456,11 +451,18 @@ func finishRawLocked(ctx context.Context, q *database.Queries, ref faucet.Delive
 		})
 	case f.Kind == faucet.FinishDead:
 		var others int64
-		others, err = deleteDeadRawSubscription(ctx, q, ref, f.Unreadable)
+		others, deleted, err = deleteDeadRawSubscription(ctx, q, ref, f.Unreadable)
 		result.Removed += others
 	}
 	if err != nil {
 		return faucet.FinishResult{}, err
+	}
+	// A deleted subscription has no one left to tell.
+	if f.Gap && !deleted {
+		err = q.RaiseRawGaps(ctx, database.RaiseRawGapsParams{Through: ref.EventID, KeyHashes: [][]byte{ref.Key[:]}, Incarnations: []time.Time{ref.Incarnation}})
+		if err != nil {
+			return faucet.FinishResult{}, xerrors.Errorf("raise raw gap: %w", err)
+		}
 	}
 	return result, nil
 }
@@ -469,19 +471,19 @@ func finishRawLocked(ctx context.Context, q *database.Queries, ref faucet.Delive
 // sealed bytes that could not be opened, as deleteDeadSubscription does. No
 // foreign key takes the raw deliveries with it, so it deletes those of the
 // incarnation and returns how many.
-func deleteDeadRawSubscription(ctx context.Context, q *database.Queries, ref faucet.DeliveryRef, unreadable []byte) (int64, error) {
-	deleted, err := q.DeleteSubscriptionIfSealed(ctx, database.DeleteSubscriptionIfSealedParams{KeyHash: ref.Key[:], SecretEnc: unreadable})
+func deleteDeadRawSubscription(ctx context.Context, q *database.Queries, ref faucet.DeliveryRef, unreadable []byte) (others int64, deleted bool, err error) {
+	rows, err := q.DeleteSubscriptionIfSealed(ctx, database.DeleteSubscriptionIfSealedParams{KeyHash: ref.Key[:], SecretEnc: unreadable})
 	if err != nil {
-		return 0, xerrors.Errorf("delete subscription: %w", err)
+		return 0, false, xerrors.Errorf("delete subscription: %w", err)
 	}
-	if deleted == 0 {
-		return 0, nil
+	if rows == 0 {
+		return 0, false, nil
 	}
-	others, err := q.DeleteRawDeliveriesOf(ctx, database.DeleteRawDeliveriesOfParams{KeyHash: ref.Key[:], Incarnation: ref.Incarnation})
+	others, err = q.DeleteRawDeliveriesOf(ctx, database.DeleteRawDeliveriesOfParams{KeyHash: ref.Key[:], Incarnation: ref.Incarnation})
 	if err != nil {
-		return 0, xerrors.Errorf("delete raw deliveries: %w", err)
+		return 0, false, xerrors.Errorf("delete raw deliveries: %w", err)
 	}
-	return others, nil
+	return others, true, nil
 }
 
 // ClaimRawGap is one statement, like ClaimGap.

@@ -462,9 +462,6 @@ func (s *fakeStore) FinishRawDelivery(ctx context.Context, ref faucet.DeliveryRe
 		delete(s.rawOutbox, k)
 		result.Removed = 1
 	}
-	if f.Gap {
-		s.raiseRawGapLocked(fakeRawGapKey{ref.Key, ref.Incarnation.UnixNano()}, ref.EventID)
-	}
 	switch {
 	case f.Kind == faucet.FinishDelivered:
 		sub.Status = faucet.DeliveryStatus{LastDeliveryAt: now}
@@ -482,6 +479,9 @@ func (s *fakeStore) FinishRawDelivery(ctx context.Context, ref faucet.DeliveryRe
 		}
 		s.dropSubscriptionLocked(ref.Key)
 		return result, nil
+	}
+	if f.Gap {
+		s.raiseRawGapLocked(fakeRawGapKey{ref.Key, ref.Incarnation.UnixNano()}, ref.EventID)
 	}
 	s.subs[ref.Key] = sub
 	return result, nil

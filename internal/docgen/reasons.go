@@ -30,9 +30,9 @@ var giveUpReasons = map[string]giveUpReason{
 	"window_expired":             {true, "The next attempt would come more than {faucet.DeliveryWindow} after the event was queued."},
 	"event_purged":               {true, "A retention purge deleted the event before the delivery ended, or, for a raw event, a purge dropped its payload."},
 	"repo_mismatch":              {false, "The event is outside the target that the subscription is granted now: another repository, or a repository of another owner. It was never the subscription's to get, so it is owed no gap."},
-	"secret_unreadable":          {false, "The subscriber's sealed secret does not open, as after a change of `FAUCET_WEBHOOK_KEY`. The subscription is deleted too, until its subscriber renews, so no subscription is left to send a gap to."},
+	"secret_unreadable":          {false, "The subscriber's sealed secret does not open, as after a change of `FAUCET_WEBHOOK_KEY`. The subscription is deleted too, until its subscriber renews, so no subscription is left to send a gap to. When a renewal sealed a new secret first, the subscription stays and is owed a gap."},
 	"subscription_expired":       {false, "The subscription expired before the delivery ended. A raw delivery also ends so when its subscription was unsubscribed, or deleted after a renewal found access revoked. No subscription is left to send a gap to: a typed subscribe from the cursor that the subscriber kept sends the event again, and a raw one answers `truncated: true`."},
-	"arguments_undecodable":      {false, "The subscription's stored arguments do not decode, or hold a list longer than an argument may now be, so Superblink Events deleted the subscription with its deliveries, and no subscription is left to send a gap to."},
+	"arguments_undecodable":      {false, "The subscription's stored arguments do not decode, or hold a list longer than an argument may now be, so Superblink Events deleted the subscription with its deliveries, and no subscription is left to send a gap to. When a renewal sealed a new secret first, the subscription stays and is owed a gap."},
 }
 
 // callbackReason explains one faucet.CallbackReason. faucet's

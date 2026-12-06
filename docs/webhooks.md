@@ -108,9 +108,9 @@ A delivery that a run takes and that doesn't succeed ends with one of these reas
 | `window_expired` | yes | The next attempt would come more than 15 minutes after the event was queued. |
 | `event_purged` | yes | A retention purge deleted the event before the delivery ended, or, for a raw event, a purge dropped its payload. |
 | `repo_mismatch` | no | The event is outside the target that the subscription is granted now: another repository, or a repository of another owner. It was never the subscription's to get, so it is owed no gap. |
-| `secret_unreadable` | no | The subscriber's sealed secret does not open, as after a change of `FAUCET_WEBHOOK_KEY`. The subscription is deleted too, until its subscriber renews, so no subscription is left to send a gap to. |
+| `secret_unreadable` | no | The subscriber's sealed secret does not open, as after a change of `FAUCET_WEBHOOK_KEY`. The subscription is deleted too, until its subscriber renews, so no subscription is left to send a gap to. When a renewal sealed a new secret first, the subscription stays and is owed a gap. |
 | `subscription_expired` | no | The subscription expired before the delivery ended. A raw delivery also ends so when its subscription was unsubscribed, or deleted after a renewal found access revoked. No subscription is left to send a gap to: a typed subscribe from the cursor that the subscriber kept sends the event again, and a raw one answers `truncated: true`. |
-| `arguments_undecodable` | no | The subscription's stored arguments do not decode, or hold a list longer than an argument may now be, so Superblink Events deleted the subscription with its deliveries, and no subscription is left to send a gap to. |
+| `arguments_undecodable` | no | The subscription's stored arguments do not decode, or hold a list longer than an argument may now be, so Superblink Events deleted the subscription with its deliveries, and no subscription is left to send a gap to. When a renewal sealed a new secret first, the subscription stays and is owed a gap. |
 <!-- END generated:give-up-reasons -->
 
 A delivery can also end with its subscription and no reason: `events/unsubscribe` and a renewal that finds access revoked delete the subscription with the deliveries it still holds, and `/cron/purge` counts the deliveries of the expired subscriptions that it deletes in `ended_deliveries`.

@@ -776,8 +776,13 @@ func (r *deliveryRun) attempt(ctx context.Context, o outbound) error {
 		logger.Info(ctx, "the run ended during the request, the delivery waits for its lease")
 		return nil
 	}
-	if out.finish.Kind == FinishGiveUp {
+	switch out.finish.Kind {
+	case FinishGiveUp:
 		out.finish.Gap = o.owesGap(out.reason)
+	case FinishDead:
+		// The subscriber never got the event. The store records the gap only
+		// if the subscription survives the end of the delivery.
+		out.finish.Gap = true
 	}
 
 	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finishTimeout)
