@@ -14,7 +14,8 @@ const (
 	// holds. The enqueue stops there, and the events behind the cap stay in
 	// the log until the deliveries ahead of them end.
 	MaxPendingDeliveries = 100
-	// MaxDeliveryAttempts is the most requests that one delivery gets.
+	// MaxDeliveryAttempts is the most requests that one delivery gets, and
+	// the most sends of one gap.
 	MaxDeliveryAttempts = 5
 	// DeliveryWindow is how long after the enqueue a delivery may still send.
 	DeliveryWindow = 15 * time.Minute
@@ -23,8 +24,9 @@ const (
 	DeliveryLease = 30 * time.Second
 )
 
-// deliveryBackoff is the wait after attempt n, at index n-1. The fifth
-// attempt has no wait, because nothing follows it.
+// deliveryBackoff is the wait after attempt n, at index n-1, of a delivery
+// and of the sends of a gap. The fifth attempt has no wait, because nothing
+// follows it.
 var deliveryBackoff = [MaxDeliveryAttempts - 1]time.Duration{15 * time.Second, time.Minute, 3 * time.Minute, 6 * time.Minute}
 
 // DeliveryStatus is what a subscription has recorded about its deliveries, for
