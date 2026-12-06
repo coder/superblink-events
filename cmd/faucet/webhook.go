@@ -14,6 +14,9 @@ const (
 	envWebhookKey     = "FAUCET_WEBHOOK_KEY" //nolint:gosec // The name of an environment variable, not a credential.
 	envWebhookOrigins = "FAUCET_WEBHOOK_ALLOWED_ORIGINS"
 	envWebhookVerify  = "FAUCET_WEBHOOK_CALLBACK_VERIFICATION"
+	// envWebhookSendOnIngest turns off the sends inside the webhook request
+	// when it is false.
+	envWebhookSendOnIngest = "FAUCET_WEBHOOK_SEND_ON_INGEST"
 
 	verifyAllowlist = "allowlist"
 	verifyHandshake = "handshake"
@@ -26,6 +29,10 @@ const (
 // an operator who set both could think that the allowlist still limits the
 // destinations. No error names a value, because one of them is a key.
 func loadWebhookConfig(getenv func(string) string, cfg *config) error {
+	sendOnIngest, err := loadSendOnIngest(getenv)
+	if err != nil {
+		return err
+	}
 	rawKey, rawOrigins, mode := getenv(envWebhookKey), getenv(envWebhookOrigins), getenv(envWebhookVerify)
 	switch {
 	case mode == "" && rawKey == "" && rawOrigins == "":
@@ -52,7 +59,7 @@ func loadWebhookConfig(getenv func(string) string, cfg *config) error {
 	if err != nil {
 		return xerrors.Errorf("%s must be the standard base64 of exactly 32 bytes that are not all zero", envWebhookKey)
 	}
-	deps := &faucet.WebhookDeps{Key: key, Client: newCallbackClient()}
+	deps := &faucet.WebhookDeps{Key: key, Client: newCallbackClient(), SendOnIngest: sendOnIngest}
 	if mode == verifyHandshake {
 		deps.Callbacks, err = faucet.NewCallbackHandshake(faucet.HandshakeOptions{Client: deps.Client})
 		if err != nil {
@@ -64,6 +71,19 @@ func loadWebhookConfig(getenv func(string) string, cfg *config) error {
 	}
 	cfg.webhook = deps
 	return nil
+}
+
+// loadSendOnIngest reads the switch, which is on when unset. A value that is
+// neither true nor false stops the start, as a typo must not turn the sends
+// off, and with webhook delivery off too.
+func loadSendOnIngest(getenv func(string) string) (bool, error) {
+	switch getenv(envWebhookSendOnIngest) {
+	case "", "true":
+		return true, nil
+	case "false":
+		return false, nil
+	}
+	return false, xerrors.Errorf("%s must be true or false", envWebhookSendOnIngest)
 }
 
 func newAllowlist(rawOrigins string) (faucet.CallbackVerifier, error) {

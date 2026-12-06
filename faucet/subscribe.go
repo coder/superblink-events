@@ -70,6 +70,7 @@ type webhookState struct {
 	idKey                 []byte
 	nonceKey              []byte
 	workersPerOrigin      int
+	sendOnIngest          bool
 	logger                slog.Logger
 	terminated            struct{ sent, failed atomic.Uint64 }
 	warned                windowWarnings
@@ -94,7 +95,7 @@ func newWebhookState(d WebhookDeps, clock quartz.Clock, logger slog.Logger) (*we
 	if workersPerOrigin == 0 {
 		workersPerOrigin = defaultMaxWorkersPerOrigin
 	}
-	return &webhookState{aead: aead, callbacks: d.Callbacks, allowInsecureLoopback: d.AllowInsecureLoopback, verified: newCallbackCache(clock), client: client, idKey: d.Key.messageIDKey(), nonceKey: d.Key.sealNonceKey(), workersPerOrigin: workersPerOrigin, logger: logger}, nil
+	return &webhookState{aead: aead, callbacks: d.Callbacks, allowInsecureLoopback: d.AllowInsecureLoopback, verified: newCallbackCache(clock), client: client, idKey: d.Key.messageIDKey(), nonceKey: d.Key.sealNonceKey(), workersPerOrigin: workersPerOrigin, sendOnIngest: d.SendOnIngest, logger: logger}, nil
 }
 
 // subscriptionParams holds the params of events/subscribe and

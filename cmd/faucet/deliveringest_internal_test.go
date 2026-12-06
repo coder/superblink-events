@@ -339,6 +339,7 @@ func TestEveryPushIsSentOnceWhileWebhooksAndScheduledRunsOverlap(t *testing.T) {
 		require.Equal(t, 1, n, "webhook-id %s was sent once", id)
 	}
 	runs, delivered := ingestDelivered(srv.logs.String()[logged:])
+	t.Logf("delivered at ingest %d, by the scheduled runs %d", delivered, cron.delivered)
 	require.Equal(t, pushes, runs, "every stored push ran a send at ingest")
 	require.Equal(t, pushes, delivered+cron.delivered, "the runs at ingest and the scheduled runs delivered each push once between them")
 	require.Zero(t, srv.queuedDeliveries(t))

@@ -146,7 +146,7 @@ func (s *Service) DeliverDue(ctx context.Context) (DeliverResult, error) {
 	if s.webhook == nil {
 		return DeliverResult{}, ErrNoWebhook
 	}
-	run := &deliveryRun{svc: s, wh: s.webhook, result: DeliverResult{GaveUp: map[GiveUpReason]int{}}, gate: endpointGate{limit: s.webhook.workersPerOrigin}}
+	run := s.newRun(scheduledRun)
 	if err := run.enqueue(ctx); err != nil {
 		return run.result, cmp.Or(run.scanErr, run.unlessEnded(ctx, err))
 	}
@@ -155,21 +155,46 @@ func (s *Service) DeliverDue(ctx context.Context) (DeliverResult, error) {
 	}
 	run.sweepPreviousSecrets(ctx)
 	err := cmp.Or(run.scanErr, run.send(ctx))
-	res := run.result
-	logger := s.logger.Debug
+	run.logResult(ctx, s.logger, "deliveries run")
+	return run.result, err
+}
+
+func (s *Service) newRun(limits runLimits) *deliveryRun {
+	return &deliveryRun{svc: s, wh: s.webhook, limits: limits, result: DeliverResult{GaveUp: map[GiveUpReason]int{}}, gate: endpointGate{limit: s.webhook.workersPerOrigin}}
+}
+
+// logResult logs one summary line of the run, at Info when it did something.
+func (r *deliveryRun) logResult(ctx context.Context, logger slog.Logger, msg string) {
+	res := r.result
+	log := logger.Debug
 	if res.Claimed > 0 || res.Enqueued > 0 || res.GaveUpTotal() > 0 {
-		logger = s.logger.Info
+		log = logger.Info
 	}
-	logger(ctx, "deliveries run",
+	log(ctx, msg,
 		slog.F("enqueued", res.Enqueued), slog.F("gaps", res.Gaps), slog.F("gaps_sent", res.GapsSent), slog.F("gaps_failed", res.GapsFailed), slog.F("claimed", res.Claimed), slog.F("sent", res.Sent),
 		slog.F("delivered", res.Delivered), slog.F("retried", res.Retried), slog.F("gave_up", res.GaveUpTotal()),
 		slog.F("superseded", res.Superseded), slog.F("incomplete", res.Incomplete))
-	return res, err
+}
+
+// runLimits bound one delivery run.
+type runLimits struct {
+	claims, workers int           // most attempts the run takes, and how many at once
+	scanBatches     int           // most batches of maxScanTargetsPerBatch subscriptions it reads
+	startRead       time.Duration // least time left on the deadline to start a subscription's read
+	startSend       time.Duration // least time left to start an attempt
+	upkeep          bool          // also sends owed gaps, ends deliveries of expired subscriptions, clears expired previous secrets
+}
+
+// scheduledRun is the run of DeliverDue.
+var scheduledRun = runLimits{
+	claims: maxClaimsPerRun, workers: deliverWorkers, scanBatches: maxScanBatches,
+	startRead: 2 * minTimeToStart, startSend: minTimeToStart, upkeep: true,
 }
 
 type deliveryRun struct {
-	svc *Service
-	wh  *webhookState
+	svc    *Service
+	wh     *webhookState
+	limits runLimits
 
 	mu     sync.Mutex
 	result DeliverResult
@@ -324,7 +349,7 @@ func (r *deliveryRun) unlessEnded(ctx context.Context, err error) error {
 
 // enqueue reads the events of the subscriptions that have some, in batches
 // that start with the ones furthest behind. It leaves the sends the time they
-// need: it starts no subscription with less than twice minTimeToStart left.
+// need: it starts no subscription with less than the run's startRead left.
 // The reads of one principal's subscriptions share scanTimeout, so no
 // principal can take the run from the others, and a later batch passes over
 // the principals that used it up. A subscription that the run did not read to
@@ -334,7 +359,7 @@ func (r *deliveryRun) enqueue(ctx context.Context) error {
 	unfinished := map[SubscriptionKeyHash]bool{}
 	spent := map[string]time.Duration{}
 	var spentUp []string
-	for range maxScanBatches {
+	for range r.limits.scanBatches {
 		now := s.clock.Now()
 		targets, err := s.store.ScanTargets(ctx, now, MaxPendingDeliveries, maxScanTargetsPerBatch, spentUp...)
 		if err != nil {
@@ -344,7 +369,7 @@ func (r *deliveryRun) enqueue(ctx context.Context) error {
 			if unfinished[target.KeyHash] {
 				continue
 			}
-			if ctx.Err() != nil || r.outOfTimeFor(ctx, 2*minTimeToStart) {
+			if ctx.Err() != nil || r.outOfTimeFor(ctx, r.limits.startRead) {
 				r.add(func(res *DeliverResult) { res.Incomplete = true })
 				return nil
 			}
@@ -649,11 +674,13 @@ func (r *deliveryRun) send(ctx context.Context) error {
 		}
 		stopped.Store(true)
 	}
-	for range deliverWorkers {
+	for range r.limits.workers {
 		wg.Go(func() {
-			if err := r.sendGaps(ctx); err != nil {
-				fail(err)
-				return
+			if r.limits.upkeep {
+				if err := r.sendGaps(ctx); err != nil {
+					fail(err)
+					return
+				}
 			}
 			kinds := r.claimKinds()
 			for !stopped.Load() {
@@ -661,7 +688,7 @@ func (r *deliveryRun) send(ctx context.Context) error {
 					r.add(func(res *DeliverResult) { res.Incomplete = true })
 					return
 				}
-				if reserved.Add(1) > maxClaimsPerRun {
+				if reserved.Add(1) > int64(r.limits.claims) {
 					r.add(func(res *DeliverResult) { res.Incomplete = true })
 					return
 				}
@@ -694,7 +721,7 @@ func (r *deliveryRun) send(ctx context.Context) error {
 }
 
 func (r *deliveryRun) outOfTime(ctx context.Context) bool {
-	return r.outOfTimeFor(ctx, minTimeToStart)
+	return r.outOfTimeFor(ctx, r.limits.startSend)
 }
 
 func (r *deliveryRun) outOfTimeFor(ctx context.Context, least time.Duration) bool {

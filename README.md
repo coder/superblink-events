@@ -92,6 +92,7 @@ Point an MCP client at `https://<your host>/github/mcp`. A coding agent connects
 | `FAUCET_WEBHOOK_KEY` | for webhooks | 32 random bytes, base64. Seals subscriber secrets at rest. |
 | `FAUCET_WEBHOOK_CALLBACK_VERIFICATION` | no | How webhook mode checks callback URLs: `allowlist` (default) or `handshake`. |
 | `FAUCET_WEBHOOK_ALLOWED_ORIGINS` | in `allowlist` mode | Comma-separated `https://host[:port]` origins that may receive webhooks. Must be unset in `handshake` mode. |
+| `FAUCET_WEBHOOK_SEND_ON_INGEST` | no | `true` (default) or `false`. With `true` the GitHub webhook request sends the deliveries that its event queued before it answers, at most 8, each started in the first second, so a subscriber does not wait for `/cron/deliver`. GitHub's answer then waits for those sends, up to 8 seconds after the request arrived. Set `false` to answer GitHub without that wait, or when `/cron/deliver` runs often enough to need no help. |
 | `FAUCET_HOOK_TOKEN` | for redelivery | GitHub token that lists and redelivers the hook's deliveries. |
 | `FAUCET_HOOK_ID` | for redelivery | Numeric ID of the GitHub webhook to watch for failed deliveries. |
 | `FAUCET_HOOK_ORG` | for an org hook | The organization that owns the hook. Set this or `FAUCET_HOOK_REPO`, not both. |

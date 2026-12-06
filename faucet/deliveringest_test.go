@@ -218,6 +218,7 @@ func TestEveryEventIsSentOnceWhileWebhooksAndScheduledRunsOverlap(t *testing.T) 
 		require.Equal(t, 1, n, "webhook-id %s was sent once", id)
 	}
 	ingest := d.ingestRuns()
+	t.Logf("delivered at ingest %d, by the scheduled runs %d", ingest.delivered, cronDelivered)
 	require.Equal(t, events, ingest.runs, "every stored event ran a send at ingest")
 	require.Equal(t, events, ingest.delivered+cronDelivered, "the runs at ingest and the scheduled runs delivered each event once between them")
 	require.Empty(t, d.store.deliveryRows())
@@ -382,4 +383,3 @@ func TestOnlyAStoredEventRunsASendAtIngest(t *testing.T) {
 	require.Equal(t, 1, d.deliverDue().Delivered)
 	require.Len(t, d.rcv.requests("/superblink"), 2)
 }
-

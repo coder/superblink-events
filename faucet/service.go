@@ -97,6 +97,13 @@ type WebhookDeps struct {
 	// that stalls cannot hold up the others. A negative value removes the cap,
 	// for a host whose subscribers all call back to one origin.
 	MaxWorkersPerOrigin int
+	// SendOnIngest makes the webhook handler send the deliveries that an
+	// event queued before it answers GitHub: at most 8, each started in the
+	// first second of the request, in a run that ends 8 seconds after the
+	// request arrived. DeliverDue still sends what that run did not, and the
+	// retries. The answer then waits for the sends. False leaves every send to
+	// DeliverDue.
+	SendOnIngest bool
 }
 
 // Service turns GitHub webhooks into stored events and serves them to waiters.
