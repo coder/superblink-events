@@ -24,7 +24,9 @@ const (
 
 // ingestRun is the run inside a webhook request that stored an event. It
 // takes at most as many attempts as the event queued deliveries, and leaves
-// the gaps and the sweeps to DeliverDue.
+// the gaps and the sweeps to DeliverDue. It records each result by its
+// deadline too, so a slow store cannot hold GitHub's answer past it: a result
+// that it could not record leaves the delivery to DeliverDue after the lease.
 var ingestRun = runLimits{
 	claims: maxIngestClaims, workers: maxIngestClaims, scanBatches: 1,
 	startRead: ingestTimeToStart, startSend: ingestTimeToStart,

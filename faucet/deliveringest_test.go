@@ -9,10 +9,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/coder/quartz"
 	"github.com/coder/superblink-events/faucet"
 )
 
@@ -186,6 +188,76 @@ func TestASendOutlivesTheGitHubRequestThatDropped(t *testing.T) {
 	d.advance(faucet.DeliveryLease + time.Second)
 	require.Zero(t, d.deliverDue().Claimed, "no lease waits to lapse")
 	require.Len(t, d.rcv.requests("/superblink"), 1)
+}
+
+// The run at ingest records each result by its deadline too, so a store that
+// is slow to record one cannot hold GitHub's answer past it. The delivery whose
+// result went unrecorded waits out its lease, and the scheduled run sends it
+// again with the same webhook-id.
+//
+// In a synctest bubble the endpoint takes 4 of the 6 seconds that an attempt
+// may take with no wait in real time. The transport stands in for the
+// receiver, because a goroutine that waits on a socket keeps the bubble's
+// clock still.
+func TestAWebhookRequestAnswersByItsDeadlineWhenTheStoreIsSlowToRecord(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		// The run's deadline is counted by the bubble's clock, which starts in
+		// 2000, and its time left by the service's mock clock.
+		time.Sleep(time.Until(quartz.NewMock(t).Now()))
+		store := &slowFinishStore{}
+		store.slow.Store(true)
+		var (
+			mu   sync.Mutex
+			sent []string
+		)
+		d := newSendingHarness(t, func(deps *faucet.Deps) {
+			store.Store = deps.Store
+			deps.Store = store
+			deps.Webhook.Client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				time.Sleep(4 * time.Second)
+				mu.Lock()
+				defer mu.Unlock()
+				sent = append(sent, req.Header.Get("webhook-id"))
+				return answersOK(req)
+			})}
+		})
+		d.rcv.server.Close()
+		sub := d.subscribePRs(d.recordedEndpoint("/superblink"))
+		time.Sleep(time.Second)
+		d.clock.Set(time.Now())
+
+		arrived := time.Now()
+		require.Equal(t, "stored", d.postEvent("pull_request", "update-branch", pushed(t)))
+		require.LessOrEqual(t, time.Since(arrived), 8*time.Second, "GitHub gets its answer by the run's deadline, although the store recorded nothing")
+		require.True(t, d.logsContain("the run at ingest failed"))
+		want := d.webhookID(sub, d.newestEventID())
+		mu.Lock()
+		require.Equal(t, []string{want}, sent)
+		mu.Unlock()
+
+		store.slow.Store(false)
+		d.advance(faucet.DeliveryLease + time.Second)
+		require.Equal(t, 1, d.deliverDueWith(context.WithoutCancel(d.ctx)).Delivered)
+		mu.Lock()
+		defer mu.Unlock()
+		require.Equal(t, []string{want, want}, sent, "the scheduled run sends it again with the same webhook-id")
+	})
+}
+
+// slowFinishStore holds each record of a typed delivery's result until its
+// context ends while slow is set, as a store behind a long lock queue does.
+type slowFinishStore struct {
+	faucet.Store
+	slow atomic.Bool
+}
+
+func (s *slowFinishStore) FinishDelivery(ctx context.Context, ref faucet.DeliveryRef, now time.Time, f faucet.Finish) (faucet.FinishResult, error) {
+	if s.slow.Load() {
+		<-ctx.Done()
+		return faucet.FinishResult{}, ctx.Err()
+	}
+	return s.Store.FinishDelivery(ctx, ref, now, f)
 }
 
 func TestEveryEventIsSentOnceWhileWebhooksAndScheduledRunsOverlap(t *testing.T) {

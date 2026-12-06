@@ -46,8 +46,8 @@ const (
 	// maxEventBodyBytes is the largest body that faucet sends, the delivery
 	// profile of SEP-3415.
 	maxEventBodyBytes = 256 << 10
-	// finishTimeout lets an attempt that has ended record its result even when
-	// the run's context is done.
+	// finishTimeout bounds the record of an attempt's result. A scheduled run
+	// records it even when the run's context is done.
 	finishTimeout    = 5 * time.Second
 	deliveryAgent    = "superblink-events-webhook"
 	messageIDPrefix  = "msg_"
@@ -186,12 +186,13 @@ type runLimits struct {
 	startRead       time.Duration // least time left on the deadline to start a subscription's read
 	startSend       time.Duration // least time left to start an attempt
 	upkeep          bool          // also sends owed gaps, ends deliveries of expired subscriptions, clears expired previous secrets
+	finishLate      bool          // records the result of an attempt that ended for up to finishTimeout, also past the deadline
 }
 
 // scheduledRun is the run of DeliverDue.
 var scheduledRun = runLimits{
 	claims: maxClaimsPerRun, workers: deliverWorkers, scanBatches: maxScanBatches,
-	startRead: 2 * minTimeToStart, startSend: minTimeToStart, upkeep: true,
+	startRead: 2 * minTimeToStart, startSend: minTimeToStart, upkeep: true, finishLate: true,
 }
 
 type deliveryRun struct {
@@ -595,7 +596,7 @@ func (r *deliveryRun) sendGap(ctx context.Context, kind gapKind, claim GapClaim)
 		logger.Info(ctx, "the run ended during the request, the gap envelope waits for its lease")
 		return nil
 	}
-	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finishTimeout)
+	finishCtx, cancel := r.finishContext(ctx)
 	defer cancel()
 	if err := kind.finish(finishCtx, claim.Ref); err != nil {
 		return xerrors.Errorf("record the end of a %s: %w", kind.noun, err)
@@ -723,6 +724,16 @@ func (r *deliveryRun) send(ctx context.Context) error {
 	return firstErr
 }
 
+// finishContext is the context that records the result of an attempt that
+// ended. A run that may finish late records it even when its own context is
+// done.
+func (r *deliveryRun) finishContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if r.limits.finishLate {
+		ctx = context.WithoutCancel(ctx)
+	}
+	return context.WithTimeout(ctx, finishTimeout)
+}
+
 func (r *deliveryRun) outOfTime(ctx context.Context) bool {
 	return r.outOfTimeFor(ctx, r.limits.startSend)
 }
@@ -815,7 +826,7 @@ func (r *deliveryRun) attempt(ctx context.Context, o outbound) error {
 		out.finish.Gap = true
 	}
 
-	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finishTimeout)
+	finishCtx, cancel := r.finishContext(ctx)
 	defer cancel()
 	res, err := o.finish(finishCtx, o.ref, s.clock.Now(), out.finish)
 	if err != nil {
