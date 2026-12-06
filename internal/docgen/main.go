@@ -88,7 +88,7 @@ type source struct {
 	tables    map[string]table
 	events    []faucet.EventName
 	settings  []setting
-	giveUps   map[string]string
+	giveUps   map[string]giveUpReason
 	callbacks map[string]callbackReason
 }
 
@@ -98,7 +98,7 @@ type table func(source) ([]string, error)
 func repoSource(root string) source {
 	return source{
 		fsys: os.DirFS(root), tables: tables, events: faucet.EventNames(), settings: settings,
-		giveUps: giveUpMeanings, callbacks: callbackReasons,
+		giveUps: giveUpReasons, callbacks: callbackReasons,
 	}
 }
 
