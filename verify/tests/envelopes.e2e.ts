@@ -170,26 +170,29 @@ describe('control envelopes', () => {
       await purge(started);
       await storeRun(started, repoId, 9302);
 
-      expect((await deliverDue(started)).gaps_failed, 'send 1 of the gap fails').toBe(1);
-      for (let send = 2; send <= 5; send++) {
-        await renew();
-        expect(await started.makeGapsDue(), `the gap is still owed after send ${send - 1}`).toBe(1);
+      const lapsed: number[] = [];
+      for (let send = 1; send <= 5; send++) {
+        if (send > 1) {
+          await renew();
+          expect(await started.makeGapsDue(), `the gap is still owed after send ${send - 1}`).toBe(1);
+        }
         const reply = await deliverDue(started);
-        expect(reply.gaps_failed, `send ${send} fails too`).toBe(1);
-        expect(reply.gaps_lapsed, 'the fifth failed send lapses the subscription').toBe(send === 5 ? 1 : 0);
+        expect(reply.gaps_failed, `send ${send} of the gap fails`).toBe(1);
+        lapsed.push(reply.gaps_lapsed);
       }
       const gaps = await envelopeRequests(receiver, at, 'gap');
       expect(gaps).toHaveLength(5);
       expect(new Set(gaps.map((g) => g.headers['webhook-id'])).size, 'one webhook-id for all five').toBe(1);
 
-      await renew();
+      // The subscription lapsed, so this renewal makes it again from the cursor, which a purge passed.
+      const renewed = await subscribed(started, { ...params, cursor: subscription.cursor });
       await started.makeGapsDue();
       const after = await deliverDue(started);
       expect(after.gaps_sent + after.gaps_failed, 'a renewal keeps no gap going after its fifth send').toBe(0);
       expect(await envelopeRequests(receiver, at, 'gap')).toHaveLength(5);
+      expect(lapsed, 'the fifth failed send lapses the subscription, and no send before it does').toEqual([0, 0, 0, 0, 1]);
       expect(output()).toMatch(new RegExp(`\\[warn\\]\\s+.*took none of the 5 sends of a gap.*\\ssubscription=${subscription.id}\\b`));
-      const again = await subscribed(started, { ...params, cursor: subscription.cursor });
-      expect(again.truncated, 'the renewal made the subscription again from the cursor that the subscriber kept, which a purge passed').toBe(true);
+      expect(renewed.truncated, 'the renewal after the lapse reports the loss').toBe(true);
       expect(started.leaksSecret(output())).toBe(false);
     });
   });
