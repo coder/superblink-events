@@ -482,6 +482,7 @@ func (s *fakeStore) FinishRawDelivery(ctx context.Context, ref faucet.DeliveryRe
 	}
 	if f.Gap {
 		s.raiseRawGapLocked(fakeRawGapKey{ref.Key, ref.Incarnation.UnixNano()}, ref.EventID)
+		result.GapOwed = true
 	}
 	s.subs[ref.Key] = sub
 	return result, nil

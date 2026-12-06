@@ -463,6 +463,7 @@ func finishRawLocked(ctx context.Context, q *database.Queries, ref faucet.Delive
 		if err != nil {
 			return faucet.FinishResult{}, xerrors.Errorf("raise raw gap: %w", err)
 		}
+		result.GapOwed = true
 	}
 	return result, nil
 }

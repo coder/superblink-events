@@ -621,6 +621,7 @@ func finishDeliveryGiveUpRecordsOnlyWhatTheEndpointSaid(t *testing.T, s faucet.S
 	res := r.finish(ours.Ref, r.now, faucet.Finish{Kind: faucet.FinishGiveUp})
 	require.True(t, res.Accepted)
 	require.EqualValues(t, 1, res.Removed)
+	require.False(t, res.GapOwed, "a give-up that asks for no gap records none")
 	require.Equal(t, faucet.DeliveryStatus{}, r.status(), "a give-up that Superblink Events chose says nothing about the endpoint")
 
 	theirs := r.mustClaim(r.now)
@@ -676,7 +677,7 @@ func finishDeliveryDeadOwesAGapWhenARenewalKeptTheSubscription(t *testing.T, s f
 	require.NoError(t, err)
 
 	res := r.finish(claim.Ref, r.now, faucet.Finish{Kind: faucet.FinishDead, Unreadable: claim.SecretEnc, Gap: true})
-	require.Equal(t, faucet.FinishResult{Accepted: true, Removed: 1}, res, "a renewal sealed a new secret, so only this delivery ends")
+	require.Equal(t, faucet.FinishResult{Accepted: true, Removed: 1, GapOwed: true}, res, "a renewal sealed a new secret, so only this delivery ends, and the gap is recorded")
 	gap := r.mustClaimGap()
 	require.Equal(t, r.sub.KeyHash, gap.Ref.Key)
 	require.Zero(t, gap.Ref.Through, "no purge gap is owed")
@@ -694,7 +695,7 @@ func finishDeliveryDeadThatDeletesTheSubscriptionOwesNoGap(t *testing.T, s fauce
 	claim := r.mustClaim(r.now)
 
 	res := r.finish(claim.Ref, r.now, faucet.Finish{Kind: faucet.FinishDead, Unreadable: claim.SecretEnc, Gap: true})
-	require.Equal(t, faucet.FinishResult{Accepted: true, Removed: 2}, res, "the subscription is deleted with the delivery that was still queued")
+	require.Equal(t, faucet.FinishResult{Accepted: true, Removed: 2}, res, "the subscription is deleted with the delivery that was still queued, and no gap is recorded")
 	_, ok := r.claimGap()
 	require.False(t, ok, "a deleted subscription is owed no gap")
 
@@ -1208,8 +1209,7 @@ func claimDeliveryCarriesTheRepositoryTheSubscriptionIsGrantedNow(t *testing.T, 
 func (r *rig) giveUpLosing(claim faucet.DeliveryClaim) {
 	r.t.Helper()
 	res := r.finish(claim.Ref, r.now, faucet.Finish{Kind: faucet.FinishGiveUp, Gap: true})
-	require.True(r.t, res.Accepted)
-	require.EqualValues(r.t, 1, res.Removed)
+	require.Equal(r.t, faucet.FinishResult{Accepted: true, Removed: 1, GapOwed: true}, res, "the give-up ends the delivery and records the gap")
 }
 
 func (r *rig) claimGap() (faucet.GapClaim, bool) {

@@ -182,6 +182,18 @@ func (s *fakeStore) ClaimDelivery(ctx context.Context, now time.Time, lease time
 			watermark, lowest = sub.Target.PositionOf(s.events[i]), k.eventID
 		}
 	}
+	watermark--
+	// While a gap is owed the watermark stays at its hold, as ClaimDelivery's
+	// query reads it: below the purge mark for a purge gap, and at the cursor
+	// that ClaimGap gives a lost gap.
+	if gap := s.gaps[best.key]; gap != nil {
+		if gap.through > 0 {
+			watermark = min(watermark, s.purgedThroughLocked(sub.Target)-1)
+		}
+		if gap.lostThrough > 0 {
+			watermark = min(watermark, s.positionThroughLocked(sub.Target, max(gap.lostAfter, s.purgeMark)))
+		}
+	}
 	claim := faucet.DeliveryClaim{
 		Ref:                 faucet.DeliveryRef{Key: best.key, EventID: best.eventID, MessageID: bestRow.messageID, Attempt: bestRow.attempts, Incarnation: sub.CreatedAt},
 		MessageID:           bestRow.messageID,
@@ -192,7 +204,7 @@ func (s *fakeStore) ClaimDelivery(ctx context.Context, now time.Time, lease time
 		PreviousSecretEnc:   slices.Clone(sub.PreviousSecretEnc),
 		PreviousSecretUntil: sub.PreviousSecretUntil,
 		Target:              sub.Target,
-		Watermark:           max(watermark-1, 0),
+		Watermark:           max(watermark, 0),
 	}
 	for _, e := range s.events {
 		if e.ID == best.eventID {
@@ -297,6 +309,7 @@ func (s *fakeStore) FinishDelivery(_ context.Context, ref faucet.DeliveryRef, no
 	}
 	if f.Gap {
 		s.raiseLostGapLocked(ref.Key, ref.EventID)
+		result.GapOwed = true
 	}
 	s.subs[ref.Key] = sub
 	return result, nil

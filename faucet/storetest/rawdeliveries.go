@@ -260,7 +260,7 @@ func finishRawDeliveryThatOwesAGapWritesItWithTheEnd(t *testing.T, s RawStore) {
 	_, ok := r.claimGap(r.now)
 	require.False(t, ok, "a finish that is refused or not accepted owes no gap")
 
-	require.Equal(t, faucet.FinishResult{Accepted: true, Removed: 1}, r.finish(missed, r.now, faucet.Finish{Kind: faucet.FinishGiveUp, Gap: true}))
+	require.Equal(t, faucet.FinishResult{Accepted: true, Removed: 1, GapOwed: true}, r.finish(missed, r.now, faucet.Finish{Kind: faucet.FinishGiveUp, Gap: true}))
 	gap := r.deliveryMustClaimGap(r.now)
 	require.Equal(t, sub.KeyHash, gap.Ref.Key)
 	require.True(t, sub.CreatedAt.Equal(gap.Ref.Incarnation), "got %s", gap.Ref.Incarnation)
@@ -335,7 +335,7 @@ func finishRawDeliveryDeadOwesAGapWhenARenewalKeptTheSubscription(t *testing.T, 
 	require.NoError(t, err)
 
 	res := r.finish(deliveryOf(t, claims, sub, first).Ref, r.now, faucet.Finish{Kind: faucet.FinishDead, Unreadable: []byte("sealed-1"), Gap: true})
-	require.Equal(t, faucet.FinishResult{Accepted: true, Removed: 1}, res, "a renewal sealed a new secret, so only this delivery ends")
+	require.Equal(t, faucet.FinishResult{Accepted: true, Removed: 1, GapOwed: true}, res, "a renewal sealed a new secret, so only this delivery ends, and the gap is recorded")
 	gap := r.deliveryMustClaimGap(r.now)
 	require.Equal(t, sub.KeyHash, gap.Ref.Key)
 	require.True(t, sub.CreatedAt.Equal(gap.Ref.Incarnation), "got %s", gap.Ref.Incarnation)
@@ -355,7 +355,7 @@ func finishRawDeliveryDeadThatDeletesTheSubscriptionOwesNoGap(t *testing.T, s Ra
 	claims := r.claimAll(r.now)
 
 	res := r.finish(deliveryOf(t, claims, sub, first).Ref, r.now, faucet.Finish{Kind: faucet.FinishDead, Unreadable: []byte("sealed-1"), Gap: true})
-	require.Equal(t, faucet.FinishResult{Accepted: true, Removed: 2}, res, "the subscription is deleted with its delivery that was still queued")
+	require.Equal(t, faucet.FinishResult{Accepted: true, Removed: 2}, res, "the subscription is deleted with its delivery that was still queued, and no gap is recorded")
 	_, ok := r.claimGap(r.now)
 	require.False(t, ok, "a deleted subscription is owed no gap")
 

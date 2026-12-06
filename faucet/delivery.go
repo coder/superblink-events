@@ -144,7 +144,11 @@ type DeliveryClaim struct {
 	// events of a target that a renewal moved the subscription from do not
 	// count. When a purge deleted the lowest unsent event, which may have been
 	// of Target, or no unsent event is of Target, it is the line's purge mark
-	// less one, so a resume from it reports the loss.
+	// less one, so a resume from it reports the loss. While the subscription is
+	// owed a gap it is at most the gap's hold, so that no body moves the
+	// subscriber past a loss that it was not told of: the cursor that ClaimGap
+	// gives a lost gap, and the line's purge mark less one for a purge gap, so
+	// that a resume from it reports the purge.
 	Watermark Position
 	// Event is nil when a purge deleted the event.
 	Event *Event
@@ -265,6 +269,10 @@ type FinishResult struct {
 	// Removed is the number of deliveries the call ended: one, and for a
 	// FinishDead that deleted the subscription, the others it held.
 	Removed int64
+	// GapOwed says that the call recorded the gap that Finish.Gap asked for.
+	// It is false when Finish.Gap was false, and for a FinishDead that deleted
+	// the subscription, which leaves no one to owe it to.
+	GapOwed bool
 }
 
 // GiveUpReason says why a delivery ended without a success. Every reason is
@@ -319,9 +327,11 @@ type DeliverResult struct {
 	// them before the run read them, and for which the run queued a gap
 	// envelope. GapsSent and GapsFailed count the envelopes that the run
 	// attempted, which can include one that an earlier run queued but did not
-	// send and one that a delivery that gave up owes: the endpoint answered
-	// with 2xx, or it did not, with no retry. A gap that no worker took stays
-	// queued for the next run, and Incomplete says so.
+	// send or sent and failed, and one that a delivery that gave up owes: the
+	// endpoint answered with 2xx, or it did not. A failed gap stays owed and a
+	// later run sends it again after its lease, unless the endpoint answered
+	// 410 or 413, which end it. A gap that no worker took stays queued for the
+	// next run, and Incomplete says so.
 	Gaps       int
 	GapsSent   int
 	GapsFailed int

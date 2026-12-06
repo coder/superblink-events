@@ -266,6 +266,7 @@ func finishLocked(ctx context.Context, q *database.Queries, ref faucet.DeliveryR
 		if err := q.RaiseLostGap(ctx, database.RaiseLostGapParams{EventID: ref.EventID, KeyHash: ref.Key[:]}); err != nil {
 			return faucet.FinishResult{}, xerrors.Errorf("record the lost gap: %w", err)
 		}
+		result.GapOwed = true
 	}
 	return result, nil
 }

@@ -72,20 +72,29 @@ SELECT
   -- whose line the old target's events are not on. A delivery whose event a
   -- purge deleted may have been of the target, so it counts, as the line's
   -- purge mark.
-  (COALESCE(
-    (SELECT CASE s.target_kind WHEN 'repo' THEN w.repo_seq WHEN 'owner' THEN w.owner_seq ELSE w.id END
-      FROM faucet_deliveries p
-      LEFT JOIN faucet_events w ON w.id = p.event_id
-      WHERE p.key_hash = c.key_hash
-        AND (w.id IS NULL OR CASE s.target_kind
-          WHEN 'repo' THEN w.repo_id = s.repo_id
-          WHEN 'owner' THEN w.owner_id = s.owner_id AND w.owner_id > 0
-          ELSE true
-        END)
-      ORDER BY p.event_id
-      LIMIT 1),
-    faucet_line_purged_through(s.target_kind, s.repo_id, s.owner_id)
-  ) - 1)::bigint AS watermark,
+  -- While a gap is owed, the watermark is at most the gap's hold, so that no
+  -- body moves the subscriber past a loss that it was not told of: below the
+  -- line's purge mark for a purge gap, so that a resume from it reports the
+  -- purge, and the cursor of a lost gap, the expression that ClaimGap gives
+  -- it. LEAST passes over the NULL of a gap that is not owed.
+  LEAST(
+    COALESCE(
+      (SELECT CASE s.target_kind WHEN 'repo' THEN w.repo_seq WHEN 'owner' THEN w.owner_seq ELSE w.id END
+        FROM faucet_deliveries p
+        LEFT JOIN faucet_events w ON w.id = p.event_id
+        WHERE p.key_hash = c.key_hash
+          AND (w.id IS NULL OR CASE s.target_kind
+            WHEN 'repo' THEN w.repo_id = s.repo_id
+            WHEN 'owner' THEN w.owner_id = s.owner_id AND w.owner_id > 0
+            ELSE true
+          END)
+        ORDER BY p.event_id
+        LIMIT 1),
+      faucet_line_purged_through(s.target_kind, s.repo_id, s.owner_id)
+    ) - 1,
+    CASE WHEN s.gap_through > 0 THEN faucet_line_purged_through(s.target_kind, s.repo_id, s.owner_id) - 1 END,
+    CASE WHEN s.lost_through > 0 THEN faucet_line_position(s.target_kind, s.repo_id, s.owner_id, GREATEST(s.lost_after, (SELECT m.purged_through FROM faucet_purge_mark m))) END
+  )::bigint AS watermark,
   e.id AS stored_event_id, e.source, e.delivery_id, e.type, e.repo_id AS event_repo_id, e.owner_id AS event_owner_id, e.repo_name, e.prs, e.head_sha, COALESCE(e.data, 'null'::jsonb)::jsonb AS data, e.received_at, e.repo_seq, e.owner_seq
 FROM claimed c
 JOIN faucet_subscriptions s ON s.key_hash = c.key_hash
@@ -211,7 +220,8 @@ type ClaimGapRow struct {
 // One envelope covers a purge gap and a lost gap. With a purge gap it carries
 // the line's purge mark. With only a lost gap it carries the line's position at
 // lost_after, read at the purge mark at least: faucet_line_position then counts
-// the line's purge mark, so the cursor is never below it.
+// the line's purge mark, so the cursor is never below it. ClaimDelivery holds
+// the watermark at the same expression while the gap is owed.
 func (q *Queries) ClaimGap(ctx context.Context, arg ClaimGapParams) (ClaimGapRow, error) {
 	row := q.db.QueryRowContext(ctx, claimGap, arg.LeaseUntil, arg.Now, pq.Array(arg.SkipOrigins))
 	var i ClaimGapRow

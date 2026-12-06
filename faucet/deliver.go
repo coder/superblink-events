@@ -104,12 +104,17 @@ type webhookBody struct {
 // that is owed goes out when a worker next looks for gaps, on the same
 // workers and under the same deadline, to the subscription as it is then. That
 // is in a later call, or in the same call when a worker had not taken its
-// first delivery yet. It is one attempt with no retry, and the result counts
-// it as sent or failed. Each worker takes gaps before its first delivery, one
-// after another, until none is left that its callback origin limit allows, and
-// then takes deliveries and looks for no more gaps. A gap whose origin is at
-// the limit when a worker looks is passed over. A gap that no worker took
-// before the call ended stays recorded, and the next call sends it.
+// first delivery yet. The result counts each send as sent or failed. A gap
+// ends when the endpoint answers 2xx, 410 or 413. After any other failure it
+// stays owed, and a call after its lease of 30 seconds sends it again with the
+// same webhook-id, for as long as the subscription lives. While a typed
+// subscription is owed a gap, the cursor of each of its bodies stays at or
+// below the gap's, so that no body moves the subscriber past a loss that it
+// was not told of. Each worker takes gaps before its first delivery, one after
+// another, until none is left that its callback origin limit allows, and then
+// takes deliveries and looks for no more gaps. A gap whose origin is at the
+// limit when a worker looks is passed over. A gap that no worker took before
+// the call ended stays recorded, and the next call sends it.
 //
 // With a RawStore the call also sends the raw deliveries that webhook
 // deliveries queued, with the same attempts, schedule and reasons, and the gap
@@ -552,30 +557,42 @@ func (r *deliveryRun) sendGapsOf(ctx context.Context, kind gapKind) error {
 	return nil
 }
 
-// sendGap tells a subscription that it missed events: one request, no retry,
-// counted and logged once. For a typed gap the cursor is GapClaim.Cursor:
-// every event that the subscription missed and that still exists lies above
-// it, so a client that resumes from it loses none of them. A request that the
-// end of the run cut short has no result: the claim keeps its lease, and a
-// later run sends the gap again.
+// sendGap tells a subscription that it missed events, with one request that
+// is counted and logged. For a typed gap the cursor is GapClaim.Cursor: every
+// event that the subscription missed and that still exists lies above it, so a
+// client that resumes from it loses none of them.
+//
+// The gap ends on the answers that end a delivery's retries in classify: a
+// 2xx, a 410, which a receiver sends to turn it down on purpose (SEP-3415),
+// and a 413, which no retry of a body this small gets past. After any other
+// failure the gap stays owed: the claim keeps its lease, and a later run sends
+// it again once the lease runs out, under the same webhook-id, until the
+// endpoint takes it or the subscription ends. The life of the subscription is
+// the only bound: a cap on the sends would end the gap in silence while the
+// endpoint is down, which is when a give-up owes one. A request that the end
+// of the run cut short has no result, and waits for its lease too.
 func (r *deliveryRun) sendGap(ctx context.Context, kind gapKind, claim GapClaim) error {
 	defer r.gate.leave(CallbackOrigin(claim.CallbackURL))
 	logger := r.svc.logger.With(slog.F("subscription", claim.Ref.Key.ID())).With(kind.fields(claim.Ref)...)
-	failure := r.wh.sendEnvelope(ctx, r.svc.clock.Now(), envelopeGap, claim.Ref.Key, claim.CallbackURL, claim.sealedSecrets(),
-		gapEnvelope{Type: envelopeGap, Cursor: kind.cursor(claim)})
-	if failure != "" && ctx.Err() != nil {
+	cursor := kind.cursor(claim)
+	status, failure := r.wh.sendEnvelope(ctx, r.svc.clock.Now(), r.wh.gapMessageID(claim.Ref, cursor), claim.Ref.Key, claim.CallbackURL, claim.sealedSecrets(),
+		gapEnvelope{Type: envelopeGap, Cursor: cursor})
+	if status == 0 && ctx.Err() != nil {
 		logger.Info(ctx, "the run ended during the request, the gap envelope waits for its lease")
 		return nil
 	}
-	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finishTimeout)
-	defer cancel()
-	if err := kind.finish(finishCtx, claim.Ref); err != nil {
-		return xerrors.Errorf("record the end of a %s: %w", kind.noun, err)
+	ended := failure == "" || status == http.StatusGone || status == http.StatusRequestEntityTooLarge
+	if ended {
+		finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finishTimeout)
+		defer cancel()
+		if err := kind.finish(finishCtx, claim.Ref); err != nil {
+			return xerrors.Errorf("record the end of a %s: %w", kind.noun, err)
+		}
 	}
 	if failure == "" {
 		logger.Warn(ctx, kind.sent)
 	} else {
-		logger.Warn(ctx, kind.failed, slog.F("reason", failure))
+		logger.Warn(ctx, kind.failed, slog.F("reason", failure), slog.F("retry", !ended))
 	}
 	r.add(func(res *DeliverResult) {
 		if failure == "" {
@@ -807,7 +824,7 @@ func (r *deliveryRun) attempt(ctx context.Context, o outbound) error {
 	case FinishRetry:
 		logger.Info(ctx, "webhook failed, will retry", slog.F("category", string(out.category)), slog.F("retry_at", out.finish.RetryAt))
 	default:
-		logger.Warn(ctx, "webhook given up", slog.F("reason", string(out.reason)), slog.F("category", string(out.category)), slog.F("ended", res.Removed), slog.F("gap_owed", out.finish.Gap))
+		logger.Warn(ctx, "webhook given up", slog.F("reason", string(out.reason)), slog.F("category", string(out.category)), slog.F("ended", res.Removed), slog.F("gap_owed", res.GapOwed))
 	}
 	r.add(func(tally *DeliverResult) {
 		if out.sent {

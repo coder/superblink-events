@@ -489,9 +489,11 @@ type Store interface {
 	// subscription is owed: the purge gap that EnqueueDeliveries recorded, the
 	// lost gap that FinishDelivery recorded, or both, and GapClaim.Cursor says
 	// which cursor it carries. A gap stays owed until FinishGap, so a gap that
-	// no run took, or whose run died, goes to the next run. The claim carries
-	// the subscription's secrets as of now. ok is false when no gap can be
-	// taken.
+	// no run took goes to the next run, and one whose run died or whose send
+	// failed goes to a run after its lease. While it is owed, ClaimDelivery
+	// holds the watermark at it, as DeliveryClaim.Watermark says. The claim
+	// carries the subscription's secrets as of now. ok is false when no gap can
+	// be taken.
 	ClaimGap(ctx context.Context, now time.Time, lease time.Duration, skip []string) (claim GapClaim, ok bool, err error)
 	// FinishGap ends the gaps in ref and releases the lease. It changes
 	// nothing for a subscription that is gone or is another incarnation. A
@@ -510,6 +512,7 @@ type Store interface {
 	// at the lowest place that such a give-up named until FinishGap ends the
 	// gap. A FinishDead with f.Gap records it only when the subscription
 	// stays, because a renewal sealed a new secret after the claim.
+	// FinishResult.GapOwed says whether it recorded the gap.
 	FinishDelivery(ctx context.Context, ref DeliveryRef, now time.Time, f Finish) (FinishResult, error)
 	// ExpireDeliveries deletes the deliveries of subscriptions that expired at
 	// or before now, except the ones that a claim holds, and returns how many
