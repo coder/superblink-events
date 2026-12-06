@@ -505,7 +505,7 @@ func (s *Store) ClaimRawGap(ctx context.Context, now time.Time, lease time.Durat
 		return faucet.GapClaim{}, false, err
 	}
 	return faucet.GapClaim{
-		Ref:                 faucet.GapRef{Key: key, Incarnation: row.Incarnation, Through: row.Through},
+		Ref:                 faucet.GapRef{Key: key, Incarnation: row.Incarnation, Attempt: row.Attempts, Through: row.Through},
 		CallbackURL:         row.CallbackUrl,
 		SecretEnc:           row.SecretEnc,
 		PreviousSecretEnc:   row.PreviousSecretEnc,
@@ -514,7 +514,8 @@ func (s *Store) ClaimRawGap(ctx context.Context, now time.Time, lease time.Durat
 }
 
 // FinishRawGap deletes the gap only while its mark is the claim's, so a gap
-// that an ingest raised since the claim stays owed and only loses its lease.
+// that an ingest raised since the claim stays owed and only loses its lease
+// and its count of sends.
 func (s *Store) FinishRawGap(ctx context.Context, ref faucet.GapRef) (err error) {
 	defer func() { err = endedBy(ctx, err) }()
 	if err := s.q.EndRawGap(ctx, database.EndRawGapParams{KeyHash: ref.Key[:], Incarnation: ref.Incarnation, Through: ref.Through}); err != nil {
@@ -524,6 +525,20 @@ func (s *Store) FinishRawGap(ctx context.Context, ref faucet.GapRef) (err error)
 		return xerrors.Errorf("release raw gap: %w", err)
 	}
 	return nil
+}
+
+func (s *Store) FailRawGap(ctx context.Context, ref faucet.GapRef, f faucet.GapFailure) (_ bool, err error) {
+	defer func() { err = endedBy(ctx, err) }()
+	var rows int64
+	if f.Lapse {
+		rows, err = s.q.LapseRawGap(ctx, database.LapseRawGapParams{Now: f.At, KeyHash: ref.Key[:], Incarnation: ref.Incarnation, Attempt: ref.Attempt})
+	} else {
+		rows, err = s.q.RetryRawGap(ctx, database.RetryRawGapParams{RetryAt: sql.NullTime{Time: f.At, Valid: true}, KeyHash: ref.Key[:], Incarnation: ref.Incarnation, Attempt: ref.Attempt})
+	}
+	if err != nil {
+		return false, xerrors.Errorf("fail raw gap: %w", err)
+	}
+	return rows > 0, nil
 }
 
 // ExpireRawDeliveries deletes the deliveries and the gaps in one transaction,

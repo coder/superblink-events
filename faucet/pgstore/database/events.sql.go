@@ -130,7 +130,7 @@ func (q *Queries) DeleteExpiredSubscriptionsOf(ctx context.Context, arg DeleteEx
 const deleteLiveSubscription = `-- name: DeleteLiveSubscription :one
 DELETE FROM faucet_subscriptions
 WHERE key_hash = $1 AND principal = $2 AND expires_at > $3
-RETURNING key_hash, principal, callback_url, event_type, arguments, repo_id, secret_enc, cursor, created_at, updated_at, expires_at, scanned_through, last_delivery_at, last_error, failed_since, previous_secret_enc, previous_secret_until, gap_through, gap_lease_until, event_types, target_kind, owner_id, position, lost_through, lost_after
+RETURNING key_hash, principal, callback_url, event_type, arguments, repo_id, secret_enc, cursor, created_at, updated_at, expires_at, scanned_through, last_delivery_at, last_error, failed_since, previous_secret_enc, previous_secret_until, gap_through, gap_lease_until, event_types, target_kind, owner_id, position, lost_through, lost_after, gap_attempts
 `
 
 type DeleteLiveSubscriptionParams struct {
@@ -168,6 +168,7 @@ func (q *Queries) DeleteLiveSubscription(ctx context.Context, arg DeleteLiveSubs
 		&i.Position,
 		&i.LostThrough,
 		&i.LostAfter,
+		&i.GapAttempts,
 	)
 	return i, err
 }
@@ -802,7 +803,7 @@ ON CONFLICT (key_hash) DO UPDATE SET
   END,
   updated_at = EXCLUDED.updated_at,
   expires_at = EXCLUDED.expires_at
-RETURNING key_hash, principal, callback_url, event_type, arguments, repo_id, secret_enc, cursor, created_at, updated_at, expires_at, scanned_through, last_delivery_at, last_error, failed_since, previous_secret_enc, previous_secret_until, gap_through, gap_lease_until, event_types, target_kind, owner_id, position, lost_through, lost_after
+RETURNING key_hash, principal, callback_url, event_type, arguments, repo_id, secret_enc, cursor, created_at, updated_at, expires_at, scanned_through, last_delivery_at, last_error, failed_since, previous_secret_enc, previous_secret_until, gap_through, gap_lease_until, event_types, target_kind, owner_id, position, lost_through, lost_after, gap_attempts
 `
 
 type UpsertSubscriptionParams struct {
@@ -868,6 +869,7 @@ func (q *Queries) UpsertSubscription(ctx context.Context, arg UpsertSubscription
 		&i.Position,
 		&i.LostThrough,
 		&i.LostAfter,
+		&i.GapAttempts,
 	)
 	return i, err
 }

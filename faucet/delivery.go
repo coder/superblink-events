@@ -161,6 +161,11 @@ type GapRef struct {
 	Key SubscriptionKeyHash
 	// Incarnation is the CreatedAt of the subscription row that the claim read.
 	Incarnation time.Time
+	// Attempt counts the sends of the gap from 1 and rises at every claim, as
+	// DeliveryRef.Attempt does. It starts at 1 again once the endpoint took the
+	// gap, also for what stays owed of a gap that grew since the claim, and for
+	// a gap that starts while the subscription owes none.
+	Attempt int32
 	// Through is the purge mark of the purge gap that the envelope covers, and
 	// zero when none is owed. For a raw gap it is the newest raw event that the
 	// subscription missed.
@@ -193,6 +198,14 @@ type GapClaim struct {
 	// signs the envelope too.
 	PreviousSecretEnc   []byte
 	PreviousSecretUntil time.Time
+}
+
+// GapFailure is what a run decided after a send of a gap that the endpoint did
+// not take. With Lapse the send was the gap's last, and the subscription
+// expires at At. Without it the gap is due again at At.
+type GapFailure struct {
+	At    time.Time
+	Lapse bool
 }
 
 // CallbackOrigin is the scheme, host and port of a callback URL, in the form
@@ -329,12 +342,15 @@ type DeliverResult struct {
 	// attempted, which can include one that an earlier run queued but did not
 	// send or sent and failed, and one that a delivery that gave up owes: the
 	// endpoint answered with 2xx, or it did not. A failed gap stays owed and a
-	// later run sends it again after its lease, unless the endpoint answered
-	// 410 or 413, which end it. A gap that no worker took stays queued for the
-	// next run, and Incomplete says so.
+	// later run sends it again after the backoff of a delivery's attempts,
+	// unless the endpoint answered 410 or 413, which end it. A gap that no
+	// worker took stays queued for the next run, and Incomplete says so.
+	// GapsLapsed counts the subscriptions that lapsed because their endpoint
+	// took none of the MaxDeliveryAttempts sends of a gap.
 	Gaps       int
 	GapsSent   int
 	GapsFailed int
+	GapsLapsed int
 	// Claimed is the attempts that the run took. Sent is how many of them made
 	// a request.
 	Claimed int

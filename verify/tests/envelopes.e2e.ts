@@ -174,7 +174,9 @@ describe('control envelopes', () => {
       for (let send = 2; send <= 5; send++) {
         await renew();
         expect(await started.makeGapsDue(), `the gap is still owed after send ${send - 1}`).toBe(1);
-        expect((await deliverDue(started)).gaps_failed, `send ${send} fails too`).toBe(1);
+        const reply = await deliverDue(started);
+        expect(reply.gaps_failed, `send ${send} fails too`).toBe(1);
+        expect(reply.gaps_lapsed, 'the fifth failed send lapses the subscription').toBe(send === 5 ? 1 : 0);
       }
       const gaps = await envelopeRequests(receiver, at, 'gap');
       expect(gaps).toHaveLength(5);

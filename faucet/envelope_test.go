@@ -417,6 +417,9 @@ type gapsDown struct {
 
 	mu   sync.Mutex
 	gaps []hookRequest
+	// end, when set, ends the run during the request of the next gap, which
+	// then gets no answer.
+	end func()
 }
 
 func (g *gapsDown) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -435,7 +438,13 @@ func (g *gapsDown) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	g.mu.Lock()
 	g.gaps = append(g.gaps, hookRequest{Path: req.URL.Path, Header: req.Header.Clone(), Body: body})
+	end := g.end
+	g.end = nil
 	g.mu.Unlock()
+	if end != nil {
+		end()
+		return nil, req.Context().Err()
+	}
 	if status := int(g.status.Load()); status != 0 {
 		return &http.Response{StatusCode: status, Body: http.NoBody, Header: http.Header{}, Request: req}, nil
 	}
@@ -606,10 +615,11 @@ func sendTime(t *testing.T, g hookRequest) time.Duration {
 	return time.Duration(seconds) * time.Second
 }
 
-// requireLapseLogged checks the warning that a subscription lapsed because
-// its endpoint took none of the sends of a gap.
-func (d *deliverHarness) requireLapseLogged(subscriptionID string) {
+// requireLapse checks that one subscription lapsed because its endpoint took
+// none of the sends of a gap: the runs counted it, and logged a warning.
+func (d *deliverHarness) requireLapse(subscriptionID string) {
 	d.t.Helper()
+	require.Equal(d.t, 1, d.ledger.GapsLapsed, "the runs counted one lapse")
 	line := logLine(d.t, d.logs.String(), "took none of the 5 sends of a gap")
 	require.Contains(d.t, line, "[warn]")
 	require.Contains(d.t, line, "subscription="+subscriptionID)
@@ -628,6 +638,7 @@ func TestAGapThatItsEndpointFailsGoesAgainOnTheBackoffOfADeliverysAttempts(t *te
 				g := newGapOwed(t, raw, outage())
 				require.Contains(t, logLine(t, g.d.logs.String(), "the gap envelope was not delivered"), "reason="+reason)
 				g.requireGapSchedule()
+				g.d.requireLapse(g.id)
 			})
 		}
 	}
@@ -652,7 +663,7 @@ func TestAGapThatItsEndpointNeverTakesGoesFiveTimesAndThenTheSubscriptionLapses(
 				require.False(t, g.step().Truncated, "the lost event is still stored")
 			}
 			require.Len(t, g.down.sent(), faucet.MaxDeliveryAttempts, "renewals keep no gap going after its fifth send")
-			d.requireLapseLogged(g.id)
+			d.requireLapse(g.id)
 			var again []string
 			for _, r := range d.rcv.eventRequests("/hook")[2:] {
 				again = append(again, r.messageID())
@@ -661,6 +672,36 @@ func TestAGapThatItsEndpointNeverTakesGoesFiveTimesAndThenTheSubscriptionLapses(
 			d.requireNoCredentialInLogs(g.ep)
 		})
 	}
+}
+
+// A send that the end of its run cut short has no result: the gap keeps the
+// lease of its claim, and the send counts. When it was the fifth, the first
+// claim after the lease lapses the subscription, with no request.
+func TestAGapWhoseFifthSendItsRunCutShortLapsesTheSubscriptionWithNoRequest(t *testing.T) {
+	t.Parallel()
+
+	g := newGapOwed(t, false, gapOutages()["http_5xx"]())
+	d := g.d
+	g.failSends(faucet.MaxDeliveryAttempts - 1)
+	ctx, cancel := context.WithCancel(d.ctx)
+	defer cancel()
+	g.down.mu.Lock()
+	g.down.end = cancel
+	g.down.mu.Unlock()
+	d.advance(gapBackoff[len(gapBackoff)-1])
+	g.sub.renew()
+	res := d.deliverDueWith(ctx)
+	require.Len(t, g.down.sent(), faucet.MaxDeliveryAttempts, "the fifth send went out")
+	require.Zero(t, res.GapsSent+res.GapsFailed+res.GapsLapsed, "the run does not know whether the endpoint got it")
+
+	d.advance(faucet.DeliveryLease - time.Second)
+	g.sub.renew()
+	require.Zero(t, d.deliverDue().GapsLapsed, "the claim holds the gap for its lease")
+	d.advance(time.Second)
+	g.sub.renew()
+	d.deliverDue()
+	require.Len(t, g.down.sent(), faucet.MaxDeliveryAttempts, "the fifth send counted, so no sixth one goes out")
+	d.requireLapse(g.id)
 }
 
 // A gap that the endpoint takes, also at its fifth send, ends without a lapse,
@@ -677,6 +718,7 @@ func TestAGapThatTheEndpointTookLeavesTheNextGapItsFiveSends(t *testing.T) {
 	g.sub.renew()
 	require.Equal(t, 1, d.deliverDue().GapsSent, "the endpoint took the gap at its fifth send")
 	require.False(t, d.logsContain("took none of the 5 sends of a gap"), "a gap that the endpoint took lapses nothing")
+	require.Zero(t, d.ledger.GapsLapsed)
 	d.newRunEvent()
 	require.Equal(t, 1, d.deliverDue().Delivered, "the subscription lives on")
 	first := down.sent()[0].messageID()
@@ -700,7 +742,7 @@ func TestAGapThatTheEndpointTookLeavesTheNextGapItsFiveSends(t *testing.T) {
 	}
 	require.Len(t, down.sent(), 2*faucet.MaxDeliveryAttempts, "the next gap got its own 5 sends, and no more")
 	require.NotEqual(t, first, down.sent()[faucet.MaxDeliveryAttempts].messageID(), "the next gap carries a webhook-id of its own")
-	d.requireLapseLogged(g.id)
+	d.requireLapse(g.id)
 }
 
 type rivalStore struct {

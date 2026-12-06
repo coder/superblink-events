@@ -27,6 +27,8 @@ var rawDeliverySubtests = []rawSubtest{
 	{"ClaimRawGapHandsOutAPlannedGapOncePerLeaseUntilItIsFinished", claimRawGapHandsOutAPlannedGapOncePerLeaseUntilItIsFinished},
 	{"FinishRawGapKeepsAGapThatGrewWhileItWasClaimed", finishRawGapKeepsAGapThatGrewWhileItWasClaimed},
 	{"ClaimRawGapNeedsTheLiveIncarnation", claimRawGapNeedsTheLiveIncarnation},
+	{"FailRawGapSetsWhenTheNextSendIsDueOrLapsesOnlyForTheCurrentSend", failRawGapSetsWhenTheNextSendIsDueOrLapsesOnlyForTheCurrentSend},
+	{"FinishRawGapStartsTheCountOfSendsAnew", finishRawGapStartsTheCountOfSendsAnew},
 	{"ExpireRawDeliveriesDeletesWhatNoLiveSubscriptionHolds", expireRawDeliveriesDeletesWhatNoLiveSubscriptionHolds},
 }
 
@@ -524,6 +526,75 @@ func finishRawGapKeepsAGapThatGrewWhileItWasClaimed(t *testing.T, s RawStore) {
 	require.NoError(t, s.FinishRawGap(r.ctx, grown.Ref))
 	_, ok := r.claimGap(r.now.Add(10 * testLease))
 	require.False(t, ok, "the finish of the current claim ends the gap")
+}
+
+func (r *rawRig) failGap(ref faucet.GapRef, f faucet.GapFailure) bool {
+	r.t.Helper()
+	recorded, err := r.s.FailRawGap(r.ctx, ref, f)
+	require.NoError(r.t, err)
+	return recorded
+}
+
+// A claim counts the send of a raw gap, a send that failed waits until the
+// time that FailRawGap recorded, and the failure of the last send ends the
+// subscription. The result of a send that is no longer the gap's current one
+// changes nothing.
+func failRawGapSetsWhenTheNextSendIsDueOrLapsesOnlyForTheCurrentSend(t *testing.T, s RawStore) {
+	r := newRawRig(t, s)
+	sub := r.subscribe(1, rawSpec{})
+	through := r.deliveryMiss()
+	first := r.deliveryMustClaimGap(r.now)
+	require.EqualValues(t, 1, first.Ref.Attempt, "the claim counts the first send")
+	retryAt := r.now.Add(time.Minute)
+	require.True(t, r.failGap(first.Ref, faucet.GapFailure{At: retryAt}))
+	_, ok := r.claimGap(retryAt.Add(-time.Second))
+	require.False(t, ok, "the gap waits until the time that FailRawGap recorded, past the lease of its claim")
+	second := r.deliveryMustClaimGap(retryAt)
+	require.EqualValues(t, 2, second.Ref.Attempt)
+
+	require.False(t, r.failGap(first.Ref, faucet.GapFailure{At: retryAt, Lapse: true}), "the first send is not the gap's current one any more")
+	older := second.Ref
+	older.Incarnation = older.Incarnation.Add(-time.Second)
+	require.False(t, r.failGap(older, faucet.GapFailure{At: retryAt, Lapse: true}), "nor is a send to another incarnation")
+	third := r.deliveryMustClaimGap(retryAt.Add(testLease))
+	require.EqualValues(t, 3, third.Ref.Attempt, "the stale results changed nothing, and the send of a run that died counts")
+	require.Equal(t, through, third.Ref.Through)
+
+	lapseAt := retryAt.Add(3 * testLease)
+	require.True(t, r.failGap(third.Ref, faucet.GapFailure{At: lapseAt, Lapse: true}))
+	_, ok = r.claimGap(lapseAt.Add(time.Hour))
+	require.False(t, ok, "the subscription expired at the last send, and its gap goes no more")
+	_, ok = r.claimGap(lapseAt.Add(-time.Second))
+	require.True(t, ok, "it was live until then")
+	r.now = lapseAt
+	remade := r.subscribe(1, rawSpec{})
+	require.True(t, lapseAt.Equal(remade.CreatedAt), "a subscribe after the lapse makes the subscription again, got %s", remade.CreatedAt)
+	require.False(t, sub.CreatedAt.Equal(remade.CreatedAt))
+	_, ok = r.claimGap(r.now)
+	require.False(t, ok, "the new subscription owes no gap")
+}
+
+// The endpoint took the raw gap, so the count of its sends starts anew, also
+// for what stays owed of a gap that grew during the send, and for the next
+// gap.
+func finishRawGapStartsTheCountOfSendsAnew(t *testing.T, s RawStore) {
+	r := newRawRig(t, s)
+	r.subscribe(1, rawSpec{})
+	r.deliveryMiss()
+	first := r.deliveryMustClaimGap(r.now)
+	require.True(t, r.failGap(first.Ref, faucet.GapFailure{At: r.now}))
+	second := r.deliveryMustClaimGap(r.now)
+	require.EqualValues(t, 2, second.Ref.Attempt)
+
+	grownThrough := r.deliveryMiss()
+	require.NoError(t, s.FinishRawGap(r.ctx, second.Ref))
+	grown := r.deliveryMustClaimGap(r.now)
+	require.Equal(t, grownThrough, grown.Ref.Through)
+	require.EqualValues(t, 1, grown.Ref.Attempt, "the endpoint took the gap, so what stays owed of it starts its count anew")
+
+	require.NoError(t, s.FinishRawGap(r.ctx, grown.Ref))
+	r.deliveryMiss()
+	require.EqualValues(t, 1, r.deliveryMustClaimGap(r.now).Ref.Attempt, "and so does the next gap")
 }
 
 func claimRawGapNeedsTheLiveIncarnation(t *testing.T, s RawStore) {

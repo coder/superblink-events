@@ -92,7 +92,7 @@ func rawData(ev RawEvent, fields []string) (json.RawMessage, error) {
 
 func (r *deliveryRun) rawGaps() gapKind {
 	return gapKind{
-		raw: true, noun: "raw gap", claim: r.svc.raw.ClaimRawGap, finish: r.svc.raw.FinishRawGap, cursor: func(c GapClaim) string { return encodeRawCursor(c.Ref.Through) },
+		raw: true, noun: "raw gap", claim: r.svc.raw.ClaimRawGap, finish: r.svc.raw.FinishRawGap, fail: r.svc.raw.FailRawGap, cursor: func(c GapClaim) string { return encodeRawCursor(c.Ref.Through) },
 		fields: func(ref GapRef) []slog.Field { return []slog.Field{slog.F("missed_through", ref.Through)} },
 		sent:   "the subscription missed raw events, the gap envelope was sent",
 		failed: "the subscription missed raw events, the gap envelope was not delivered",

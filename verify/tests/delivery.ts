@@ -61,6 +61,7 @@ export interface DeliverReply {
   gaps: number;
   gaps_sent: number;
   gaps_failed: number;
+  gaps_lapsed: number;
   claimed: number;
   sent: number;
   delivered: number;
@@ -74,7 +75,7 @@ export interface DeliverReply {
 
 // counts is the reply of a run that did what over says and nothing else.
 export function counts(over: Partial<DeliverReply> = {}): DeliverReply {
-  return { enqueued: 0, gaps: 0, gaps_sent: 0, gaps_failed: 0, claimed: 0, sent: 0, delivered: 0, retried: 0, gave_up: {}, superseded: 0, previous_secrets_cleared: 0, incomplete: false, raw_failures: 0, ...over };
+  return { enqueued: 0, gaps: 0, gaps_sent: 0, gaps_failed: 0, gaps_lapsed: 0, claimed: 0, sent: 0, delivered: 0, retried: 0, gave_up: {}, superseded: 0, previous_secrets_cleared: 0, incomplete: false, raw_failures: 0, ...over };
 }
 
 export function parseReply(reply: Reply): DeliverReply {

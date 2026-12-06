@@ -662,7 +662,7 @@ func TestARawGapThatItsEndpointNeverTakesGoesFiveTimesAndThenTheSubscriptionLaps
 				require.False(t, g.step().Truncated)
 			}
 			require.Len(t, g.down.sent(), faucet.MaxDeliveryAttempts, "renewals keep no gap going after its fifth send")
-			d.requireLapseLogged(g.id)
+			d.requireLapse(g.id)
 			require.True(t, renewed.Truncated, "the renewal after the lapse made the subscription again and said that it missed events")
 			g.store()
 			require.Equal(t, 1, d.deliverDue().Delivered, "delivery starts again with the next event")

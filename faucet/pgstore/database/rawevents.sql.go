@@ -136,12 +136,13 @@ WITH due AS (
   FOR UPDATE OF g SKIP LOCKED
 ), claimed AS (
   UPDATE faucet_raw_gaps g
-  SET lease_until = $3
+  SET lease_until = $3,
+      attempts = g.attempts + 1
   FROM due
   WHERE g.key_hash = due.key_hash AND g.incarnation = due.incarnation
-  RETURNING g.key_hash, g.incarnation, g.through
+  RETURNING g.key_hash, g.incarnation, g.through, g.attempts
 )
-SELECT c.key_hash, c.incarnation, c.through, s.callback_url, s.secret_enc, s.previous_secret_enc, s.previous_secret_until
+SELECT c.key_hash, c.incarnation, c.through, c.attempts, s.callback_url, s.secret_enc, s.previous_secret_enc, s.previous_secret_until
 FROM claimed c
 JOIN faucet_subscriptions s ON s.key_hash = c.key_hash AND s.created_at = c.incarnation
 `
@@ -156,6 +157,7 @@ type ClaimRawGapRow struct {
 	KeyHash             []byte
 	Incarnation         time.Time
 	Through             int64
+	Attempts            int32
 	CallbackUrl         string
 	SecretEnc           []byte
 	PreviousSecretEnc   []byte
@@ -169,6 +171,7 @@ func (q *Queries) ClaimRawGap(ctx context.Context, arg ClaimRawGapParams) (Claim
 		&i.KeyHash,
 		&i.Incarnation,
 		&i.Through,
+		&i.Attempts,
 		&i.CallbackUrl,
 		&i.SecretEnc,
 		&i.PreviousSecretEnc,
@@ -701,6 +704,34 @@ func (q *Queries) InsertRawUnread(ctx context.Context, arg InsertRawUnreadParams
 	return err
 }
 
+const lapseRawGap = `-- name: LapseRawGap :execrows
+UPDATE faucet_subscriptions s
+SET expires_at = LEAST(s.expires_at, $1)
+FROM faucet_raw_gaps g
+WHERE g.key_hash = $2 AND g.incarnation = $3 AND g.attempts = $4
+  AND s.key_hash = g.key_hash AND s.created_at = g.incarnation
+`
+
+type LapseRawGapParams struct {
+	Now         time.Time
+	KeyHash     []byte
+	Incarnation time.Time
+	Attempt     int32
+}
+
+func (q *Queries) LapseRawGap(ctx context.Context, arg LapseRawGapParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, lapseRawGap,
+		arg.Now,
+		arg.KeyHash,
+		arg.Incarnation,
+		arg.Attempt,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const lockLiveRawLeasesOf = `-- name: LockLiveRawLeasesOf :many
 SELECT l.id FROM faucet_raw_leases l
 WHERE l.principal = $1 AND l.expires_at > $2
@@ -825,15 +856,15 @@ func (q *Queries) RawHead(ctx context.Context) (int64, error) {
 
 const rawInterests = `-- name: RawInterests :many
 WITH subs AS (
-  SELECT s.key_hash, s.principal, s.callback_url, s.event_type, s.arguments, s.repo_id, s.secret_enc, s.cursor, s.created_at, s.updated_at, s.expires_at, s.scanned_through, s.last_delivery_at, s.last_error, s.failed_since, s.previous_secret_enc, s.previous_secret_until, s.gap_through, s.gap_lease_until, s.event_types, s.target_kind, s.owner_id, s.position, s.lost_through, s.lost_after FROM faucet_subscriptions s
+  SELECT s.key_hash, s.principal, s.callback_url, s.event_type, s.arguments, s.repo_id, s.secret_enc, s.cursor, s.created_at, s.updated_at, s.expires_at, s.scanned_through, s.last_delivery_at, s.last_error, s.failed_since, s.previous_secret_enc, s.previous_secret_until, s.gap_through, s.gap_lease_until, s.event_types, s.target_kind, s.owner_id, s.position, s.lost_through, s.lost_after, s.gap_attempts FROM faucet_subscriptions s
   WHERE s.target_kind = 'repo' AND s.repo_id = $1::bigint AND $1::bigint > 0
     AND s.event_type = 'github.' || $2::text
   UNION ALL
-  SELECT s.key_hash, s.principal, s.callback_url, s.event_type, s.arguments, s.repo_id, s.secret_enc, s.cursor, s.created_at, s.updated_at, s.expires_at, s.scanned_through, s.last_delivery_at, s.last_error, s.failed_since, s.previous_secret_enc, s.previous_secret_until, s.gap_through, s.gap_lease_until, s.event_types, s.target_kind, s.owner_id, s.position, s.lost_through, s.lost_after FROM faucet_subscriptions s
+  SELECT s.key_hash, s.principal, s.callback_url, s.event_type, s.arguments, s.repo_id, s.secret_enc, s.cursor, s.created_at, s.updated_at, s.expires_at, s.scanned_through, s.last_delivery_at, s.last_error, s.failed_since, s.previous_secret_enc, s.previous_secret_until, s.gap_through, s.gap_lease_until, s.event_types, s.target_kind, s.owner_id, s.position, s.lost_through, s.lost_after, s.gap_attempts FROM faucet_subscriptions s
   WHERE s.target_kind = 'owner' AND s.owner_id = $3::bigint AND $3::bigint > 0
     AND s.event_type = 'github.' || $2::text
   UNION ALL
-  SELECT s.key_hash, s.principal, s.callback_url, s.event_type, s.arguments, s.repo_id, s.secret_enc, s.cursor, s.created_at, s.updated_at, s.expires_at, s.scanned_through, s.last_delivery_at, s.last_error, s.failed_since, s.previous_secret_enc, s.previous_secret_until, s.gap_through, s.gap_lease_until, s.event_types, s.target_kind, s.owner_id, s.position, s.lost_through, s.lost_after FROM faucet_subscriptions s
+  SELECT s.key_hash, s.principal, s.callback_url, s.event_type, s.arguments, s.repo_id, s.secret_enc, s.cursor, s.created_at, s.updated_at, s.expires_at, s.scanned_through, s.last_delivery_at, s.last_error, s.failed_since, s.previous_secret_enc, s.previous_secret_until, s.gap_through, s.gap_lease_until, s.event_types, s.target_kind, s.owner_id, s.position, s.lost_through, s.lost_after, s.gap_attempts FROM faucet_subscriptions s
   WHERE s.target_kind = 'all' AND s.event_type = 'github.' || $2::text
 ), leases AS (
   SELECT l.id, l.key_hash, l.principal, l.event, l.actions, l.fields, l.repo_id, l.acked_through, l.created_at, l.polled_at, l.expires_at, l.target_kind, l.owner_id, l.repos FROM faucet_raw_leases l
@@ -1082,7 +1113,7 @@ func (q *Queries) ReadRawLeasePage(ctx context.Context, arg ReadRawLeasePagePara
 }
 
 const releaseRawGap = `-- name: ReleaseRawGap :exec
-UPDATE faucet_raw_gaps SET lease_until = NULL WHERE key_hash = $1 AND incarnation = $2
+UPDATE faucet_raw_gaps SET lease_until = NULL, attempts = 0 WHERE key_hash = $1 AND incarnation = $2
 `
 
 type ReleaseRawGapParams struct {
@@ -1090,6 +1121,8 @@ type ReleaseRawGapParams struct {
 	Incarnation time.Time
 }
 
+// What stays of a gap that grew since the claim that the endpoint took starts
+// its count of sends anew.
 func (q *Queries) ReleaseRawGap(ctx context.Context, arg ReleaseRawGapParams) error {
 	_, err := q.db.ExecContext(ctx, releaseRawGap, arg.KeyHash, arg.Incarnation)
 	return err
@@ -1113,6 +1146,31 @@ func (q *Queries) RescheduleRawDelivery(ctx context.Context, arg RescheduleRawDe
 		arg.NextAttemptAt,
 		arg.KeyHash,
 		arg.RawEventID,
+		arg.Attempt,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const retryRawGap = `-- name: RetryRawGap :execrows
+UPDATE faucet_raw_gaps SET lease_until = $1
+WHERE key_hash = $2 AND incarnation = $3 AND attempts = $4
+`
+
+type RetryRawGapParams struct {
+	RetryAt     sql.NullTime
+	KeyHash     []byte
+	Incarnation time.Time
+	Attempt     int32
+}
+
+func (q *Queries) RetryRawGap(ctx context.Context, arg RetryRawGapParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, retryRawGap,
+		arg.RetryAt,
+		arg.KeyHash,
+		arg.Incarnation,
 		arg.Attempt,
 	)
 	if err != nil {

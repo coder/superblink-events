@@ -17,7 +17,8 @@ import (
 const advanceScan = `-- name: AdvanceScan :execrows
 UPDATE faucet_subscriptions
 SET scanned_through = $1,
-    gap_through = GREATEST(gap_through, $2::bigint)
+    gap_through = GREATEST(gap_through, $2::bigint),
+    gap_attempts = CASE WHEN gap_through = 0 AND lost_through = 0 THEN 0 ELSE gap_attempts END
 WHERE key_hash = $3
   AND scanned_through = $4
   AND expires_at > $5
@@ -31,6 +32,8 @@ type AdvanceScanParams struct {
 	Now                    time.Time
 }
 
+// Every SET reads the row as it was, so a purge gap that starts while no gap is
+// owed starts its count of sends at 0.
 func (q *Queries) AdvanceScan(ctx context.Context, arg AdvanceScanParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, advanceScan,
 		arg.NewScannedThrough,
@@ -189,10 +192,11 @@ WITH due AS (
   FOR UPDATE SKIP LOCKED
 )
 UPDATE faucet_subscriptions s
-SET gap_lease_until = $1
+SET gap_lease_until = $1,
+    gap_attempts = s.gap_attempts + 1
 FROM due
 WHERE s.key_hash = due.key_hash
-RETURNING s.key_hash, s.created_at AS incarnation, s.gap_through, s.lost_through, s.callback_url, s.secret_enc, s.previous_secret_enc, s.previous_secret_until,
+RETURNING s.key_hash, s.created_at AS incarnation, s.gap_through, s.lost_through, s.gap_attempts, s.callback_url, s.secret_enc, s.previous_secret_enc, s.previous_secret_until,
   (CASE
     WHEN s.gap_through > 0 THEN faucet_line_purged_through(s.target_kind, s.repo_id, s.owner_id)
     ELSE faucet_line_position(s.target_kind, s.repo_id, s.owner_id, GREATEST(s.lost_after, (SELECT m.purged_through FROM faucet_purge_mark m)))
@@ -210,6 +214,7 @@ type ClaimGapRow struct {
 	Incarnation         time.Time
 	GapThrough          int64
 	LostThrough         int64
+	GapAttempts         int32
 	CallbackUrl         string
 	SecretEnc           []byte
 	PreviousSecretEnc   []byte
@@ -221,7 +226,8 @@ type ClaimGapRow struct {
 // the line's purge mark. With only a lost gap it carries the line's position at
 // lost_after, read at the purge mark at least: faucet_line_position then counts
 // the line's purge mark, so the cursor is never below it. ClaimDelivery holds
-// the watermark at the same expression while the gap is owed.
+// the watermark at the same expression while the gap is owed. The claim counts
+// the send, as ClaimDelivery counts an attempt.
 func (q *Queries) ClaimGap(ctx context.Context, arg ClaimGapParams) (ClaimGapRow, error) {
 	row := q.db.QueryRowContext(ctx, claimGap, arg.LeaseUntil, arg.Now, pq.Array(arg.SkipOrigins))
 	var i ClaimGapRow
@@ -230,6 +236,7 @@ func (q *Queries) ClaimGap(ctx context.Context, arg ClaimGapParams) (ClaimGapRow
 		&i.Incarnation,
 		&i.GapThrough,
 		&i.LostThrough,
+		&i.GapAttempts,
 		&i.CallbackUrl,
 		&i.SecretEnc,
 		&i.PreviousSecretEnc,
@@ -317,7 +324,8 @@ UPDATE faucet_subscriptions
 SET gap_through = CASE WHEN gap_through <= $1::bigint THEN 0 ELSE gap_through END,
     lost_through = CASE WHEN lost_through <= $2::bigint THEN 0 ELSE lost_through END,
     lost_after = CASE WHEN lost_through <= $2::bigint THEN 0 ELSE lost_after END,
-    gap_lease_until = NULL
+    gap_lease_until = NULL,
+    gap_attempts = 0
 WHERE key_hash = $3 AND created_at = $4
 `
 
@@ -329,7 +337,8 @@ type FinishGapParams struct {
 }
 
 // Every SET reads the row as it was, so lost_after is reset with the
-// lost_through that the envelope covered.
+// lost_through that the envelope covered. The endpoint took the envelope, so
+// what stays owed of a gap that grew since the claim starts its count anew.
 func (q *Queries) FinishGap(ctx context.Context, arg FinishGapParams) error {
 	_, err := q.db.ExecContext(ctx, finishGap,
 		arg.Through,
@@ -364,6 +373,34 @@ func (q *Queries) InsertDeliveries(ctx context.Context, arg InsertDeliveriesPara
 	return err
 }
 
+const lapseGap = `-- name: LapseGap :execrows
+UPDATE faucet_subscriptions
+SET expires_at = LEAST(expires_at, $1)
+WHERE key_hash = $2 AND created_at = $3 AND gap_attempts = $4
+`
+
+type LapseGapParams struct {
+	Now         time.Time
+	KeyHash     []byte
+	Incarnation time.Time
+	Attempt     int32
+}
+
+// The last send of the gap, which the endpoint did not take, ends the
+// subscription at now. Only the claim of the current send counts.
+func (q *Queries) LapseGap(ctx context.Context, arg LapseGapParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, lapseGap,
+		arg.Now,
+		arg.KeyHash,
+		arg.Incarnation,
+		arg.Attempt,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const lockSubscription = `-- name: LockSubscription :one
 SELECT created_at FROM faucet_subscriptions WHERE key_hash = $1 FOR NO KEY UPDATE
 `
@@ -378,7 +415,8 @@ func (q *Queries) LockSubscription(ctx context.Context, keyHash []byte) (time.Ti
 const raiseLostGap = `-- name: RaiseLostGap :exec
 UPDATE faucet_subscriptions s
 SET lost_after = CASE WHEN s.lost_through = 0 THEN low.after ELSE LEAST(s.lost_after, low.after) END,
-    lost_through = GREATEST(s.lost_through, $1::bigint)
+    lost_through = GREATEST(s.lost_through, $1::bigint),
+    gap_attempts = CASE WHEN s.gap_through = 0 AND s.lost_through = 0 THEN 0 ELSE s.gap_attempts END
 FROM (
   SELECT LEAST($1::bigint, MIN(d.event_id)) - 1 AS after
   FROM faucet_deliveries d
@@ -397,7 +435,8 @@ type RaiseLostGapParams struct {
 // holds the subscription's lock: the lowest delivery left, or the lost event if
 // it is lower, is the lowest event that the subscription still had to send.
 // Every SET reads the row as it was, so the first raise sets lost_after and a
-// later one lowers it.
+// later one lowers it, and a raise while no gap is owed starts the count of
+// sends at 0.
 func (q *Queries) RaiseLostGap(ctx context.Context, arg RaiseLostGapParams) error {
 	_, err := q.db.ExecContext(ctx, raiseLostGap, arg.EventID, arg.KeyHash)
 	return err
@@ -456,6 +495,34 @@ func (q *Queries) RescheduleDelivery(ctx context.Context, arg RescheduleDelivery
 		arg.KeyHash,
 		arg.EventID,
 		arg.MessageID,
+		arg.Attempt,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const retryGap = `-- name: RetryGap :execrows
+UPDATE faucet_subscriptions
+SET gap_lease_until = $1
+WHERE key_hash = $2 AND created_at = $3 AND gap_attempts = $4
+`
+
+type RetryGapParams struct {
+	RetryAt     sql.NullTime
+	KeyHash     []byte
+	Incarnation time.Time
+	Attempt     int32
+}
+
+// A send of the gap that the endpoint did not take, and that was not its last:
+// the next one is due at retry_at. Only the claim of the current send counts.
+func (q *Queries) RetryGap(ctx context.Context, arg RetryGapParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, retryGap,
+		arg.RetryAt,
+		arg.KeyHash,
+		arg.Incarnation,
 		arg.Attempt,
 	)
 	if err != nil {
