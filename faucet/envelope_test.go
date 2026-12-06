@@ -525,22 +525,27 @@ type gapOwed struct {
 	store func()
 }
 
-func newGapOwed(t *testing.T, raw bool, down *gapsDown) *gapOwed {
+// newTypedGapOwed is a gapOwed of a typed subscription to workflow runs.
+func newTypedGapOwed(t *testing.T, down *gapsDown) *gapOwed {
 	t.Helper()
-	g := &gapOwed{down: down}
-	if raw {
-		g.d = newRawDeliverHarness(t, withGapsTo(down))
-	} else {
-		g.d = newDeliverHarness(t, withGapsTo(down))
-	}
-	d := g.d
-	g.ep = d.endpoint("/hook")
-	g.sub = &sepSubscriber{d: d, params: func() *rawParams { return subscribeTo(g.ep.args, d.rcv.url(g.ep.path), g.ep.secret) }}
-	g.store = func() { d.newRunEvent() }
-	if raw {
-		g.sub.params = func() *rawParams { return rawSubscribeTo("github.push", g.ep.args, d.rcv.url(g.ep.path), g.ep.secret) }
-		g.store = func() { d.pushRaw(nil) }
-	}
+	d := newDeliverHarness(t, withGapsTo(down))
+	ep := d.endpoint("/hook")
+	return oweGap(t, d, ep, down, func() *rawParams { return subscribeTo(ep.args, d.rcv.url(ep.path), ep.secret) }, func() { d.newRunEvent() })
+}
+
+// newRawGapOwed is a gapOwed of a raw subscription to pushes.
+func newRawGapOwed(t *testing.T, down *gapsDown) *gapOwed {
+	t.Helper()
+	d := newRawDeliverHarness(t, withGapsTo(down))
+	ep := d.endpoint("/hook")
+	return oweGap(t, d, ep, down, func() *rawParams { return rawSubscribeTo("github.push", ep.args, d.rcv.url(ep.path), ep.secret) }, func() { d.pushRaw(nil) })
+}
+
+// oweGap subscribes at ep with params, and has the endpoint refuse the first
+// event that store stores and take the second.
+func oweGap(t *testing.T, d *deliverHarness, ep hookEndpoint, down *gapsDown, params func() *rawParams, store func()) *gapOwed {
+	t.Helper()
+	g := &gapOwed{d: d, down: down, ep: ep, sub: &sepSubscriber{d: d, params: params}, store: store}
 	g.id = g.sub.renew().ID
 	d.advance(time.Second)
 	d.rcv.answer("/hook", func(n int) int {
@@ -631,11 +636,11 @@ func (d *deliverHarness) requireLapse(subscriptionID string) {
 func TestAGapThatItsEndpointFailsGoesAgainOnTheBackoffOfADeliverysAttempts(t *testing.T) {
 	t.Parallel()
 
-	for _, raw := range []bool{false, true} {
+	for kind, newGap := range map[string]func(*testing.T, *gapsDown) *gapOwed{"typed": newTypedGapOwed, "raw": newRawGapOwed} {
 		for reason, outage := range gapOutages() {
-			t.Run(fmt.Sprintf("raw=%t/%s", raw, reason), func(t *testing.T) {
+			t.Run(kind+"/"+reason, func(t *testing.T) {
 				t.Parallel()
-				g := newGapOwed(t, raw, outage())
+				g := newGap(t, outage())
 				require.Contains(t, logLine(t, g.d.logs.String(), "the gap envelope was not delivered"), "reason="+reason)
 				g.requireGapSchedule()
 				g.d.requireLapse(g.id)
@@ -656,7 +661,7 @@ func TestAGapThatItsEndpointNeverTakesGoesFiveTimesAndThenTheSubscriptionLapses(
 	for reason, outage := range gapOutages() {
 		t.Run(reason, func(t *testing.T) {
 			t.Parallel()
-			g := newGapOwed(t, false, outage())
+			g := newTypedGapOwed(t, outage())
 			d := g.d
 			g.failSends(faucet.MaxDeliveryAttempts)
 			for range 3 {
@@ -680,7 +685,7 @@ func TestAGapThatItsEndpointNeverTakesGoesFiveTimesAndThenTheSubscriptionLapses(
 func TestAGapWhoseFifthSendItsRunCutShortLapsesTheSubscriptionWithNoRequest(t *testing.T) {
 	t.Parallel()
 
-	g := newGapOwed(t, false, gapOutages()["http_5xx"]())
+	g := newTypedGapOwed(t, gapOutages()["http_5xx"]())
 	d := g.d
 	g.failSends(faucet.MaxDeliveryAttempts - 1)
 	ctx, cancel := context.WithCancel(d.ctx)
@@ -710,7 +715,7 @@ func TestAGapThatTheEndpointTookLeavesTheNextGapItsFiveSends(t *testing.T) {
 	t.Parallel()
 
 	down := gapOutages()["http_5xx"]()
-	g := newGapOwed(t, false, down)
+	g := newTypedGapOwed(t, down)
 	d := g.d
 	g.failSends(faucet.MaxDeliveryAttempts - 1)
 	down.status.Store(http.StatusOK)

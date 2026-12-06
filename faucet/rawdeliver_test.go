@@ -654,7 +654,7 @@ func TestARawGapThatItsEndpointNeverTakesGoesFiveTimesAndThenTheSubscriptionLaps
 	for reason, outage := range gapOutages() {
 		t.Run(reason, func(t *testing.T) {
 			t.Parallel()
-			g := newGapOwed(t, true, outage())
+			g := newRawGapOwed(t, outage())
 			d := g.d
 			g.failSends(faucet.MaxDeliveryAttempts)
 			renewed := g.step()
