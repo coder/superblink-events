@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -27,8 +28,8 @@ func newSendingHarness(t *testing.T, mutate ...func(*faucet.Deps)) *deliverHarne
 	return d
 }
 
-// prEndpoint is an endpoint for the pull requests of the recorded repository.
-func (d *deliverHarness) prEndpoint(path string) hookEndpoint {
+// recordedEndpoint is an endpoint for the events of the recorded repository.
+func (d *deliverHarness) recordedEndpoint(path string) hookEndpoint {
 	d.t.Helper()
 	return hookEndpoint{path: path, secret: newSecret(d.t, 32), args: args("repo", releaseRepo)}
 }
@@ -80,7 +81,7 @@ func TestAWebhookSendsTheEventItStoredBeforeItAnswers(t *testing.T) {
 	t.Run("a typed event", func(t *testing.T) {
 		t.Parallel()
 		d := newSendingHarness(t)
-		ep := d.prEndpoint("/superblink")
+		ep := d.recordedEndpoint("/superblink")
 		sub := d.subscribePRs(ep)
 		d.advance(time.Second)
 
@@ -103,7 +104,7 @@ func TestAWebhookSendsTheEventItStoredBeforeItAnswers(t *testing.T) {
 	t.Run("a raw event", func(t *testing.T) {
 		t.Parallel()
 		d := newSendingHarness(t, withRawStore)
-		ep := hookEndpoint{path: "/releases", secret: newSecret(t, 32), args: args("repo", releaseRepo)}
+		ep := d.recordedEndpoint("/releases")
 		sub := d.subscribeRaw("github.release", ep)
 		d.advance(time.Second)
 
@@ -127,13 +128,16 @@ func TestTheScheduledRunNeverSendsWhatAWebhookRequestIsSending(t *testing.T) {
 	t.Parallel()
 
 	d := newSendingHarness(t)
-	ep := d.prEndpoint("/superblink")
+	ep := d.recordedEndpoint("/superblink")
 	sub := d.subscribePRs(ep)
 	d.advance(time.Second)
-	inFlight, release := newSignal(), make(chan struct{})
+	inFlight, release := newSignal(), newSignal()
+	// A failed test releases the request too, or closing the receiver would
+	// wait for it.
+	t.Cleanup(release.fire)
 	d.rcv.answer("/superblink", func(int) int {
 		inFlight.fire()
-		<-release
+		<-release.done
 		return http.StatusOK
 	})
 
@@ -144,7 +148,7 @@ func TestTheScheduledRunNeverSendsWhatAWebhookRequestIsSending(t *testing.T) {
 	require.Zero(t, res.Sent)
 	require.Equal(t, 1, d.rcv.total())
 
-	close(release)
+	release.fire()
 	require.Equal(t, "stored", strings.TrimSpace((<-answered).Body.String()))
 	got := d.rcv.requests("/superblink")
 	require.Len(t, got, 1)
@@ -153,12 +157,43 @@ func TestTheScheduledRunNeverSendsWhatAWebhookRequestIsSending(t *testing.T) {
 	require.Equal(t, 1, d.rcv.total(), "one request for the delivery, from either run")
 }
 
+// GitHub can drop its request while the send runs. The attempt still ends
+// and records its result, so the delivery is not sent again.
+func TestASendOutlivesTheGitHubRequestThatDropped(t *testing.T) {
+	t.Parallel()
+
+	d := newSendingHarness(t)
+	d.subscribePRs(d.recordedEndpoint("/superblink"))
+	d.advance(time.Second)
+	inFlight, release := newSignal(), newSignal()
+	t.Cleanup(release.fire)
+	d.rcv.answer("/superblink", func(int) int {
+		inFlight.fire()
+		<-release.done
+		return http.StatusOK
+	})
+
+	ctx, drop := context.WithCancel(d.ctx)
+	req := newRequest(http.MethodPost, pushed(t), "pull_request", "update-branch").WithContext(ctx)
+	served := make(chan *httptest.ResponseRecorder, 1)
+	go func() { served <- serveWebhook(d.svc.WebhookHandler(), req) }()
+	inFlight.await(t, "the request of the webhook's run")
+	drop()
+	release.fire()
+	<-served
+
+	require.Empty(t, d.store.deliveryRows(), "the attempt recorded its delivery")
+	d.advance(faucet.DeliveryLease + time.Second)
+	require.Zero(t, d.deliverDue().Claimed, "no lease waits to lapse")
+	require.Len(t, d.rcv.requests("/superblink"), 1)
+}
+
 func TestEveryEventIsSentOnceWhileWebhooksAndScheduledRunsOverlap(t *testing.T) {
 	t.Parallel()
 
 	const events = 24
 	d := newSendingHarness(t)
-	d.subscribePRs(d.prEndpoint("/superblink"))
+	d.subscribePRs(d.recordedEndpoint("/superblink"))
 	d.advance(time.Second)
 	body := pushed(t)
 
@@ -230,7 +265,7 @@ func TestAScheduledRunSendsWhatTheWebhookRequestCouldNotDeliver(t *testing.T) {
 	t.Run("the endpoint failed", func(t *testing.T) {
 		t.Parallel()
 		d := newSendingHarness(t)
-		sub := d.subscribePRs(d.prEndpoint("/superblink"))
+		sub := d.subscribePRs(d.recordedEndpoint("/superblink"))
 		d.advance(time.Second)
 		d.rcv.answer("/superblink", func(n int) int {
 			if n == 1 {
@@ -271,7 +306,7 @@ func TestAScheduledRunSendsWhatTheWebhookRequestCouldNotDeliver(t *testing.T) {
 			// fewer than the 7 seconds that a read or an attempt needs are
 			// left when the request arrives.
 			d.clock.Set(time.Now().Add(2 * time.Second))
-			ep := d.prEndpoint("/hook")
+			ep := d.recordedEndpoint("/hook")
 			if tc.raw {
 				d.subscribeRaw("github.release", ep)
 				d.deliverRaw("release", publishedRelease(t))
@@ -292,12 +327,12 @@ func TestAScheduledRunSendsWhatTheWebhookRequestCouldNotDeliver(t *testing.T) {
 		store := &claimDownStore{}
 		store.down.Store(true)
 		d := newSendingHarness(t, func(deps *faucet.Deps) { store.Store = deps.Store; deps.Store = store })
-		sub := d.subscribePRs(d.prEndpoint("/superblink"))
+		sub := d.subscribePRs(d.recordedEndpoint("/superblink"))
 		d.advance(time.Second)
 
 		require.Equal(t, "stored", d.postEvent("pull_request", "update-branch", pushed(t)), "the event is stored, so GitHub gets no failure")
 		require.Zero(t, d.rcv.total())
-		require.True(t, d.logsContain("the run at ingest failed"), "the failure is in the log")
+		require.Regexp(t, `\[erro\]\s+the run at ingest failed`, d.logs.String(), "the store failure is logged at Error")
 
 		store.down.Store(false)
 		require.Equal(t, 1, d.deliverDue().Delivered)
@@ -326,7 +361,7 @@ func TestAWebhookRequestSendsAtMostEightDeliveries(t *testing.T) {
 	const subscribers = 10
 	d := newSendingHarness(t)
 	for i := range subscribers {
-		d.subscribePRs(d.prEndpoint(fmt.Sprintf("/hook-%d", i)))
+		d.subscribePRs(d.recordedEndpoint(fmt.Sprintf("/hook-%d", i)))
 	}
 	d.advance(time.Second)
 
@@ -347,7 +382,7 @@ func TestAWebhookRequestSendsNothingWhenSendOnIngestIsOff(t *testing.T) {
 
 	d := newDeliverHarness(t)
 	d.allow(releaseRepo, releaseRepoID)
-	d.subscribePRs(d.prEndpoint("/superblink"))
+	d.subscribePRs(d.recordedEndpoint("/superblink"))
 	d.advance(time.Second)
 
 	require.Equal(t, "stored", d.postEvent("pull_request", "update-branch", pushed(t)))
@@ -357,13 +392,13 @@ func TestAWebhookRequestSendsNothingWhenSendOnIngestIsOff(t *testing.T) {
 	require.Len(t, d.rcv.requests("/superblink"), 1)
 }
 
-// A run at ingest would take any due delivery, so a request that stored no
-// event shows that it ran none.
-func TestOnlyAStoredEventRunsASendAtIngest(t *testing.T) {
+// A send at ingest takes the oldest due deliveries, so a due retry shows
+// whether a request that queued nothing sent anything.
+func TestAWebhookRequestThatQueuedNothingSendsNothing(t *testing.T) {
 	t.Parallel()
 
 	d := newSendingHarness(t)
-	d.subscribePRs(d.prEndpoint("/superblink"))
+	d.subscribePRs(d.recordedEndpoint("/superblink"))
 	d.advance(time.Second)
 	d.rcv.answer("/superblink", func(n int) int {
 		if n == 1 {
@@ -377,9 +412,33 @@ func TestOnlyAStoredEventRunsASendAtIngest(t *testing.T) {
 	require.Equal(t, "duplicate", d.postEvent("pull_request", "update-branch", pushed(t)))
 	require.Equal(t, "pong", d.postEvent("ping", "ping-1", []byte(`{"zen":"Keep it logically awesome."}`)))
 	require.Equal(t, "ignored", d.postEvent("deployment", "ignored-1", []byte(`{}`)))
+	require.Equal(t, "stored", d.postEvent("workflow_run", "run-of-another-repository", fixture(t, "workflow_run_completed")), "an event that no subscription wants")
 	require.Len(t, d.rcv.requests("/superblink"), 1, "the due retry waits for the scheduled run")
-	require.Equal(t, 1, d.ingestRuns().runs, "only the stored event ran a send")
+	require.Equal(t, 2, d.ingestRuns().runs, "only the stored events ran a send")
+	require.Equal(t, 1, d.ingestRuns().claimed, "and only the first one claimed")
 
 	require.Equal(t, 1, d.deliverDue().Delivered)
 	require.Len(t, d.rcv.requests("/superblink"), 2)
+}
+
+func TestAWebhookRequestLeavesTheGapsToTheScheduledRun(t *testing.T) {
+	t.Parallel()
+
+	d := newSendingHarness(t)
+	d.subscribePRs(d.recordedEndpoint("/superblink"))
+	d.advance(time.Second)
+	d.rcv.answer("/superblink", func(n int) int {
+		if n == 1 {
+			return http.StatusRequestEntityTooLarge
+		}
+		return http.StatusOK
+	})
+
+	require.Equal(t, "stored", d.postEvent("pull_request", "first-push", pushed(t)))
+	require.Equal(t, "stored", d.postEvent("pull_request", "second-push", pushed(t)))
+	require.Len(t, d.rcv.requests("/superblink"), 2, "the 413 ended the first delivery, and the second was sent")
+	require.Empty(t, d.rcv.envelopesOf("/superblink", "gap"), "the gap that the 413 owes waits for the scheduled run")
+
+	require.Equal(t, 1, d.deliverDue().GapsSent)
+	require.Len(t, d.rcv.envelopesOf("/superblink", "gap"), 1)
 }

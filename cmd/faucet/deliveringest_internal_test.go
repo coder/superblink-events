@@ -240,9 +240,13 @@ func TestTheScheduledRunLeavesAloneTheDeliveryThatAWebhookIsSending(t *testing.T
 	srv := newSendingServer(t, hook, nil)
 	secret := subscribedToPRs(t, srv, hook)
 	inFlight, release := make(chan struct{}), make(chan struct{})
-	var once sync.Once
+	var arrived sync.Once
+	releaseOnce := sync.OnceFunc(func() { close(release) })
+	// A failed test releases the request too, or closing the hook would wait
+	// for it.
+	t.Cleanup(releaseOnce)
 	hook.holdWith(func() {
-		once.Do(func() { close(inFlight) })
+		arrived.Do(func() { close(inFlight) })
 		<-release
 	})
 
@@ -266,7 +270,7 @@ func TestTheScheduledRunLeavesAloneTheDeliveryThatAWebhookIsSending(t *testing.T
 	require.Zero(t, res.Sent)
 	require.Len(t, hook.requests(), 1)
 
-	close(release)
+	releaseOnce()
 	got := <-answered
 	require.NoError(t, got.err)
 	require.Equal(t, http.StatusOK, got.status)

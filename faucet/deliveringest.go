@@ -32,9 +32,9 @@ var ingestRun = runLimits{
 
 // sendOnIngest sends, before the webhook request answers, the deliveries
 // that the event it stored queued. queue queues them, or counts the ones the
-// ingest queued, and returns how many. The run gets ingestRunTimeout from
-// started, the moment the request arrived, and the end of the request does
-// not cut an attempt short. Every failure is logged and leaves the answer
+// ingest queued, and returns how many. The run ends ingestRunTimeout after
+// started, the moment the request arrived, and GitHub dropping the request
+// does not cut an attempt short. A failure is logged and leaves the answer
 // alone: the event is stored, and DeliverDue sends what the run did not.
 func (s *Service) sendOnIngest(req context.Context, started time.Time, logger slog.Logger, queue func(context.Context, *deliveryRun) (int, error)) {
 	if s.webhook == nil || !s.webhook.sendOnIngest {
@@ -50,7 +50,7 @@ func (s *Service) sendOnIngest(req context.Context, started time.Time, logger sl
 		err = run.send(ctx)
 	}
 	if err = cmp.Or(run.scanErr, err); err != nil {
-		logger.Error(ctx, "the run at ingest failed, /cron/deliver sends what it left", slog.Error(err))
+		logger.Error(ctx, "the run at ingest failed, the scheduled run sends what it left", slog.Error(err))
 	}
 	run.logResult(ctx, logger, "deliveries run at ingest")
 }

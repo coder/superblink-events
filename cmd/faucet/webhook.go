@@ -11,11 +11,9 @@ import (
 )
 
 const (
-	envWebhookKey     = "FAUCET_WEBHOOK_KEY" //nolint:gosec // The name of an environment variable, not a credential.
-	envWebhookOrigins = "FAUCET_WEBHOOK_ALLOWED_ORIGINS"
-	envWebhookVerify  = "FAUCET_WEBHOOK_CALLBACK_VERIFICATION"
-	// envWebhookSendOnIngest turns off the sends inside the webhook request
-	// when it is false.
+	envWebhookKey          = "FAUCET_WEBHOOK_KEY" //nolint:gosec // The name of an environment variable, not a credential.
+	envWebhookOrigins      = "FAUCET_WEBHOOK_ALLOWED_ORIGINS"
+	envWebhookVerify       = "FAUCET_WEBHOOK_CALLBACK_VERIFICATION"
 	envWebhookSendOnIngest = "FAUCET_WEBHOOK_SEND_ON_INGEST"
 	sendOnIngestOn         = "true"
 	sendOnIngestOff        = "false"
@@ -75,9 +73,9 @@ func loadWebhookConfig(getenv func(string) string, cfg *config) error {
 	return nil
 }
 
-// loadSendOnIngest reads the switch, which is on when unset. A value that is
-// neither true nor false stops the start, as a typo must not turn the sends
-// off, and with webhook delivery off too.
+// loadSendOnIngest reads the switch, which is on when unset. Any other value
+// than true or false stops the start, also with webhook delivery off, so that
+// a typo cannot pass unseen.
 func loadSendOnIngest(getenv func(string) string) (bool, error) {
 	switch getenv(envWebhookSendOnIngest) {
 	case "", sendOnIngestOn:
