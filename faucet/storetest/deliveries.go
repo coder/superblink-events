@@ -48,6 +48,8 @@ var deliverySubtests = []subtest{
 	{"FinishDeliveryDeliveredEndsTheDeliveryAndClearsTheFailure", finishDeliveryDeliveredEndsTheDeliveryAndClearsTheFailure},
 	{"FinishDeliveryGiveUpRecordsOnlyWhatTheEndpointSaid", finishDeliveryGiveUpRecordsOnlyWhatTheEndpointSaid},
 	{"FinishDeliveryDeadDeletesTheSubscriptionOnlyForTheSameSealedSecret", finishDeliveryDeadDeletesTheSubscriptionOnlyForTheSameSealedSecret},
+	{"FinishDeliveryDeadOwesAGapWhenARenewalKeptTheSubscription", finishDeliveryDeadOwesAGapWhenARenewalKeptTheSubscription},
+	{"FinishDeliveryDeadThatDeletesTheSubscriptionOwesNoGap", finishDeliveryDeadThatDeletesTheSubscriptionOwesNoGap},
 	{"FinishDeliveryValidatesInput", finishDeliveryValidatesInput},
 	{"WatermarkStaysBelowTheLowestUnsentEvent", watermarkStaysBelowTheLowestUnsentEvent},
 	{"ExpireDeliveriesLeavesLiveSubscriptionsAndHeldClaims", expireDeliveriesLeavesLiveSubscriptionsAndHeldClaims},
@@ -654,6 +656,51 @@ func finishDeliveryDeadDeletesTheSubscriptionOnlyForTheSameSealedSecret(t *testi
 	require.False(t, deleted, "the subscription was already deleted")
 	_, ok := r.claim(r.now.Add(time.Hour))
 	require.False(t, ok, "nothing is left to claim")
+}
+
+// A dead delivery whose subscription a renewal sealed a new secret for ends
+// alone, and the subscription that stays lost its event: it is owed a gap, as
+// for a give-up that loses its event, signed with the secret that the renewal
+// sealed.
+func finishDeliveryDeadOwesAGapWhenARenewalKeptTheSubscription(t *testing.T, s faucet.Store) {
+	r := newRig(t, s, 3)
+	r.enqueue(r.events...)
+	claim := r.mustClaim(r.now)
+	require.Equal(t, r.events[0].ID, claim.Ref.EventID)
+
+	renewed := r.sub
+	renewed.SecretEnc = []byte("sealed-2")
+	_, err := s.UpsertSubscription(r.ctx, renewed, r.now, 10)
+	require.NoError(t, err)
+
+	res := r.finish(claim.Ref, r.now, faucet.Finish{Kind: faucet.FinishDead, Unreadable: claim.SecretEnc, Gap: true})
+	require.Equal(t, faucet.FinishResult{Accepted: true, Removed: 1}, res, "a renewal sealed a new secret, so only this delivery ends")
+	gap := r.mustClaimGap()
+	require.Equal(t, r.sub.KeyHash, gap.Ref.Key)
+	require.Zero(t, gap.Ref.Through, "no purge gap is owed")
+	require.Equal(t, r.events[0].ID, gap.Ref.LostThrough, "the gap is owed through the event of the dead delivery")
+	require.Equal(t, r.events[0].RepoPosition-1, gap.Cursor, "the cursor lies below the lost event")
+	require.Equal(t, []byte("sealed-2"), gap.SecretEnc, "the gap carries the secret that the renewal sealed")
+	require.Equal(t, r.events[1].ID, r.mustClaim(r.now).Ref.EventID, "the subscription keeps its other deliveries")
+}
+
+// A dead delivery that deletes its subscription leaves no one to tell: no gap
+// is owed, to it or to the subscription that a subscribe makes in its place.
+func finishDeliveryDeadThatDeletesTheSubscriptionOwesNoGap(t *testing.T, s faucet.Store) {
+	r := newRig(t, s, 2)
+	r.enqueue(r.events...)
+	claim := r.mustClaim(r.now)
+
+	res := r.finish(claim.Ref, r.now, faucet.Finish{Kind: faucet.FinishDead, Unreadable: claim.SecretEnc, Gap: true})
+	require.Equal(t, faucet.FinishResult{Accepted: true, Removed: 2}, res, "the subscription is deleted with the delivery that was still queued")
+	_, ok := r.claimGap()
+	require.False(t, ok, "a deleted subscription is owed no gap")
+
+	r.now = r.now.Add(time.Second)
+	_, err := s.UpsertSubscription(r.ctx, r.sub, r.now, 10)
+	require.NoError(t, err)
+	_, ok = r.claimGap()
+	require.False(t, ok, "the subscription made again lost nothing")
 }
 
 func finishDeliveryValidatesInput(t *testing.T, s faucet.Store) {

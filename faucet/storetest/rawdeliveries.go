@@ -19,6 +19,8 @@ var rawDeliverySubtests = []rawSubtest{
 	{"FinishRawDeliveryThatOwesAGapWritesItWithTheEnd", finishRawDeliveryThatOwesAGapWritesItWithTheEnd},
 	{"ClaimRawDeliveryPassesOverTheOriginsItIsToldTo", claimRawDeliveryPassesOverTheOriginsItIsToldTo},
 	{"FinishRawDeliveryDeadDeletesTheSubscriptionOnlyForTheSameSealedSecret", finishRawDeliveryDeadDeletesTheSubscriptionOnlyForTheSameSealedSecret},
+	{"FinishRawDeliveryDeadOwesAGapWhenARenewalKeptTheSubscription", finishRawDeliveryDeadOwesAGapWhenARenewalKeptTheSubscription},
+	{"FinishRawDeliveryDeadThatDeletesTheSubscriptionOwesNoGap", finishRawDeliveryDeadThatDeletesTheSubscriptionOwesNoGap},
 	{"ClaimRawDeliveryNeedsALiveSubscription", claimRawDeliveryNeedsALiveSubscription},
 	{"ClaimRawDeliveryGivesASubscriptionMadeAgainOnlyItsOwnDeliveries", claimRawDeliveryGivesASubscriptionMadeAgainOnlyItsOwnDeliveries},
 	{"ClaimRawDeliveryReturnsNoEventAfterAPurge", claimRawDeliveryReturnsNoEventAfterAPurge},
@@ -251,7 +253,7 @@ func finishRawDeliveryThatOwesAGapWritesItWithTheEnd(t *testing.T, s RawStore) {
 	missed := deliveryOf(t, claims, sub, first).Ref
 
 	_, err := s.FinishRawDelivery(r.ctx, missed, r.now, faucet.Finish{Kind: faucet.FinishRetry, RetryAt: r.now.Add(time.Minute), Failure: faucet.CallbackTimeout, Gap: true})
-	require.Error(t, err, "only a give-up owes a gap")
+	require.Error(t, err, "only a give-up or a dead delivery owes a gap")
 	notCurrent := missed
 	notCurrent.Attempt++
 	require.Equal(t, faucet.FinishResult{}, r.finish(notCurrent, r.now, faucet.Finish{Kind: faucet.FinishGiveUp, Gap: true}))
@@ -317,6 +319,50 @@ func finishRawDeliveryDeadDeletesTheSubscriptionOnlyForTheSameSealedSecret(t *te
 	for _, c := range claims {
 		require.Equal(t, kept.KeyHash, c.Ref.Key)
 	}
+}
+
+// A raw dead delivery whose subscription a renewal sealed a new secret for
+// ends alone, and the subscription that stays is owed a gap through its event.
+func finishRawDeliveryDeadOwesAGapWhenARenewalKeptTheSubscription(t *testing.T, s RawStore) {
+	r := newRawRig(t, s)
+	sub := r.subscribe(1, rawSpec{})
+	first, second := r.push(), r.push()
+	claims := r.claimAll(r.now)
+
+	renewed := newRawSubscription(1, rawSpec{}, r.now.Add(time.Hour))
+	renewed.SecretEnc = []byte("sealed-2")
+	_, err := s.UpsertSubscription(r.ctx, renewed, r.now, rawMaxLive)
+	require.NoError(t, err)
+
+	res := r.finish(deliveryOf(t, claims, sub, first).Ref, r.now, faucet.Finish{Kind: faucet.FinishDead, Unreadable: []byte("sealed-1"), Gap: true})
+	require.Equal(t, faucet.FinishResult{Accepted: true, Removed: 1}, res, "a renewal sealed a new secret, so only this delivery ends")
+	gap := r.deliveryMustClaimGap(r.now)
+	require.Equal(t, sub.KeyHash, gap.Ref.Key)
+	require.True(t, sub.CreatedAt.Equal(gap.Ref.Incarnation), "got %s", gap.Ref.Incarnation)
+	require.Equal(t, first, gap.Ref.Through, "the gap runs through the event of the dead delivery")
+	require.Equal(t, []byte("sealed-2"), gap.SecretEnc, "the gap carries the secret that the renewal sealed")
+	require.True(t, r.finish(deliveryOf(t, claims, sub, second).Ref, r.now, faucet.Finish{Kind: faucet.FinishDelivered}).Accepted,
+		"the subscription keeps its other delivery")
+}
+
+// A raw dead delivery that deletes its subscription owes no gap, to it or to
+// the subscription that a subscribe makes in its place.
+func finishRawDeliveryDeadThatDeletesTheSubscriptionOwesNoGap(t *testing.T, s RawStore) {
+	r := newRawRig(t, s)
+	sub := r.subscribe(1, rawSpec{})
+	first := r.push()
+	r.push()
+	claims := r.claimAll(r.now)
+
+	res := r.finish(deliveryOf(t, claims, sub, first).Ref, r.now, faucet.Finish{Kind: faucet.FinishDead, Unreadable: []byte("sealed-1"), Gap: true})
+	require.Equal(t, faucet.FinishResult{Accepted: true, Removed: 2}, res, "the subscription is deleted with its delivery that was still queued")
+	_, ok := r.claimGap(r.now)
+	require.False(t, ok, "a deleted subscription is owed no gap")
+
+	r.now = r.now.Add(time.Second)
+	r.subscribe(1, rawSpec{})
+	_, ok = r.claimGap(r.now)
+	require.False(t, ok, "the subscription made again lost nothing")
 }
 
 // deliveryRemake deletes the nth raw subscription, moves the rig a second on

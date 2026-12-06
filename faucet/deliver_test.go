@@ -775,6 +775,59 @@ func TestDeliverDueEndsADeliveryWhoseSecretDoesNotOpen(t *testing.T) {
 	require.Empty(t, d.rcv.envelopesOf("/hook", "gap"), "the dead subscription was deleted with the secret that could sign a gap, and the new one lost nothing")
 }
 
+// renewBeforeDead renews a subscription once, between the claim of a dead
+// delivery and its end. The renewal seals the secret again, so the row no
+// longer holds the sealed bytes that the claim read.
+type renewBeforeDead struct {
+	once  sync.Once
+	renew func() error
+	err   error
+}
+
+func (r *renewBeforeDead) before(f faucet.Finish) {
+	if f.Kind == faucet.FinishDead {
+		r.once.Do(func() { r.err = r.renew() })
+	}
+}
+
+// renewingStore is a Store whose FinishDelivery of a dead delivery runs a
+// renewal first.
+type renewingStore struct {
+	faucet.Store
+	renewBeforeDead
+}
+
+func (s *renewingStore) FinishDelivery(ctx context.Context, ref faucet.DeliveryRef, now time.Time, f faucet.Finish) (faucet.FinishResult, error) {
+	s.before(f)
+	return s.Store.FinishDelivery(ctx, ref, now, f)
+}
+
+// A renewal that seals a new secret after the claim of a delivery whose secret
+// does not open keeps the subscription, and its subscriber lost the event. It
+// gets one gap, signed with the secret that the renewal sealed.
+func TestDeliverDueSendsAGapWhenARenewalKeepsASubscriptionWhoseSecretDidNotOpen(t *testing.T) {
+	t.Parallel()
+
+	renewing := &renewingStore{}
+	d := newDeliverHarness(t, func(deps *faucet.Deps) { renewing.Store, deps.Store = deps.Store, renewing })
+	ep := d.endpoint("/hook")
+	sub := d.subscribeEndpoint(ep)
+	renewing.renew = func() error {
+		_, err := d.call(methodSubscribe, subscribeTo(ep.args, d.rcv.url(ep.path), ep.secret))
+		return err
+	}
+	d.advance(time.Second)
+	lost := d.newRunEvent()
+	d.store.tamperSecret(d.rows()[0].KeyHash)
+
+	res := d.deliverDue()
+	require.NoError(t, renewing.err)
+	require.Equal(t, map[faucet.GiveUpReason]int{faucet.GiveUpSecretUnreadable: 1}, res.GaveUp, "the delivery that was tried ends")
+	require.Empty(t, d.rcv.eventRequests("/hook"), "nothing is sent without the secret")
+	require.Len(t, d.rows(), 1, "the renewal sealed a new secret, so the subscription stays")
+	d.requireGapOfGiveUp(ep, sub.ID, "v2."+strconv.FormatInt(int64(lost.RepoPosition)-1, 10))
+}
+
 func TestDeliverDueQueuesNoMoreThanTheCapAndLosesNothing(t *testing.T) {
 	t.Parallel()
 

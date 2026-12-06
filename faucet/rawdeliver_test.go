@@ -324,6 +324,44 @@ func TestDeliverDueEndsARawSubscriptionWhoseSecretDoesNotOpen(t *testing.T) {
 	require.Empty(t, d.rcv.envelopesOf("/hook", "gap"), "the dead subscription was deleted with the secret that could sign a gap, and the new one lost nothing")
 }
 
+// renewingRawStore is a RawStore whose FinishRawDelivery of a dead delivery
+// runs a renewal first.
+type renewingRawStore struct {
+	faucet.RawStore
+	renewBeforeDead
+}
+
+func (s *renewingRawStore) FinishRawDelivery(ctx context.Context, ref faucet.DeliveryRef, now time.Time, f faucet.Finish) (faucet.FinishResult, error) {
+	s.before(f)
+	return s.RawStore.FinishRawDelivery(ctx, ref, now, f)
+}
+
+// A renewal that seals a new secret after the claim of a raw delivery whose
+// secret does not open keeps the subscription. Its subscriber lost the event
+// and gets one gap through it.
+func TestDeliverDueSendsAGapWhenARenewalKeepsARawSubscriptionWhoseSecretDidNotOpen(t *testing.T) {
+	t.Parallel()
+
+	renewing := &renewingRawStore{}
+	d := newRawDeliverHarness(t, func(deps *faucet.Deps) { renewing.RawStore, deps.RawStore = deps.RawStore, renewing })
+	ep := d.endpoint("/hook")
+	sub := d.subscribeRaw("github.push", ep)
+	renewing.renew = func() error {
+		_, err := d.call(methodSubscribe, rawSubscribeTo("github.push", ep.args, d.rcv.url(ep.path), ep.secret))
+		return err
+	}
+	d.advance(time.Second)
+	lost := d.pushRaw(nil)
+	d.store.tamperSecret(d.rows()[0].KeyHash)
+
+	res := d.deliverDue()
+	require.NoError(t, renewing.err)
+	require.Equal(t, map[faucet.GiveUpReason]int{faucet.GiveUpSecretUnreadable: 1}, res.GaveUp, "the delivery that was tried ends")
+	require.Empty(t, d.rcv.eventRequests("/hook"), "nothing is sent without the secret")
+	require.Len(t, d.rows(), 1, "the renewal sealed a new secret, so the subscription stays")
+	d.requireGapOfGiveUp(ep, sub.ID, fmt.Sprintf("r1.%d", lost))
+}
+
 func TestDeliverDueEndsARawSubscriptionWhoseArgumentsDoNotDecode(t *testing.T) {
 	t.Parallel()
 
