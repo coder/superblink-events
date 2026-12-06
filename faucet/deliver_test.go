@@ -210,7 +210,8 @@ func TestDeliverDueRetriesOnTheScheduleWithOneMessageID(t *testing.T) {
 	require.Equal(t, 4, tally.Retried, "the first four failures are retried")
 	require.Equal(t, 1, tally.GaveUp[faucet.GiveUpAttemptsExhausted], "the fifth ends the delivery, counted")
 
-	requests := d.rcv.requests("/hook")
+	// The gap that the last attempt owes can go out in the same run.
+	requests := d.rcv.eventRequests("/hook")
 	require.Len(t, requests, 5, "a delivery gets five attempts")
 	timestamps := map[string]bool{}
 	for _, g := range requests {
@@ -223,7 +224,7 @@ func TestDeliverDueRetriesOnTheScheduleWithOneMessageID(t *testing.T) {
 
 	d.advance(time.Hour)
 	require.Zero(t, d.deliverDue().Sent, "nothing follows the fifth attempt")
-	require.Len(t, d.rcv.requests("/hook"), 5)
+	require.Len(t, d.rcv.eventRequests("/hook"), 5)
 }
 
 func TestDeliverDueEndsOn410And413ButKeepsTheSubscription(t *testing.T) {
