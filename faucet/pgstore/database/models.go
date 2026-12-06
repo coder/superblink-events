@@ -241,6 +241,8 @@ type FaucetSubscription struct {
 	TargetKind          string
 	OwnerID             int64
 	Position            int64
+	LostThrough         int64
+	LostAfter           int64
 }
 
 type FaucetUserSession struct {

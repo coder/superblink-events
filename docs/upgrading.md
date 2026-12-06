@@ -2,6 +2,16 @@
 
 The server applies every schema change at start (on Vercel, in production only, see [deploy.md](deploy.md#previews-are-off-on-purpose)). This page lists what else an upgrade asks of you.
 
+## To a gap for each lost delivery (migration `000021_lost_gaps`)
+
+This came in [#98](https://github.com/coder/superblink-events/pull/98). A delivery that ended without its subscriber getting the event used to end in silence for a typed subscription, and for a raw one on a `413`, its last attempt or the end of its window. Now each such give-up owes the subscription a `gap` control message (see [webhooks.md](webhooks.md#control-messages)).
+
+- **Subscribers get a gap** after a `413`, a body too large to send or that cannot be built, the last failed attempt, the end of the window or a purge of the event, and after a secret that does not open, or the arguments of a raw subscription that do not decode, when a renewal sealed a new secret first, so the subscription stays. A typed gap's cursor is the place below the lost event, or below an earlier event that was still unsent, so a resume from it gets the lost event again while it is stored. A `410`, an event outside the grant and the end of a subscription owe none. A receiver that took every `gap` for a purge must now also take one for a give-up, and must not keep only the highest gap `cursor`: persist the one it received last.
+- **The migration** adds `faucet_subscriptions.lost_through` and `lost_after`, the lost gap that a subscription is owed and the place its cursor names, and an index on the rows that owe one. It changes no row.
+- **A rolling deploy:** an instance of the build before that is already running sends no lost gaps and records none for its own give-ups. When it sends a purge gap to a subscription that also owes a lost gap, the subscription gets the lost gap from the new build after it, one gap more. One that starts after the migration can't (`no migration found for version 21`).
+- **A rollback** past this migration must also apply its down file (see [deploy.md](deploy.md#rolling-back)). It drops the two columns, and the lost gaps still owed go with them: those subscribers never get them.
+- **A host that embeds Superblink Events:** `Store.FinishDelivery` takes `Finish.Gap` for a typed give-up and for every `FinishDead`, and records the lost gap with the end of an accepted attempt (for a `FinishDead` only when the subscription stays), `Store.ClaimGap` hands it out with the cursor that `GapClaim.Cursor` names, and `Store.FinishGap` ends it as far as the new `GapRef.LostThrough`. `RawStore.FinishRawDelivery` gets `Gap` for more reasons than before, `FinishDead` among them, and records it for a `FinishDead` only when the subscription stays. A `Store` of your own must pass the new `storetest` subtests.
+
 ## To Superblink Events in the server's output
 
 This came in [#94](https://github.com/coder/superblink-events/pull/94). It needs no migration, and settings, routes, tokens and sealed values do not change. What the server shows and sends says Superblink Events where it said faucet:

@@ -485,21 +485,31 @@ type Store interface {
 	ClaimDelivery(ctx context.Context, now time.Time, lease time.Duration, skip []string) (claim DeliveryClaim, ok bool, err error)
 	// ClaimGap takes a gap envelope that no other caller holds, of a
 	// subscription that is live at now and whose CallbackOrigin is not in skip,
-	// and sets its lease to now+lease. The gap is the one that
-	// EnqueueDeliveries recorded: it stays owed until FinishGap, so a gap that no
-	// run took, or whose run died, goes to the next run. The claim carries the
-	// subscription's secrets as of now. ok is false when no gap can be taken.
+	// and sets its lease to now+lease. The envelope covers what the
+	// subscription is owed: the purge gap that EnqueueDeliveries recorded, the
+	// lost gap that FinishDelivery recorded, or both, and GapClaim.Cursor says
+	// which cursor it carries. A gap stays owed until FinishGap, so a gap that
+	// no run took, or whose run died, goes to the next run. The claim carries
+	// the subscription's secrets as of now. ok is false when no gap can be
+	// taken.
 	ClaimGap(ctx context.Context, now time.Time, lease time.Duration, skip []string) (claim GapClaim, ok bool, err error)
-	// FinishGap ends the gap in ref and releases its lease. It changes nothing
-	// for a subscription that is gone or is another incarnation. A gap with a
-	// mark above ref.Through, recorded since the claim, stays owed.
+	// FinishGap ends the gaps in ref and releases the lease. It changes
+	// nothing for a subscription that is gone or is another incarnation. A
+	// purge gap with a mark above ref.Through, or a lost gap through an event
+	// above ref.LostThrough, recorded since the claim, stays owed.
 	FinishGap(ctx context.Context, ref GapRef) error
 	// FinishDelivery records how the attempt in ref ended. It changes nothing
 	// and reports Accepted=false unless ref.Attempt is the delivery's current
 	// attempt and the subscription's CreatedAt is ref.Incarnation. Delivered and
 	// Failure update the subscription's DeliveryStatus at now: a delivered
 	// attempt sets LastDeliveryAt and clears the failure, and a failure sets
-	// LastError and keeps the earlier FailedSince.
+	// LastError and keeps the earlier FailedSince. A give-up with f.Gap records
+	// in the same step a lost gap through ref.EventID, which ClaimGap hands
+	// out. Its cursor is the place on the line below the lowest event that the
+	// subscription still holds a delivery of, ref.EventID included, and stays
+	// at the lowest place that such a give-up named until FinishGap ends the
+	// gap. A FinishDead with f.Gap records it only when the subscription
+	// stays, because a renewal sealed a new secret after the claim.
 	FinishDelivery(ctx context.Context, ref DeliveryRef, now time.Time, f Finish) (FinishResult, error)
 	// ExpireDeliveries deletes the deliveries of subscriptions that expired at
 	// or before now, except the ones that a claim holds, and returns how many

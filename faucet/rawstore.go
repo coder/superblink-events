@@ -419,12 +419,17 @@ type RawStore interface {
 	// FinishDead that deletes the subscription also ends the other raw
 	// deliveries of that incarnation, and Removed counts them. A give-up with
 	// Gap owes the subscription a gap through the delivery's raw ID, written
-	// with the end of the delivery.
+	// with the end of the delivery, and only for an attempt that it accepts.
+	// A FinishDead with Gap owes it only when the subscription stays, because
+	// a renewal sealed a new secret after the claim.
 	FinishRawDelivery(ctx context.Context, ref DeliveryRef, now time.Time, f Finish) (FinishResult, error)
-	// ClaimRawGap is Store.ClaimGap for the gaps that IngestRaw recorded. The
-	// claim's Through is the highest raw ID that the subscription missed.
+	// ClaimRawGap is Store.ClaimGap for the raw gaps that IngestRaw,
+	// PurgeRawEvents and FinishRawDelivery recorded. The claim's Through is
+	// the highest raw ID that the subscription missed, and its LostThrough
+	// and Cursor stay zero.
 	ClaimRawGap(ctx context.Context, now time.Time, lease time.Duration, skip []string) (claim GapClaim, ok bool, err error)
-	// FinishRawGap is Store.FinishGap for the gaps that IngestRaw recorded.
+	// FinishRawGap is Store.FinishGap for raw gaps. A gap with a raw ID above
+	// ref.Through, recorded since the claim, stays owed.
 	FinishRawGap(ctx context.Context, ref GapRef) error
 	// ExpireRawDeliveries deletes the raw deliveries and gaps that no live
 	// subscription holds: the subscription expired at or before now, was

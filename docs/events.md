@@ -114,6 +114,8 @@ A poller or a subscriber learns when it missed an event:
 | The payload, or the `fields` of it, fits in 256 KiB, and the webhook body that carries it does not | a `gap` [control message](webhooks.md#control-messages) |
 | A delivery found a stored event that it could not read for the subscription, such as a payload stored as `fields` for a subscription that wants it whole, or a payload that is not JSON | a `gap` [control message](webhooks.md#control-messages) |
 | A raw subscription holds 100 unsent deliveries, and one more arrived | a `gap` [control message](webhooks.md#control-messages) |
+| The endpoint answered `413` to a delivery | a `gap` [control message](webhooks.md#control-messages) |
+| A delivery used all its attempts, or its window passed, before the endpoint answered `2xx` (see [retries](webhooks.md#retries-and-outcomes)) | a `gap` [control message](webhooks.md#control-messages) |
 
 ## The GitHub webhook
 

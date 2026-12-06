@@ -174,13 +174,7 @@ func TestWebhookDocSaysWhereEachCallbackReasonComesFrom(t *testing.T) {
 	require.NoError(t, err)
 	note(allowlist.VerifyCallback(ctx, CallbackRequest{URL: "https://other.example.com/hook"}))
 
-	doc, err := os.ReadFile(filepath.Join("..", "docs", "webhooks.md"))
-	require.NoError(t, err)
-	_, block, found := strings.Cut(string(doc), "<!-- BEGIN generated:callback-reasons -->\n")
-	require.True(t, found)
-	block, _, found = strings.Cut(block, "<!-- END generated:callback-reasons -->")
-	require.True(t, found)
-	rows := strings.Split(strings.TrimSpace(block), "\n")[2:]
+	rows := webhookDocRows(t, "callback-reasons")
 	seen := map[CallbackReason]bool{}
 	for reason := range lastError {
 		seen[reason] = true
@@ -196,5 +190,31 @@ func TestWebhookDocSaysWhereEachCallbackReasonComesFrom(t *testing.T) {
 		require.True(t, value.valid(), row)
 		require.Equal(t, lastError[value], cells[1] == "yes", "%s: In lastError", value)
 		require.Equal(t, dataReason[value], cells[2] == "yes", "%s: In data.reason", value)
+	}
+}
+
+// webhookDocRows are the rows of a generated table of docs/webhooks.md, the
+// header rows left out.
+func webhookDocRows(t *testing.T, block string) []string {
+	t.Helper()
+	doc, err := os.ReadFile(filepath.Join("..", "docs", "webhooks.md"))
+	require.NoError(t, err)
+	_, table, found := strings.Cut(string(doc), "<!-- BEGIN generated:"+block+" -->\n")
+	require.True(t, found)
+	table, _, found = strings.Cut(table, "<!-- END generated:"+block+" -->")
+	require.True(t, found)
+	return strings.Split(strings.TrimSpace(table), "\n")[2:]
+}
+
+func TestWebhookDocSaysWhichGiveUpReasonsOweAGap(t *testing.T) {
+	t.Parallel()
+
+	rows := webhookDocRows(t, "give-up-reasons")
+	require.NotEmpty(t, rows)
+	for _, row := range rows {
+		cells := strings.Split(row, " | ")
+		require.GreaterOrEqual(t, len(cells), 3, row)
+		reason := GiveUpReason(strings.Trim(cells[0], "| `"))
+		require.Equal(t, reason.losesEvent(), cells[1] == "yes", "%s: Gap", reason)
 	}
 }

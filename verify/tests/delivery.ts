@@ -87,6 +87,13 @@ export async function deliverDue(started: Faucet): Promise<DeliverReply> {
   return parseReply(await started.cronJob('deliver'));
 }
 
+// exceptGapSends is a reply without the gap envelopes that the run attempted. The gap that a give-up owes goes out in the
+// next run, or in the run of the give-up when one of its workers had not taken its first delivery yet, so a test of a
+// give-up counts the gap envelopes that reached the receiver instead.
+export function exceptGapSends(reply: DeliverReply): DeliverReply {
+  return { ...reply, gaps_sent: 0, gaps_failed: 0 };
+}
+
 export interface WebhookBody {
   eventId: string;
   name: string;

@@ -56,6 +56,50 @@ func (r *hookReceiver) envelopesOf(path, kind string) []hookRequest {
 	return out
 }
 
+// eventRequests are the requests to path that carry an event, the control
+// envelopes left out.
+func (r *hookReceiver) eventRequests(path string) []hookRequest {
+	var out []hookRequest
+	for _, g := range r.requests(path) {
+		var typed struct {
+			Type *string `json:"type"`
+		}
+		if json.Unmarshal(g.Body, &typed) != nil || typed.Type == nil {
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
+// gapCursor is the cursor of a gap envelope, which has a type and a cursor and
+// nothing else.
+func (d *deliverHarness) gapCursor(g hookRequest, ep hookEndpoint, subscriptionID string) string {
+	d.t.Helper()
+	members := d.requireEnvelope(g, "gap", ep.secret, subscriptionID)
+	require.Len(d.t, members, 2, "a gap body has a type and a cursor and nothing else")
+	var cursor string
+	require.NoError(d.t, json.Unmarshal(members["cursor"], &cursor))
+	return cursor
+}
+
+// requireGapOfGiveUp runs once more after a delivery to ep gave up, and checks
+// what the subscriber was told: one signed gap envelope with the cursor want by
+// the end of that run, or none when want is empty. A further run sends no
+// second one.
+func (d *deliverHarness) requireGapOfGiveUp(ep hookEndpoint, subscriptionID, want string) {
+	d.t.Helper()
+	d.deliverDue()
+	gaps := d.rcv.envelopesOf(ep.path, "gap")
+	if want == "" {
+		require.Empty(d.t, gaps, "the subscriber lost no event, so it is owed no gap")
+	} else {
+		require.Len(d.t, gaps, 1, "the subscriber lost the event, so the run after the give-up has sent it one gap")
+		require.Equal(d.t, want, d.gapCursor(gaps[0], ep, subscriptionID))
+	}
+	d.deliverDue()
+	require.Len(d.t, d.rcv.envelopesOf(ep.path, "gap"), len(gaps), "a further run sends no second gap")
+}
+
 // purgedBeforeRead subscribes at path, stores two events that a purge deletes
 // before any run reads them, and one that survives it. It returns the highest
 // purged event and the survivor.
@@ -105,6 +149,49 @@ func TestDeliverDueSendsOneSignedGapEnvelopeThatResumesWithoutLosingEvents(t *te
 	require.Equal(t, 1, again.Delivered)
 	require.Len(t, d.rcv.requests("/hook"), 3, "a gap is sent once")
 	d.requireNoCredentialInLogs(ep)
+}
+
+// A subscriber that misses a refresh after a give-up resubscribes from the
+// cursor that it persisted last, which is the gap's. The gap names the place
+// below the lost event, so the event comes again, under the webhook-id that it
+// had, and a poll from the same cursor returns it too.
+func TestASubscriberThatResumesFromTheGapOfAGiveUpGetsTheLostEventAgain(t *testing.T) {
+	t.Parallel()
+
+	d := newDeliverHarness(t)
+	ep := d.endpoint("/hook")
+	sub := d.subscribeEndpoint(ep)
+	d.advance(time.Second)
+	d.rcv.answer("/hook", func(n int) int {
+		if n == 1 {
+			return http.StatusRequestEntityTooLarge
+		}
+		return http.StatusOK
+	})
+	lost := d.newRunEvent()
+	require.Equal(t, map[faucet.GiveUpReason]int{faucet.GiveUpEndpointPayloadTooLarge: 1}, d.deliverDue().GaveUp)
+	refused := d.rcv.requests("/hook")[0]
+
+	d.deliverDue()
+	gaps := d.rcv.envelopesOf("/hook", "gap")
+	require.Len(t, gaps, 1, "the endpoint refused the event, so the subscriber is owed a gap")
+	cursor := d.gapCursor(gaps[0], ep, sub.ID)
+	require.Contains(t, logLine(t, d.logs.String(), "the gap envelope was sent"), "lost_through="+strconv.FormatInt(lost.ID, 10), "the log names the newest event that the gap covers")
+
+	polled := d.poll(pollParams("ci.run_completed", repoArgs(), cursorOf(cursor)))
+	require.Equal(t, []string{lost.DeliveryID}, polled.eventIDs(), "a poll from the gap's cursor returns the lost event")
+
+	d.advance(11 * time.Minute)
+	require.Zero(t, d.deliverDue().Sent, "the subscription lapsed")
+	resubscribe := subscribeTo(ep.args, d.rcv.url(ep.path), ep.secret)
+	resubscribe.Cursor = cursorOf(cursor)
+	d.subscribe(resubscribe)
+	res := d.deliverDue()
+	require.Equal(t, 1, res.Delivered, "the subscription made again from the gap's cursor gets the lost event")
+	again := d.rcv.eventRequests("/hook")
+	require.Len(t, again, 2)
+	require.Equal(t, refused.messageID(), again[1].messageID(), "the lost event comes under the webhook-id of the attempt that the endpoint refused")
+	require.Equal(t, refused.body(t).EventID, again[1].body(t).EventID)
 }
 
 func TestDeliverDueCountsAGapEnvelopeThatDidNotArrive(t *testing.T) {

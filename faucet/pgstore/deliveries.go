@@ -165,8 +165,8 @@ func (s *Store) ClaimGap(ctx context.Context, now time.Time, lease time.Duration
 		return faucet.GapClaim{}, false, err
 	}
 	return faucet.GapClaim{
-		Ref:                 faucet.GapRef{Key: key, Incarnation: row.Incarnation, Through: row.GapThrough},
-		Cursor:              faucet.Position(row.LinePurgedThrough),
+		Ref:                 faucet.GapRef{Key: key, Incarnation: row.Incarnation, Through: row.GapThrough, LostThrough: row.LostThrough},
+		Cursor:              faucet.Position(row.CursorPosition),
 		CallbackURL:         row.CallbackUrl,
 		SecretEnc:           row.SecretEnc,
 		PreviousSecretEnc:   row.PreviousSecretEnc,
@@ -176,7 +176,7 @@ func (s *Store) ClaimGap(ctx context.Context, now time.Time, lease time.Duration
 
 func (s *Store) FinishGap(ctx context.Context, ref faucet.GapRef) (err error) {
 	defer func() { err = endedBy(ctx, err) }()
-	if err := s.q.FinishGap(ctx, database.FinishGapParams{Through: ref.Through, KeyHash: ref.Key[:], Incarnation: ref.Incarnation}); err != nil {
+	if err := s.q.FinishGap(ctx, database.FinishGapParams{Through: ref.Through, LostThrough: ref.LostThrough, KeyHash: ref.Key[:], Incarnation: ref.Incarnation}); err != nil {
 		return xerrors.Errorf("finish gap: %w", err)
 	}
 	return nil
@@ -204,9 +204,6 @@ func (s *Store) FinishDelivery(ctx context.Context, ref faucet.DeliveryRef, now 
 	}
 	if err := f.Validate(); err != nil {
 		return faucet.FinishResult{}, xerrors.Errorf("validate finish: %w", err)
-	}
-	if f.Gap {
-		return faucet.FinishResult{}, xerrors.New("a typed delivery owes no gap of its own")
 	}
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
@@ -250,6 +247,7 @@ func finishLocked(ctx context.Context, q *database.Queries, ref faucet.DeliveryR
 	if f.Kind != faucet.FinishRetry {
 		result.Removed = 1
 	}
+	var deleted bool
 	switch {
 	case f.Kind == faucet.FinishDelivered:
 		err = q.RecordDeliverySuccess(ctx, database.RecordDeliverySuccessParams{Now: sql.NullTime{Time: now, Valid: true}, KeyHash: ref.Key[:]})
@@ -258,10 +256,16 @@ func finishLocked(ctx context.Context, q *database.Queries, ref faucet.DeliveryR
 			LastError: sql.NullString{String: string(f.Failure), Valid: true}, Now: sql.NullTime{Time: now, Valid: true}, KeyHash: ref.Key[:],
 		})
 	case f.Kind == faucet.FinishDead:
-		result.Removed, err = deleteDeadSubscription(ctx, q, ref.Key, f.Unreadable)
+		result.Removed, deleted, err = deleteDeadSubscription(ctx, q, ref.Key, f.Unreadable)
 	}
 	if err != nil {
 		return faucet.FinishResult{}, err
+	}
+	// A deleted subscription has no one left to tell.
+	if f.Gap && !deleted {
+		if err := q.RaiseLostGap(ctx, database.RaiseLostGapParams{EventID: ref.EventID, KeyHash: ref.Key[:]}); err != nil {
+			return faucet.FinishResult{}, xerrors.Errorf("record the lost gap: %w", err)
+		}
 	}
 	return result, nil
 }
@@ -270,19 +274,19 @@ func finishLocked(ctx context.Context, q *database.Queries, ref faucet.DeliveryR
 // sealed bytes that could not be opened, so a refresh that sealed a new secret
 // keeps its row. It returns the deliveries that ended: the one that the
 // caller already deleted, and the others that went with the subscription.
-func deleteDeadSubscription(ctx context.Context, q *database.Queries, key faucet.SubscriptionKeyHash, unreadable []byte) (int64, error) {
+func deleteDeadSubscription(ctx context.Context, q *database.Queries, key faucet.SubscriptionKeyHash, unreadable []byte) (removed int64, deleted bool, err error) {
 	others, err := q.CountDeliveries(ctx, key[:])
 	if err != nil {
-		return 0, xerrors.Errorf("count deliveries: %w", err)
+		return 0, false, xerrors.Errorf("count deliveries: %w", err)
 	}
-	deleted, err := q.DeleteSubscriptionIfSealed(ctx, database.DeleteSubscriptionIfSealedParams{KeyHash: key[:], SecretEnc: unreadable})
+	rows, err := q.DeleteSubscriptionIfSealed(ctx, database.DeleteSubscriptionIfSealedParams{KeyHash: key[:], SecretEnc: unreadable})
 	if err != nil {
-		return 0, xerrors.Errorf("delete subscription: %w", err)
+		return 0, false, xerrors.Errorf("delete subscription: %w", err)
 	}
-	if deleted == 0 {
-		return 1, nil
+	if rows == 0 {
+		return 1, false, nil
 	}
-	return 1 + others, nil
+	return 1 + others, true, nil
 }
 
 func (s *Store) ExpireDeliveries(ctx context.Context, now time.Time) (_ int64, err error) {

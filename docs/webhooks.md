@@ -17,7 +17,7 @@ sequenceDiagram
         F->>R: POST event, signed, webhook-id
         R-->>F: 2xx, or Superblink Events retries
     end
-    opt a purge deleted events not read yet
+    opt a purge deleted events not read yet, or a delivery gave up without the event
         F->>R: POST gap with a cursor
     end
     A->>F: events/subscribe again before refreshBefore
@@ -91,26 +91,26 @@ webhook-signature: v1,<base64 HMAC-SHA256>
 
 ## Retries and outcomes
 
-Any `2xx` answer ends the delivery. `410 Gone` and `413` end that delivery but not the subscription. Anything else, including a redirect (never followed), a refused connection, a TLS error or a 5 second timeout, is retried after 15 seconds, 1, 3 and 6 minutes: at most 5 attempts within 15 minutes.
+Any `2xx` answer ends the delivery. `410 Gone` and `413` end that delivery but not the subscription. A `413` owes the subscription a [gap](#control-messages), and a `410` does not. Anything else, including a redirect (never followed), a refused connection, a TLS error or a 5 second timeout, is retried after 15 seconds, 1, 3 and 6 minutes: at most 5 attempts within 15 minutes.
 
 Delivery is **at least once**. An attempt whose result Superblink Events could not record is sent again with the same `webhook-id`.
 
-A delivery that a run takes and that doesn't succeed ends with one of these reasons, which `/cron/deliver` counts in `gave_up` and logs:
+A delivery that a run takes and that doesn't succeed ends with one of these reasons, which `/cron/deliver` counts in `gave_up` and logs. Gap says whether the subscriber did not get the event, so that the subscription is owed a [gap](#control-messages):
 
 <!-- BEGIN generated:give-up-reasons -->
-| Reason | Meaning |
-| --- | --- |
-| `endpoint_gone` | The endpoint answered `410 Gone`. This ends the delivery, not the subscription. |
-| `endpoint_payload_too_large` | The endpoint answered `413`. This ends the delivery, not the subscription. |
-| `event_too_large` | The body would be over 256 KiB, so Superblink Events never sent it. A raw subscription gets a gap. |
-| `event_malformed` | Superblink Events could not build a body from the stored event. A raw subscription gets a gap. |
-| `attempts_exhausted` | All 5 attempts failed. |
-| `window_expired` | The next attempt would come more than 15 minutes after the event was queued. |
-| `event_purged` | A retention purge deleted the event before the delivery ended, or, for a raw event, a purge dropped its payload. A raw subscription then gets a gap. |
-| `repo_mismatch` | The event is outside the target that the subscription is granted now: another repository, or a repository of another owner. |
-| `secret_unreadable` | The subscriber's sealed secret does not open, as after a change of `FAUCET_WEBHOOK_KEY`. The subscription is deleted too, until its subscriber renews. |
-| `subscription_expired` | The subscription expired before the delivery ended. A raw delivery also ends so when its subscription was unsubscribed, or deleted after a renewal found access revoked. |
-| `arguments_undecodable` | The subscription's stored arguments do not decode, or hold a list longer than an argument may now be, so Superblink Events deleted the subscription with its deliveries. |
+| Reason | Gap | Meaning |
+| --- | --- | --- |
+| `endpoint_gone` | no | The endpoint answered `410 Gone`. This ends the delivery, not the subscription. A receiver answers 410 to turn a delivery down on purpose, so it is owed no gap. |
+| `endpoint_payload_too_large` | yes | The endpoint answered `413`. This ends the delivery, not the subscription. |
+| `event_too_large` | yes | The body would be over 256 KiB, so Superblink Events never sent it. |
+| `event_malformed` | yes | Superblink Events could not build a body from the stored event. |
+| `attempts_exhausted` | yes | All 5 attempts failed. |
+| `window_expired` | yes | The next attempt would come more than 15 minutes after the event was queued. |
+| `event_purged` | yes | A retention purge deleted the event before the delivery ended, or, for a raw event, a purge dropped its payload. |
+| `repo_mismatch` | no | The event is outside the target that the subscription is granted now: another repository, or a repository of another owner. It was never the subscription's to get, so it is owed no gap. |
+| `secret_unreadable` | no | The subscriber's sealed secret does not open, as after a change of `FAUCET_WEBHOOK_KEY`. The subscription is deleted too, until its subscriber renews, so no subscription is left to send a gap to. When a renewal sealed a new secret first, the subscription stays and is owed a gap. |
+| `subscription_expired` | no | The subscription expired before the delivery ended. A raw delivery also ends so when its subscription was unsubscribed, or deleted after a renewal found access revoked. No subscription is left to send a gap to: a typed subscribe from the cursor that the subscriber kept sends the event again, and a raw one answers `truncated: true`. |
+| `arguments_undecodable` | no | The subscription's stored arguments do not decode, or hold a list longer than an argument may now be, so Superblink Events deleted the subscription with its deliveries, and no subscription is left to send a gap to. When a renewal of a raw subscription sealed a new secret first, the subscription stays and is owed a gap. |
 <!-- END generated:give-up-reasons -->
 
 A delivery can also end with its subscription and no reason: `events/unsubscribe` and a renewal that finds access revoked delete the subscription with the deliveries it still holds, and `/cron/purge` counts the deliveries of the expired subscriptions that it deletes in `ended_deliveries`.
@@ -123,7 +123,7 @@ Superblink Events checks access only when the subscriber renews, so it sees revo
 
 Superblink Events also sends two bodies with a top-level `type` and no `eventId` or `data`. They carry the same headers and signature. Each send gets a fresh `webhook-id` and is attempted once.
 
-- `{"type":"gap","cursor":"v2.<n>"}`: a retention purge deleted events that the subscription hadn't read yet. The `cursor` is the highest place among the target's events that a purge deleted, so every event of the target that still exists lies above it. The check ignores the `sha`, `pr`, `repos` and field filter arguments, so a filtered subscription can get a gap for an event that its filter would have dropped. Treat it like `truncated: true` and persist the `cursor`. A gap can arrive more than once, so deduplicate gaps by `cursor` and keep the highest. A raw subscription gets a gap, with a cursor `r1.<n>`, for the events that arrived while it held 100 unsent deliveries, for an event whose payload, or the `fields` of it, or the body that carries them, is over 256 KiB, and for an event whose payload a purge dropped before its delivery ended.
+- `{"type":"gap","cursor":"v2.<n>"}`: the subscription missed events. Superblink Events owes one when a retention purge deleted events that the subscription hadn't read yet, and when a delivery ended without the event for a reason that [the table above](#retries-and-outcomes) marks with a gap. The `cursor` of a purge gap is the highest place among the target's events that a purge deleted, so every event of the target that still exists lies above it. The `cursor` of a give-up's gap is the place below the lowest event that the subscription still had to send when the delivery ended, the lost one included. It stays at the lowest place that a give-up named until the gap goes out, and is never below the target's purge mark. Every event of the target at or below it was delivered, given up or purged, and the lost event lies above it: while the event is stored, `events/poll` from the `cursor` returns it, and `events/subscribe` with it after a lapse sends it again with the same `webhook-id`. A subscription owed both gets one envelope with the purge gap's `cursor`. The envelope goes out once, with no retry: for a purge in the run of `/cron/deliver` that finds it, and for a give-up in the next run, or in the same run when a worker has not taken its first delivery yet. A gap that no run takes stays owed while the subscription lives: a subscription that expires first takes it with it, and a subscribe after the lapse starts from the `cursor` you send. A gap whose one attempt fails, as when the endpoint is still down after a delivery used all its attempts, is not sent again, and the `cursor` of a later event can lie above the lost event. The purge check ignores the `sha`, `pr`, `repos` and field filter arguments, so a filtered subscription can get a gap for an event that its filter would have dropped. Treat a gap like `truncated: true` and persist its `cursor`, as you persist the `cursor` of each event: SEP-3415 has the client keep the most recent cursor it received. A gap's `cursor` can be lower than the `cursor` of an event that arrived before it. Both are safe to resume from, and the lower one sends more again. A gap can arrive more than once. A raw subscription gets a gap, with a cursor `r1.<n>` that names the newest raw event it missed, for the events that arrived while it held 100 unsent deliveries, for an event whose payload, or the `fields` of it, or the body that carries them, is over 256 KiB, for an event whose payload a purge dropped before its delivery ended, and for every other delivery that the table marks with a gap.
 - `{"type":"terminated","error":{"code":-32024,"message":"Forbidden","data":{"reason":"Access revoked"}}}`: a renewal found that the caller can no longer read the target, so the subscription was deleted. Delivery is at most once.
 
 ## Secret rotation
