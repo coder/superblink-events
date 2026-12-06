@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -145,7 +146,7 @@ func TestDeliverDueRetriesARawDeliveryOnTheScheduleWithOneMessageID(t *testing.T
 	require.Equal(t, 4, retried, "the first four failures are retried")
 	require.Equal(t, 1, exhausted, "the fifth ends the delivery, counted")
 
-	requests := d.rcv.requests("/hook")
+	requests := d.rcv.eventRequests("/hook")
 	require.Len(t, requests, 5)
 	for _, g := range requests {
 		require.Equal(t, requests[0].messageID(), g.messageID(), "every attempt has the same webhook-id")
@@ -158,21 +159,22 @@ func TestDeliverDueRetriesARawDeliveryOnTheScheduleWithOneMessageID(t *testing.T
 func TestDeliverDueEndsEveryRawDeliveryItCannotSendWithAReason(t *testing.T) {
 	t.Parallel()
 
-	failOnce := func(d *deliverHarness) {
+	answerInTurn := func(d *deliverHarness, statuses ...int) {
 		d.rcv.answer("/hook", func(n int) int {
-			if n == 1 {
-				return http.StatusInternalServerError
+			if n <= len(statuses) {
+				return statuses[n-1]
 			}
 			return http.StatusOK
 		})
 	}
 	// waiting leaves one raw delivery that failed once and is due again.
-	waiting := func(d *deliverHarness) {
+	waiting := func(d *deliverHarness) int64 {
 		d.t.Helper()
-		failOnce(d)
-		d.pushRaw(nil)
+		answerInTurn(d, http.StatusInternalServerError)
+		id := d.pushRaw(nil)
 		require.Equal(d.t, 1, d.deliverDue().Retried)
 		d.advance(15 * time.Second)
+		return id
 	}
 	purge := func(d *deliverHarness, p faucet.RawPurge) {
 		d.t.Helper()
@@ -180,45 +182,63 @@ func TestDeliverDueEndsEveryRawDeliveryItCannotSendWithAReason(t *testing.T) {
 		_, err := d.store.PurgeRawEvents(d.ctx, p)
 		require.NoError(d.t, err)
 	}
+	// missed is the cursor of a raw gap: the newest raw event that the
+	// subscription missed.
+	missed := func(id int64) string { return fmt.Sprintf("r1.%d", id) }
 
+	// Each run returns the result of the run that ended the delivery, and the
+	// cursor of the gap that the subscriber is owed for it, or "" when it is
+	// owed none.
 	for name, tc := range map[string]struct {
 		reason faucet.GiveUpReason
-		run    func(d *deliverHarness, ep hookEndpoint) faucet.DeliverResult
+		// requests is how many event requests went out, the gap aside.
+		requests int
+		run      func(d *deliverHarness, ep hookEndpoint) (faucet.DeliverResult, string)
 	}{
-		"the payload fits and the body with its envelope does not": {faucet.GiveUpEventTooLarge, func(d *deliverHarness, _ hookEndpoint) faucet.DeliverResult {
+		"the payload fits and the body with its envelope does not": {faucet.GiveUpEventTooLarge, 0, func(d *deliverHarness, _ hookEndpoint) (faucet.DeliverResult, string) {
 			room := 256<<10 - len(rawPayload(repoID, "", map[string]any{"blob": ""}))
-			d.pushRaw(map[string]any{"blob": strings.Repeat("x", room)})
-			return d.deliverDue()
+			id := d.pushRaw(map[string]any{"blob": strings.Repeat("x", room)})
+			return d.deliverDue(), missed(id)
 		}},
-		"a purge dropped the payload while the delivery waited": {faucet.GiveUpEventPurged, func(d *deliverHarness, _ hookEndpoint) faucet.DeliverResult {
-			waiting(d)
+		// The purge owes the gap when it drops the payload, and the give-up
+		// owes no second one.
+		"a purge dropped the payload while the delivery waited": {faucet.GiveUpEventPurged, 1, func(d *deliverHarness, _ hookEndpoint) (faucet.DeliverResult, string) {
+			id := waiting(d)
 			purge(d, faucet.RawPurge{ClearBefore: d.clock.Now().Add(time.Hour)})
-			return d.deliverDue()
+			return d.deliverDue(), missed(id)
 		}},
-		"a purge deleted the event while the delivery waited": {faucet.GiveUpEventPurged, func(d *deliverHarness, _ hookEndpoint) faucet.DeliverResult {
-			waiting(d)
+		"a purge deleted the event while the delivery waited": {faucet.GiveUpEventPurged, 1, func(d *deliverHarness, _ hookEndpoint) (faucet.DeliverResult, string) {
+			id := waiting(d)
 			purge(d, faucet.RawPurge{DeleteBefore: d.clock.Now().Add(time.Hour)})
-			return d.deliverDue()
+			return d.deliverDue(), missed(id)
 		}},
-		"the name now means another repository": {faucet.GiveUpRepoMismatch, func(d *deliverHarness, ep hookEndpoint) faucet.DeliverResult {
-			waiting(d)
-			d.authz.mu.Lock()
-			d.authz.repos[testRepo] = deniedRepoID
-			d.authz.mu.Unlock()
+		"the endpoint answers 413": {faucet.GiveUpEndpointPayloadTooLarge, 1, func(d *deliverHarness, _ hookEndpoint) (faucet.DeliverResult, string) {
+			answerInTurn(d, http.StatusRequestEntityTooLarge)
+			id := d.pushRaw(nil)
+			return d.deliverDue(), missed(id)
+		}},
+		"the fifth attempt failed": {faucet.GiveUpAttemptsExhausted, 5, func(d *deliverHarness, ep hookEndpoint) (faucet.DeliverResult, string) {
+			answerInTurn(d, slices.Repeat([]int{http.StatusInternalServerError}, faucet.MaxDeliveryAttempts)...)
+			id := d.pushRaw(nil)
+			var res faucet.DeliverResult
+			for _, wait := range []time.Duration{0, 15 * time.Second, time.Minute, 3 * time.Minute, 6 * time.Minute} {
+				d.advance(wait)
+				d.subscribeRaw("github.push", ep)
+				res = d.deliverDue()
+			}
+			return res, missed(id)
+		}},
+		"the window passed while the delivery waited": {faucet.GiveUpWindowExpired, 1, func(d *deliverHarness, ep hookEndpoint) (faucet.DeliverResult, string) {
+			id := waiting(d)
+			for range 3 {
+				d.advance(5 * time.Minute)
+				d.subscribeRaw("github.push", ep)
+			}
+			d.advance(time.Minute)
 			d.subscribeRaw("github.push", ep)
-			return d.deliverDue()
+			return d.deliverDue(), missed(id)
 		}},
-		"the endpoint answers 410": {faucet.GiveUpEndpointGone, func(d *deliverHarness, _ hookEndpoint) faucet.DeliverResult {
-			d.rcv.answer("/hook", always(http.StatusGone))
-			d.pushRaw(nil)
-			return d.deliverDue()
-		}},
-		"the endpoint answers 413": {faucet.GiveUpEndpointPayloadTooLarge, func(d *deliverHarness, _ hookEndpoint) faucet.DeliverResult {
-			d.rcv.answer("/hook", always(http.StatusRequestEntityTooLarge))
-			d.pushRaw(nil)
-			return d.deliverDue()
-		}},
-		"the stored body holds only some fields, and the subscription wants the whole payload": {faucet.GiveUpEventMalformed, func(d *deliverHarness, _ hookEndpoint) faucet.DeliverResult {
+		"the stored body holds only some fields, and the subscription wants the whole payload": {faucet.GiveUpEventMalformed, 0, func(d *deliverHarness, _ hookEndpoint) (faucet.DeliverResult, string) {
 			_, err := d.store.IngestRaw(d.ctx, faucet.RawDelivery{DeliveryID: "projected", Event: "push", RepoID: repoID}, d.clock.Now(),
 				func(interests []faucet.RawInterest) faucet.RawPlan {
 					require.Len(d.t, interests, 1)
@@ -229,23 +249,42 @@ func TestDeliverDueEndsEveryRawDeliveryItCannotSendWithAReason(t *testing.T) {
 				})
 			require.NoError(d.t, err)
 			d.rawQueued++
-			return d.deliverDue()
+			head, err := d.store.RawHead(d.ctx)
+			require.NoError(d.t, err)
+			return d.deliverDue(), missed(head)
+		}},
+		// SEP-3415: a receiver answers 410 when it rejects a delivery on
+		// purpose, so it has not lost the event.
+		"the endpoint answers 410": {faucet.GiveUpEndpointGone, 1, func(d *deliverHarness, _ hookEndpoint) (faucet.DeliverResult, string) {
+			answerInTurn(d, http.StatusGone)
+			d.pushRaw(nil)
+			return d.deliverDue(), ""
+		}},
+		// The event is outside what the subscription is granted, so it was
+		// never the subscriber's to lose.
+		"the name now means another repository": {faucet.GiveUpRepoMismatch, 1, func(d *deliverHarness, ep hookEndpoint) (faucet.DeliverResult, string) {
+			waiting(d)
+			d.authz.mu.Lock()
+			d.authz.repos[testRepo] = deniedRepoID
+			d.authz.mu.Unlock()
+			d.subscribeRaw("github.push", ep)
+			return d.deliverDue(), ""
 		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			d := newRawDeliverHarness(t)
 			ep := d.endpoint("/hook")
-			d.subscribeRaw("github.push", ep)
+			sub := d.subscribeRaw("github.push", ep)
 			d.advance(time.Second)
 
-			res := tc.run(d, ep)
+			res, gapCursor := tc.run(d, ep)
 			require.Equal(t, map[faucet.GiveUpReason]int{tc.reason: 1}, res.GaveUp, "the delivery ends with its reason, counted")
 			require.Zero(t, res.Delivered)
-			gaps := len(d.rcv.envelopesOf("/hook", "gap"))
-			require.LessOrEqual(t, d.rcv.total()-gaps, 1, "no request goes out for it but the one that made it wait or that the endpoint refused")
+			require.Len(t, d.rcv.eventRequests("/hook"), tc.requests, "no request goes out for it but the ones that failed or that the endpoint refused")
 			require.True(t, d.logsContain(string(tc.reason)), "one log line names the reason")
 			require.Len(t, d.rows(), 1, "the subscription stays")
+			d.requireGapOfGiveUp(ep, sub.ID, gapCursor)
 			require.Zero(t, d.deliverDue().Claimed, "the delivery is over")
 		})
 	}
@@ -282,6 +321,7 @@ func TestDeliverDueEndsARawSubscriptionWhoseSecretDoesNotOpen(t *testing.T) {
 	d.subscribeRaw("github.push", ep)
 	d.pushRaw(nil)
 	require.Equal(t, 1, d.deliverDue().Delivered, "the refresh made a working subscription")
+	require.Empty(t, d.rcv.envelopesOf("/hook", "gap"), "the dead subscription was deleted with the secret that could sign a gap, and the new one lost nothing")
 }
 
 func TestDeliverDueEndsARawSubscriptionWhoseArgumentsDoNotDecode(t *testing.T) {
@@ -306,6 +346,8 @@ func TestDeliverDueEndsARawSubscriptionWhoseArgumentsDoNotDecode(t *testing.T) {
 	require.Empty(t, d.rcv.requests("/hook"), "nothing is sent for arguments that Superblink Events cannot read")
 	require.Len(t, d.rows(), 1, "the subscription is deleted, and the other stays")
 	require.True(t, d.logsContain("stored arguments do not decode"))
+	d.deliverDue()
+	require.Empty(t, d.rcv.requests("/hook"), "no gap goes out for the deleted subscription either")
 }
 
 func TestDeliverDueTellsARawSubscriptionWhichEventsItMissedAtItsLimit(t *testing.T) {
