@@ -63,21 +63,16 @@ func (r *deliveryRun) rawOutbound(claim RawDeliveryClaim) outbound {
 			data, err := rawData(*claim.Event, args.Fields)
 			if err != nil {
 				logger.Error(ctx, "the stored raw event cannot be sent", slog.Error(err))
-				// The subscription misses the event, so it is owed a gap.
-				outcome := giveUp(GiveUpEventMalformed)
-				outcome.finish.Gap = true
-				return nil, outcome, false
+				return nil, giveUp(GiveUpEventMalformed), false
 			}
-			body, outcome, ok := encodeWebhookBody(webhookBody{
+			return encodeWebhookBody(webhookBody{
 				EventID: messageID, Name: claim.EventType, Timestamp: claim.Event.ReceivedAt, Data: data, Cursor: encodeRawCursor(claim.Watermark),
 			})
-			// The data fit at ingest and no body can carry it, because it is
-			// too large with its envelope or is not JSON: the subscription
-			// misses the event, so it is owed a gap.
-			outcome.finish.Gap = !ok
-			return body, outcome, ok
 		},
 		finish: s.raw.FinishRawDelivery,
+		// A purge that drops a raw payload owes the gap itself, so the
+		// delivery that it ended owes none of its own.
+		owesGap: func(reason GiveUpReason) bool { return reason.losesEvent() && reason != GiveUpEventPurged },
 	}
 }
 
@@ -97,7 +92,8 @@ func rawData(ev RawEvent, fields []string) (json.RawMessage, error) {
 
 func (r *deliveryRun) rawGaps() gapKind {
 	return gapKind{
-		raw: true, noun: "raw gap", claim: r.svc.raw.ClaimRawGap, finish: r.svc.raw.FinishRawGap, cursor: func(c GapClaim) string { return encodeRawCursor(c.Ref.Through) }, through: "missed_through",
+		raw: true, noun: "raw gap", claim: r.svc.raw.ClaimRawGap, finish: r.svc.raw.FinishRawGap, cursor: func(c GapClaim) string { return encodeRawCursor(c.Ref.Through) },
+		fields: func(ref GapRef) []slog.Field { return []slog.Field{slog.F("missed_through", ref.Through)} },
 		sent:   "the subscription missed raw events, the gap envelope was sent",
 		failed: "the subscription missed raw events, the gap envelope was not delivered",
 	}

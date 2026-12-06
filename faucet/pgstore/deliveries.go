@@ -165,8 +165,8 @@ func (s *Store) ClaimGap(ctx context.Context, now time.Time, lease time.Duration
 		return faucet.GapClaim{}, false, err
 	}
 	return faucet.GapClaim{
-		Ref:                 faucet.GapRef{Key: key, Incarnation: row.Incarnation, Through: row.GapThrough},
-		Cursor:              faucet.Position(row.LinePurgedThrough),
+		Ref:                 faucet.GapRef{Key: key, Incarnation: row.Incarnation, Through: row.GapThrough, LostThrough: row.LostThrough},
+		Cursor:              faucet.Position(row.CursorPosition),
 		CallbackURL:         row.CallbackUrl,
 		SecretEnc:           row.SecretEnc,
 		PreviousSecretEnc:   row.PreviousSecretEnc,
@@ -176,7 +176,7 @@ func (s *Store) ClaimGap(ctx context.Context, now time.Time, lease time.Duration
 
 func (s *Store) FinishGap(ctx context.Context, ref faucet.GapRef) (err error) {
 	defer func() { err = endedBy(ctx, err) }()
-	if err := s.q.FinishGap(ctx, database.FinishGapParams{Through: ref.Through, KeyHash: ref.Key[:], Incarnation: ref.Incarnation}); err != nil {
+	if err := s.q.FinishGap(ctx, database.FinishGapParams{Through: ref.Through, LostThrough: ref.LostThrough, KeyHash: ref.Key[:], Incarnation: ref.Incarnation}); err != nil {
 		return xerrors.Errorf("finish gap: %w", err)
 	}
 	return nil
@@ -204,9 +204,6 @@ func (s *Store) FinishDelivery(ctx context.Context, ref faucet.DeliveryRef, now 
 	}
 	if err := f.Validate(); err != nil {
 		return faucet.FinishResult{}, xerrors.Errorf("validate finish: %w", err)
-	}
-	if f.Gap {
-		return faucet.FinishResult{}, xerrors.New("a typed delivery owes no gap of its own")
 	}
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
@@ -262,6 +259,11 @@ func finishLocked(ctx context.Context, q *database.Queries, ref faucet.DeliveryR
 	}
 	if err != nil {
 		return faucet.FinishResult{}, err
+	}
+	if f.Gap {
+		if err := q.RaiseLostGap(ctx, database.RaiseLostGapParams{EventID: ref.EventID, KeyHash: ref.Key[:]}); err != nil {
+			return faucet.FinishResult{}, xerrors.Errorf("record the lost gap: %w", err)
+		}
 	}
 	return result, nil
 }

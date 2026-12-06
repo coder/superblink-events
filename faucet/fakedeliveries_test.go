@@ -19,9 +19,14 @@ type fakeDeliveryKey struct {
 	eventID int64
 }
 
+// fakeGap is what a subscription is owed: a purge gap through the mark
+// through, and, for a typed one, a lost gap through the event lostThrough whose
+// cursor is the line's position at lostAfter.
 type fakeGap struct {
-	through    int64
-	leaseUntil time.Time
+	through     int64
+	lostThrough int64
+	lostAfter   int64
+	leaseUntil  time.Time
 }
 
 type fakeDelivery struct {
@@ -210,7 +215,7 @@ func (s *fakeStore) ClaimGap(ctx context.Context, now time.Time, lease time.Dura
 	var best faucet.SubscriptionKeyHash
 	for key, gap := range s.gaps {
 		sub := s.subs[key]
-		due := gap.through > 0 && sub.ExpiresAt.After(now) && !gap.leaseUntil.After(now) && !slices.Contains(skip, faucet.CallbackOrigin(sub.CallbackURL))
+		due := (gap.through > 0 || gap.lostThrough > 0) && sub.ExpiresAt.After(now) && !gap.leaseUntil.After(now) && !slices.Contains(skip, faucet.CallbackOrigin(sub.CallbackURL))
 		if due && (best == faucet.SubscriptionKeyHash{} || bytes.Compare(key[:], best[:]) < 0) {
 			best = key
 		}
@@ -220,9 +225,13 @@ func (s *fakeStore) ClaimGap(ctx context.Context, now time.Time, lease time.Dura
 	}
 	sub, gap := s.subs[best], s.gaps[best]
 	gap.leaseUntil = now.Add(lease)
+	cursor := s.purgedThroughLocked(sub.Target)
+	if gap.through == 0 {
+		cursor = s.positionThroughLocked(sub.Target, max(gap.lostAfter, s.purgeMark))
+	}
 	return faucet.GapClaim{
-		Ref:         faucet.GapRef{Key: best, Incarnation: sub.CreatedAt, Through: gap.through},
-		Cursor:      s.purgedThroughLocked(sub.Target),
+		Ref:         faucet.GapRef{Key: best, Incarnation: sub.CreatedAt, Through: gap.through, LostThrough: gap.lostThrough},
+		Cursor:      cursor,
 		CallbackURL: sub.CallbackURL, SecretEnc: slices.Clone(sub.SecretEnc),
 		PreviousSecretEnc: slices.Clone(sub.PreviousSecretEnc), PreviousSecretUntil: sub.PreviousSecretUntil,
 	}, true, nil
@@ -241,6 +250,9 @@ func (s *fakeStore) FinishGap(_ context.Context, ref faucet.GapRef) error {
 	if gap.through <= ref.Through {
 		gap.through = 0
 	}
+	if gap.lostThrough <= ref.LostThrough {
+		gap.lostThrough, gap.lostAfter = 0, 0
+	}
 	gap.leaseUntil = time.Time{}
 	return nil
 }
@@ -256,9 +268,6 @@ func (s *fakeStore) FinishDelivery(_ context.Context, ref faucet.DeliveryRef, no
 	}
 	if err := f.Validate(); err != nil {
 		return faucet.FinishResult{}, err
-	}
-	if f.Gap {
-		return faucet.FinishResult{}, xerrors.New("a typed delivery owes no gap of its own")
 	}
 	sub, ok := s.subs[ref.Key]
 	k := fakeDeliveryKey{ref.Key, ref.EventID}
@@ -286,8 +295,32 @@ func (s *fakeStore) FinishDelivery(_ context.Context, ref faucet.DeliveryRef, no
 		s.dropSubscriptionLocked(ref.Key)
 		return result, nil
 	}
+	if f.Gap {
+		s.raiseLostGapLocked(ref.Key, ref.EventID)
+	}
 	s.subs[ref.Key] = sub
 	return result, nil
+}
+
+// raiseLostGapLocked owes the subscription a gap through the event lost, after
+// its delivery was deleted, as RaiseLostGap does.
+func (s *fakeStore) raiseLostGapLocked(key faucet.SubscriptionKeyHash, lost int64) {
+	low := lost
+	for k := range s.deliveries {
+		if k.key == key {
+			low = min(low, k.eventID)
+		}
+	}
+	gap := s.gaps[key]
+	if gap == nil {
+		gap = &fakeGap{}
+		s.gaps[key] = gap
+	}
+	if gap.lostThrough == 0 {
+		gap.lostAfter = low - 1
+	}
+	gap.lostAfter = min(gap.lostAfter, low-1)
+	gap.lostThrough = max(gap.lostThrough, lost)
 }
 
 func (s *fakeStore) ExpireDeliveries(ctx context.Context, now time.Time) (int64, error) {

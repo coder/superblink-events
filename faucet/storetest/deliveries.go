@@ -32,6 +32,12 @@ var deliverySubtests = []subtest{
 	{"FinishGapIgnoresAnOlderIncarnationAndKeepsANewerGap", finishGapIgnoresAnOlderIncarnationAndKeepsANewerGap},
 	{"EnqueueDeliveriesKeepsAnOwedGapAndItsHigherMark", enqueueDeliveriesKeepsAnOwedGapAndItsHigherMark},
 	{"ClaimGapSkipsExpiredSubscriptions", claimGapSkipsExpiredSubscriptions},
+	{"FinishDeliveryGiveUpOwesAGapBelowWhatTheSubscriberStillLacks", finishDeliveryGiveUpOwesAGapBelowWhatTheSubscriberStillLacks},
+	{"ClaimGapRaisesTheCursorOfALostGapToThePurgeMark", claimGapRaisesTheCursorOfALostGapToThePurgeMark},
+	{"ClaimGapMergesAPurgeGapAndALostGapAtThePurgeMark", claimGapMergesAPurgeGapAndALostGapAtThePurgeMark},
+	{"FinishGapKeepsALostGapThatAGiveUpRaisedWhileTheEnvelopeWasOut", finishGapKeepsALostGapThatAGiveUpRaisedWhileTheEnvelopeWasOut},
+	{"FinishDeliveryRaisesNoGapForAnAttemptItRefuses", finishDeliveryRaisesNoGapForAnAttemptItRefuses},
+	{"ClaimGapPassesOverALostGapOfAnExpiredOrRecreatedSubscription", claimGapPassesOverALostGapOfAnExpiredOrRecreatedSubscription},
 	{"ClaimDeliveryGivesOneAttemptToOneCaller", claimDeliveryGivesOneAttemptToOneCaller},
 	{"ClaimDeliveryLeaseRunsOutAndTheNextAttemptCounts", claimDeliveryLeaseRunsOutAndTheNextAttemptCounts},
 	{"ClaimDeliverySkipsExpiredSubscriptions", claimDeliverySkipsExpiredSubscriptions},
@@ -665,7 +671,7 @@ func finishDeliveryValidatesInput(t *testing.T, s faucet.Store) {
 		"give-up with a made-up failure": {Kind: faucet.FinishGiveUp, Failure: "boom"},
 		"dead without the secret":        {Kind: faucet.FinishDead},
 		"retry that owes a gap":          {Kind: faucet.FinishRetry, RetryAt: r.now, Failure: faucet.CallbackTimeout, Gap: true},
-		"give-up that owes a gap":        {Kind: faucet.FinishGiveUp, Gap: true},
+		"delivery that owes a gap":       {Kind: faucet.FinishDelivered, Gap: true},
 	}
 	for name, f := range bad {
 		res, err := s.FinishDelivery(r.ctx, claim.Ref, r.now, f)
@@ -1146,4 +1152,175 @@ func claimDeliveryCarriesTheRepositoryTheSubscriptionIsGrantedNow(t *testing.T, 
 	require.Equal(t, faucet.RepoTarget(77), claim.Target, "the claim carries the repository that the subscription is granted now")
 	require.NotNil(t, claim.Event)
 	require.EqualValues(t, 42, claim.Event.RepoID, "and the event keeps its own, so that the run can tell they differ")
+}
+
+// giveUpLosing ends the attempt as a give-up whose event the subscriber lost,
+// which owes it a gap.
+func (r *rig) giveUpLosing(claim faucet.DeliveryClaim) {
+	r.t.Helper()
+	res := r.finish(claim.Ref, r.now, faucet.Finish{Kind: faucet.FinishGiveUp, Gap: true})
+	require.True(r.t, res.Accepted)
+	require.EqualValues(r.t, 1, res.Removed)
+}
+
+func (r *rig) claimGap() (faucet.GapClaim, bool) {
+	r.t.Helper()
+	claim, ok, err := r.s.ClaimGap(r.ctx, r.now, testLease, nil)
+	require.NoError(r.t, err)
+	return claim, ok
+}
+
+func (r *rig) mustClaimGap() faucet.GapClaim {
+	r.t.Helper()
+	claim, ok := r.claimGap()
+	require.True(r.t, ok, "a gap is owed")
+	return claim
+}
+
+// A give-up that owes a gap leaves one whose cursor lies below the lost event
+// and below every event of the subscription that is still unsent, so a resume
+// from it gets them all. The lowest place that a give-up named stays until the
+// gap goes out, and the first give-up after it starts anew.
+func finishDeliveryGiveUpOwesAGapBelowWhatTheSubscriberStillLacks(t *testing.T, s faucet.Store) {
+	r := newRig(t, s, 3)
+	r.enqueue(r.events...)
+	first := r.mustClaim(r.now)
+	r.finish(first.Ref, r.now, faucet.Finish{Kind: faucet.FinishRetry, RetryAt: r.now.Add(10 * time.Minute), Failure: faucet.CallbackHTTP5xx})
+	_, ok := r.claimGap()
+	require.False(t, ok, "a retry owes no gap")
+
+	r.giveUpLosing(r.mustClaim(r.now))
+	gap := r.mustClaimGap()
+	require.Equal(t, r.sub.KeyHash, gap.Ref.Key)
+	require.True(t, r.now.Equal(gap.Ref.Incarnation), "got %s", gap.Ref.Incarnation)
+	require.Zero(t, gap.Ref.Through, "no purge gap is owed")
+	require.Equal(t, r.events[1].ID, gap.Ref.LostThrough, "the gap is owed through the event that was given up")
+	require.Equal(t, r.events[0].RepoPosition-1, gap.Cursor, "the first event is still unsent, so the cursor stays below it")
+	require.Equal(t, r.sub.CallbackURL, gap.CallbackURL)
+	require.Equal(t, r.sub.SecretEnc, gap.SecretEnc)
+
+	// When the first is due again, the third was due before it. The first is
+	// delivered before the third gives up.
+	r.now = r.now.Add(10 * time.Minute)
+	third := r.mustClaim(r.now)
+	require.Equal(t, r.events[2].ID, third.Ref.EventID)
+	r.finish(r.mustClaim(r.now).Ref, r.now, faucet.Finish{Kind: faucet.FinishDelivered})
+	r.giveUpLosing(third)
+	gap = r.mustClaimGap()
+	require.Equal(t, r.events[2].ID, gap.Ref.LostThrough, "a later give-up raises the gap to its event")
+	require.Equal(t, r.events[0].RepoPosition-1, gap.Cursor, "and keeps the lowest place that a give-up named")
+	require.NoError(t, s.FinishGap(r.ctx, gap.Ref))
+	_, ok = r.claimGap()
+	require.False(t, ok, "a gap that went out is not owed any more")
+
+	next := r.addEvent()
+	r.enqueue(next)
+	r.giveUpLosing(r.mustClaim(r.now))
+	gap = r.mustClaimGap()
+	require.Equal(t, next.ID, gap.Ref.LostThrough)
+	require.Equal(t, next.RepoPosition-1, gap.Cursor, "the first give-up after a gap went out names its own place")
+}
+
+// A purge after a give-up deletes events below the gap's place. The cursor then
+// rises to the purge mark of the line: nothing of the line is left below it.
+func claimGapRaisesTheCursorOfALostGapToThePurgeMark(t *testing.T, s faucet.Store) {
+	r := newRig(t, s, 2)
+	r.enqueue(r.events...)
+	r.giveUpLosing(r.mustClaim(r.now))
+	_, err := s.Purge(r.ctx, time.Now().Add(time.Hour))
+	require.NoError(t, err)
+
+	gap := r.mustClaimGap()
+	require.Equal(t, r.events[0].ID, gap.Ref.LostThrough)
+	require.Equal(t, r.events[1].RepoPosition, gap.Cursor, "the purge deleted every event of the line")
+}
+
+// A subscription owed a purge gap and a lost gap gets one envelope for both,
+// with the cursor of the purge gap: the purge mark of the line.
+func claimGapMergesAPurgeGapAndALostGapAtThePurgeMark(t *testing.T, s faucet.Store) {
+	r := newRig(t, s, 1)
+	_, err := s.Purge(r.ctx, time.Now().Add(time.Hour))
+	require.NoError(t, err)
+	purged := r.events[0]
+	r.recordGap(purged.ID)
+	delivered, lost := r.addEvent(), r.addEvent()
+	r.enqueue(delivered, lost)
+	r.finish(r.mustClaim(r.now).Ref, r.now, faucet.Finish{Kind: faucet.FinishDelivered})
+	r.giveUpLosing(r.mustClaim(r.now))
+
+	gap := r.mustClaimGap()
+	require.Equal(t, purged.ID, gap.Ref.Through)
+	require.Equal(t, lost.ID, gap.Ref.LostThrough, "one claim carries both")
+	require.Equal(t, purged.RepoPosition, gap.Cursor, "the cursor is the purge mark of the line, below the place of the lost event")
+	require.Less(t, gap.Cursor, lost.RepoPosition-1)
+	require.NoError(t, s.FinishGap(r.ctx, gap.Ref))
+	_, ok := r.claimGap()
+	require.False(t, ok, "the envelope ended both gaps")
+}
+
+// A give-up while its gap is out raises the gap again, and the end of the
+// envelope that went out leaves the new raise owed, with no lease.
+func finishGapKeepsALostGapThatAGiveUpRaisedWhileTheEnvelopeWasOut(t *testing.T, s faucet.Store) {
+	r := newRig(t, s, 2)
+	r.enqueue(r.events...)
+	r.giveUpLosing(r.mustClaim(r.now))
+	inFlight := r.mustClaimGap()
+	require.Equal(t, r.events[0].ID, inFlight.Ref.LostThrough)
+
+	r.giveUpLosing(r.mustClaim(r.now))
+	require.NoError(t, s.FinishGap(r.ctx, inFlight.Ref))
+	again := r.mustClaimGap()
+	require.Equal(t, r.events[1].ID, again.Ref.LostThrough, "the later give-up is still owed")
+	require.Equal(t, r.events[0].RepoPosition-1, again.Cursor)
+	require.NoError(t, s.FinishGap(r.ctx, again.Ref))
+	_, ok := r.claimGap()
+	require.False(t, ok)
+}
+
+// A give-up that the store refuses changes nothing, and owes no gap either.
+func finishDeliveryRaisesNoGapForAnAttemptItRefuses(t *testing.T, s faucet.Store) {
+	r := newRig(t, s, 1)
+	r.enqueue(r.events...)
+	claim := r.mustClaim(r.now)
+
+	stale := claim.Ref
+	stale.Attempt++
+	require.False(t, r.finish(stale, r.now, faucet.Finish{Kind: faucet.FinishGiveUp, Gap: true}).Accepted)
+	older := claim.Ref
+	older.Incarnation = older.Incarnation.Add(-time.Second)
+	require.False(t, r.finish(older, r.now, faucet.Finish{Kind: faucet.FinishGiveUp, Gap: true}).Accepted)
+	_, ok := r.claimGap()
+	require.False(t, ok, "a refused give-up owes no gap")
+	require.True(t, r.finish(claim.Ref, r.now, faucet.Finish{Kind: faucet.FinishDelivered}).Accepted)
+}
+
+// A lost gap belongs to the subscription that the give-up ended a delivery of.
+// It is not handed out once that subscription expired, nor to the one that a
+// subscribe makes in its place.
+func claimGapPassesOverALostGapOfAnExpiredOrRecreatedSubscription(t *testing.T, s faucet.Store) {
+	r := newRig(t, s, 1)
+	r.enqueue(r.events...)
+	r.giveUpLosing(r.mustClaim(r.now))
+	_, ok, err := s.ClaimGap(r.ctx, r.sub.ExpiresAt, testLease, nil)
+	require.NoError(t, err)
+	require.False(t, ok, "an expired subscription is owed no gap")
+
+	r.now = r.sub.ExpiresAt
+	r.sub.ExpiresAt = r.now.Add(time.Hour)
+	_, err = s.UpsertSubscription(r.ctx, r.sub, r.now, 10)
+	require.NoError(t, err)
+	_, ok = r.claimGap()
+	require.False(t, ok, "the subscription made in place of the expired one lost nothing")
+
+	r.scanned = 0
+	r.enqueue(r.events...)
+	r.giveUpLosing(r.mustClaim(r.now))
+	deleted, err := s.DeleteSubscription(r.ctx, r.sub.Principal, r.sub.KeyHash)
+	require.NoError(t, err)
+	require.True(t, deleted)
+	r.now = r.now.Add(time.Second)
+	_, err = s.UpsertSubscription(r.ctx, r.sub, r.now, 10)
+	require.NoError(t, err)
+	_, ok = r.claimGap()
+	require.False(t, ok, "the subscription made again after a delete lost nothing")
 }

@@ -132,14 +132,18 @@ WHERE (key_hash, event_id) IN (
 SELECT created_at FROM faucet_subscriptions WHERE key_hash = sqlc.arg(key_hash) FOR NO KEY UPDATE;
 
 -- name: ClaimGap :one
+-- One envelope covers a purge gap and a lost gap. With a purge gap it carries
+-- the line's purge mark. With only a lost gap it carries the line's position at
+-- lost_after, read at the purge mark at least: faucet_line_position then counts
+-- the line's purge mark, so the cursor is never below it.
 WITH due AS (
   SELECT s.key_hash
   FROM faucet_subscriptions s
-  WHERE s.gap_through > 0
+  WHERE (s.gap_through > 0 OR s.lost_through > 0)
     AND s.expires_at > sqlc.arg(now)
     AND (s.gap_lease_until IS NULL OR s.gap_lease_until <= sqlc.arg(now))
     AND lower(COALESCE(regexp_replace(substring(s.callback_url from '^[A-Za-z][A-Za-z0-9+.-]*://[^/?#]*'), '^([^/]*//).*@', '\1'), '')) <> ALL(sqlc.arg(skip_origins)::text[])
-  ORDER BY s.gap_through, s.key_hash
+  ORDER BY s.key_hash
   LIMIT 1
   FOR UPDATE SKIP LOCKED
 )
@@ -147,11 +151,35 @@ UPDATE faucet_subscriptions s
 SET gap_lease_until = sqlc.arg(lease_until)
 FROM due
 WHERE s.key_hash = due.key_hash
-RETURNING s.key_hash, s.created_at AS incarnation, s.gap_through, s.callback_url, s.secret_enc, s.previous_secret_enc, s.previous_secret_until,
-  faucet_line_purged_through(s.target_kind, s.repo_id, s.owner_id)::bigint AS line_purged_through;
+RETURNING s.key_hash, s.created_at AS incarnation, s.gap_through, s.lost_through, s.callback_url, s.secret_enc, s.previous_secret_enc, s.previous_secret_until,
+  (CASE
+    WHEN s.gap_through > 0 THEN faucet_line_purged_through(s.target_kind, s.repo_id, s.owner_id)
+    ELSE faucet_line_position(s.target_kind, s.repo_id, s.owner_id, GREATEST(s.lost_after, (SELECT m.purged_through FROM faucet_purge_mark m)))
+  END)::bigint AS cursor_position;
 
 -- name: FinishGap :exec
+-- Every SET reads the row as it was, so lost_after is reset with the
+-- lost_through that the envelope covered.
 UPDATE faucet_subscriptions
 SET gap_through = CASE WHEN gap_through <= sqlc.arg(through)::bigint THEN 0 ELSE gap_through END,
+    lost_through = CASE WHEN lost_through <= sqlc.arg(lost_through)::bigint THEN 0 ELSE lost_through END,
+    lost_after = CASE WHEN lost_through <= sqlc.arg(lost_through)::bigint THEN 0 ELSE lost_after END,
     gap_lease_until = NULL
 WHERE key_hash = sqlc.arg(key_hash) AND created_at = sqlc.arg(incarnation);
+
+-- name: RaiseLostGap :exec
+-- A delivery that ended without its subscriber getting the event owes a gap
+-- through it. Run after the delivery's row is deleted, in the transaction that
+-- holds the subscription's lock: the lowest delivery left, or the lost event if
+-- it is lower, is the lowest event that the subscription still had to send.
+-- Every SET reads the row as it was, so the first raise sets lost_after and a
+-- later one lowers it.
+UPDATE faucet_subscriptions s
+SET lost_after = CASE WHEN s.lost_through = 0 THEN low.after ELSE LEAST(s.lost_after, low.after) END,
+    lost_through = GREATEST(s.lost_through, sqlc.arg(event_id)::bigint)
+FROM (
+  SELECT LEAST(sqlc.arg(event_id)::bigint, MIN(d.event_id)) - 1 AS after
+  FROM faucet_deliveries d
+  WHERE d.key_hash = sqlc.arg(key_hash)
+) low
+WHERE s.key_hash = sqlc.arg(key_hash);

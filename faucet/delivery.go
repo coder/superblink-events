@@ -150,23 +150,36 @@ type DeliveryClaim struct {
 	Event *Event
 }
 
-// GapRef names one claim of a gap envelope. Store.FinishGap ends only the gap
-// of the subscription incarnation that the claim saw.
+// GapRef names one claim of a gap envelope, and what the envelope covers.
+// Store.FinishGap ends only the gap of the subscription incarnation that the
+// claim saw, and only as far as the claim covered it.
 type GapRef struct {
 	Key SubscriptionKeyHash
 	// Incarnation is the CreatedAt of the subscription row that the claim read.
 	Incarnation time.Time
-	// Through is the purge mark that the envelope carries as its cursor.
+	// Through is the purge mark of the purge gap that the envelope covers, and
+	// zero when none is owed. For a raw gap it is the newest raw event that the
+	// subscription missed.
 	Through int64
+	// LostThrough is the highest event ID of a given-up delivery whose gap the
+	// envelope covers, and zero when none is owed. A raw gap leaves it at
+	// zero: Through covers what a raw subscription missed.
+	LostThrough int64
 }
 
 // GapClaim is a gap envelope that a run now owns for DeliveryLease, with the
 // subscription's callback and secrets as of the claim.
 type GapClaim struct {
 	Ref GapRef
-	// Cursor is the purge mark of the line of the subscription's target as of
-	// the claim, for a typed gap: every event of the target that still exists
-	// lies above it. A raw gap leaves it at zero.
+	// Cursor is the position on the line of the subscription's target that a
+	// typed gap carries, as of the claim. With a purge gap owed it is the
+	// line's purge mark. With only a lost gap owed it is the place below the
+	// lowest event that the subscription still had to send when a delivery
+	// gave up, the given-up one included, or the line's purge mark if that is
+	// higher. Either way every event of the target at or below it was
+	// delivered, given up or purged when the claim was made, and every event
+	// that the subscription missed and that still exists lies above it. A raw
+	// gap leaves it at zero.
 	Cursor Position
 	// CallbackURL and SecretEnc are the subscription's. SecretEnc is the sealed
 	// secret, never the plaintext.
@@ -217,10 +230,9 @@ type Finish struct {
 	// Unreadable is the sealed secret that could not be opened, for FinishDead.
 	Unreadable []byte
 	// Gap owes the subscription a gap through the delivery's event, for a
-	// FinishGiveUp of a raw delivery that faucet could not send.
-	// RawStore.FinishRawDelivery writes it with the end of the delivery, and
-	// Store.FinishDelivery refuses it: a typed subscription learns of missed
-	// events from the purge mark.
+	// FinishGiveUp whose subscriber did not get the event. Store.FinishDelivery
+	// and RawStore.FinishRawDelivery record it with the end of the delivery,
+	// and only for an attempt that they accept.
 	Gap bool
 }
 
@@ -256,6 +268,26 @@ type FinishResult struct {
 // GiveUpReason says why a delivery ended without a success. Every reason is
 // counted in DeliverResult and named in one log line.
 type GiveUpReason string
+
+// losesEvent says whether the subscriber of a delivery that ends for this
+// reason did not get the event, so that the subscription is owed a gap. The
+// other reasons owe none:
+//   - endpoint_gone: SEP-3415 has a receiver answer 410 when it rejects a
+//     delivery on purpose, so it knows what it turned down.
+//   - repo_mismatch: the event is outside what the subscription is granted,
+//     so it was never the subscriber's to get.
+//   - secret_unreadable and arguments_undecodable: the subscription is
+//     deleted with its deliveries, and nothing is left to sign a gap.
+//   - subscription_expired: no subscription is left to tell, and a subscribe
+//     from the cursor that the subscriber kept sends the event again.
+func (r GiveUpReason) losesEvent() bool {
+	switch r {
+	case GiveUpEndpointPayloadTooLarge, GiveUpEventTooLarge, GiveUpEventMalformed,
+		GiveUpAttemptsExhausted, GiveUpWindowExpired, GiveUpEventPurged:
+		return true
+	}
+	return false
+}
 
 const (
 	GiveUpEndpointGone            GiveUpReason = "endpoint_gone"
