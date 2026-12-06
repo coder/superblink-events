@@ -116,7 +116,7 @@ Superblink Events sends nothing on its own between requests. A scheduler calls t
 
 | Route | Suggested schedule | What it does |
 | --- | --- | --- |
-| `GET /cron/deliver` | every minute | Sends the due webhooks that the GitHub webhook request did not send before it answered: retries, the deliveries past its first 8, the ones it had no time for (in a burst of webhooks, most deliveries), and every gap (see [docs/webhooks.md](docs/webhooks.md#latency)). With `FAUCET_WEBHOOK_SEND_ON_INGEST=false` it sends them all. |
+| `GET /cron/deliver` | every minute | Sends the due webhooks that the GitHub webhook request did not send before it answered: retries, the deliveries past its first 8 (in a burst of webhooks, many), the ones it had no time for, and every gap (see [docs/webhooks.md](docs/webhooks.md#latency)). With `FAUCET_WEBHOOK_SEND_ON_INGEST=false` it sends them all. |
 | `GET /cron/redeliver` | every 10 minutes | Asks GitHub to resend webhooks that Superblink Events failed to store. |
 | `GET /cron/purge` | hourly | Deletes events past retention, expired subscriptions and leases, the raw payloads that nobody waits for, and the login server's expired tokens, login requests and dead sessions. |
 

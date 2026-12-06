@@ -16,7 +16,7 @@ const (
 	// ingestTimeToStart is the least time left on that deadline to start a
 	// read or an attempt. A request takes up to callbackRequestTimeout and a
 	// second more, so an attempt that starts in the first second ends before
-	// the deadline, and the deadline never cuts one short.
+	// the deadline.
 	ingestTimeToStart = 7 * time.Second
 	// maxIngestClaims is the most attempts that one webhook request makes.
 	maxIngestClaims = 8
