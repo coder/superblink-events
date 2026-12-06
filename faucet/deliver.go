@@ -664,8 +664,12 @@ func (r *deliveryRun) sweepPreviousSecrets(ctx context.Context) {
 
 func (r *deliveryRun) send(ctx context.Context) error {
 	var (
-		wg       sync.WaitGroup
-		reserved atomic.Int64
+		wg sync.WaitGroup
+		// countMu makes the check of the claims left, the claim and its count
+		// one step, so a claim that found nothing never holds a place that
+		// another worker needs. It is taken before claimMu, never inside it.
+		countMu  sync.Mutex
+		claimed  int
 		stopped  atomic.Bool
 		errMu    sync.Mutex
 		firstErr error
@@ -692,17 +696,22 @@ func (r *deliveryRun) send(ctx context.Context) error {
 					r.add(func(res *DeliverResult) { res.Incomplete = true })
 					return
 				}
-				if reserved.Add(1) > int64(r.limits.claims) {
+				countMu.Lock()
+				if claimed >= r.limits.claims {
+					countMu.Unlock()
 					r.add(func(res *DeliverResult) { res.Incomplete = true })
 					return
 				}
 				o, ok, err := claimNext(ctx, kinds)
+				if ok {
+					claimed++
+				}
+				countMu.Unlock()
 				if err != nil {
 					fail(err)
 					return
 				}
 				if !ok {
-					reserved.Add(-1)
 					return
 				}
 				// A worker asks the other kind first after each claim, so
