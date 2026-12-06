@@ -47,6 +47,8 @@ const (
 // webhook deliveries that it queued before it answers: at most 8, each started
 // in the first second after the request arrived, in a run that ends 8 seconds
 // after it, so GitHub's answer comes inside the 10 seconds that GitHub waits.
+// What it queued can hold other requests' events, and none of its own when
+// another request queued them first.
 // The run's failures are logged and leave the answer at 200: the event is
 // stored, and DeliverDue sends what the run did not. A duplicate, a ping and
 // an ignored event send nothing.

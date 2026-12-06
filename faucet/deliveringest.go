@@ -23,7 +23,7 @@ const (
 )
 
 // ingestRun is the run inside a webhook request that stored an event. It
-// takes at most as many attempts as the event queued deliveries, and leaves
+// takes at most as many attempts as the request queued deliveries, and leaves
 // the gaps and the sweeps to DeliverDue. It records each result by its
 // deadline too, so a slow store cannot hold GitHub's answer past it: a result
 // that it could not record leaves the delivery to DeliverDue after the lease.
