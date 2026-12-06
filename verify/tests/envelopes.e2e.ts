@@ -4,6 +4,7 @@ import {
   endpoint,
   envelopeRequests,
   eventRequests,
+  exceptGapSends,
   expectSigned,
   expectSignedEnvelope,
   paramsFor,
@@ -74,6 +75,41 @@ describe('control envelopes', () => {
       expect(output().match(/gap envelope was sent/g)).toHaveLength(1);
       expect(started.leaksSecret(output())).toBe(false);
       expect(output()).not.toContain(at.token);
+    });
+  });
+
+  test('a delivery that the endpoint refused with 413 sends one signed gap envelope whose cursor gets the lost event back', async ({ faucet, receiver }) => {
+    await withDeliveryFaucet(faucet, async (started, output) => {
+      const repoId = newRepoId();
+      const at = await endpoint(receiver, 'toolarge-once');
+      const params = paramsFor(repoId, at);
+      const subscription = await subscribed(started, params);
+      const lost = await storeRun(started, repoId, 9011);
+
+      expect(exceptGapSends(await deliverDue(started))).toEqual(counts({ enqueued: 1, claimed: 1, sent: 1, gave_up: { endpoint_payload_too_large: 1 } }));
+      const [refused] = await eventRequests(receiver, at);
+      expect(exceptGapSends(await deliverDue(started))).toEqual(counts());
+      const gaps = await envelopeRequests(receiver, at, 'gap');
+      expect(gaps, 'the subscriber lost the event, so it is sent one gap').toHaveLength(1);
+      const body = expectSignedEnvelope(gaps[0]!, 'gap', subscription.id);
+      expect(Object.keys(body).sort(), 'a gap body has a type and a cursor and nothing else').toEqual(['cursor', 'type']);
+      const [row] = await started.rows(repoId);
+      expect(body.cursor, 'the cursor is the place below the lost event').toBe(`v2.${row!.repo_seq - 1}`);
+      expect(output()).toMatch(new RegExp(`gap envelope was sent\\s.*lost_through=${row!.id}\\b`));
+      expect(await deliverDue(started), 'a gap is sent once').toEqual(counts());
+
+      const polled = await pollFrom(started, repoId, body.cursor as string);
+      expect(polled.map((e) => e.eventId), 'events/poll from the gap cursor returns the lost event').toEqual([lost]);
+
+      expect(await started.expireSubscriptions(at.id)).toBe(1);
+      const again = await subscribed(started, { ...params, cursor: body.cursor as string });
+      expect(again.id, 'the tuple is the same, so the id is too').toBe(subscription.id);
+      expect(await deliverDue(started), 'the subscription made again from the gap cursor gets the lost event').toEqual(counts({ enqueued: 1, claimed: 1, sent: 1, delivered: 1 }));
+      const events = await eventRequests(receiver, at);
+      expect(events).toHaveLength(2);
+      expectSigned(events[1]!, subscription.id);
+      expect(events[1]!.headers['webhook-id'], 'with the webhook-id of the attempt that the endpoint refused').toBe(refused!.headers['webhook-id']);
+      expect(events[1]!.body, 'and the same body').toBe(refused!.body);
     });
   });
 
