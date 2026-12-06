@@ -455,6 +455,76 @@ func TestAWebhookRequestSendsAtMostEightDeliveries(t *testing.T) {
 	}
 }
 
+// Only two requests at a time go to one origin, so while two workers send to
+// it the others find nothing to claim. A webhook request still sends every
+// delivery that its event queued there, also when the endpoint answers before
+// the store finds that nothing else is due.
+func TestAWebhookRequestSendsEveryDeliveryOfItsEventToOneOrigin(t *testing.T) {
+	t.Parallel()
+
+	const events = 10
+	for _, subscribers := range []int{3, 4, 8} {
+		t.Run(fmt.Sprintf("%d subscribers", subscribers), func(t *testing.T) {
+			t.Parallel()
+			store := &slowEmptyClaimStore{}
+			d := newSendingHarness(t, func(deps *faucet.Deps) { store.Store = deps.Store; deps.Store = store })
+			for i := range subscribers {
+				d.as(fmt.Sprintf("subscriber-%d", i))
+				d.subscribePRs(d.recordedEndpoint(fmt.Sprintf("/hook-%d", i)))
+			}
+			d.advance(time.Second)
+			body := pushed(t)
+
+			for event := range events {
+				require.Equal(t, "stored", d.postEvent("pull_request", fmt.Sprintf("push-%d", event), body))
+				require.Empty(t, d.store.deliveryRows(), "event %d: the webhook request sent every delivery that it queued", event)
+				require.Equal(t, (event+1)*subscribers, d.rcv.total())
+			}
+		})
+	}
+}
+
+// slowEmptyClaimStore answers a claim that finds nothing only once it has
+// recorded the result of every delivery that it handed out, as a store that
+// takes longer to search than a fast endpoint takes to answer.
+type slowEmptyClaimStore struct {
+	faucet.Store
+	mu   sync.Mutex
+	open int
+	// idle is closed while no claimed delivery waits for its result.
+	idle chan struct{}
+}
+
+func (s *slowEmptyClaimStore) ClaimDelivery(ctx context.Context, now time.Time, lease time.Duration, skip []string) (faucet.DeliveryClaim, bool, error) {
+	claim, ok, err := s.Store.ClaimDelivery(ctx, now, lease, skip)
+	s.mu.Lock()
+	if ok {
+		if s.open == 0 {
+			s.idle = make(chan struct{})
+		}
+		s.open++
+	}
+	idle := s.idle
+	s.mu.Unlock()
+	if err == nil && !ok && idle != nil {
+		select {
+		case <-idle:
+		case <-ctx.Done():
+		}
+	}
+	return claim, ok, err
+}
+
+func (s *slowEmptyClaimStore) FinishDelivery(ctx context.Context, ref faucet.DeliveryRef, now time.Time, f faucet.Finish) (faucet.FinishResult, error) {
+	res, err := s.Store.FinishDelivery(ctx, ref, now, f)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.open--; s.open == 0 {
+		close(s.idle)
+	}
+	return res, err
+}
+
 func TestAWebhookRequestSendsNothingWhenSendOnIngestIsOff(t *testing.T) {
 	t.Parallel()
 
