@@ -4,7 +4,7 @@ The server applies every schema change at start (on Vercel, in production only, 
 
 ## To a gap for each lost delivery (migration `000021_lost_gaps`)
 
-A delivery that ended without its subscriber getting the event used to end in silence for a typed subscription, and for a raw one on a `413`, its last attempt or the end of its window. Now each such give-up owes the subscription a `gap` control message (see [webhooks.md](webhooks.md#control-messages)).
+This came in [#98](https://github.com/coder/superblink-events/pull/98). A delivery that ended without its subscriber getting the event used to end in silence for a typed subscription, and for a raw one on a `413`, its last attempt or the end of its window. Now each such give-up owes the subscription a `gap` control message (see [webhooks.md](webhooks.md#control-messages)).
 
 - **Subscribers get a gap** after a `413`, a body too large to send or that cannot be built, the last failed attempt, the end of the window or a purge of the event. A typed gap's cursor is the place below the lost event, or below an earlier event that was still unsent, so a resume from it gets the lost event again while it is stored. A `410`, an event outside the grant and the end of a subscription owe none. A receiver that took every `gap` for a purge must now also take one for a give-up, and must not keep only the highest gap `cursor`: persist the one it received last.
 - **The migration** adds `faucet_subscriptions.lost_through` and `lost_after`, the lost gap that a subscription is owed and the place its cursor names, and an index on the rows that owe one. It changes no row.
