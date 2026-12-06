@@ -47,10 +47,12 @@ describe('webhook delivery at ingest', () => {
 
       await pushToPR(started, repoId);
 
-      const [failed, ...more] = await eventRequests(receiver, at);
-      expect(more, 'the webhook request made one attempt').toEqual([]);
-      const [queued, ...rest] = await started.deliveries();
-      expect(rest).toEqual([]);
+      const attempts = await eventRequests(receiver, at);
+      expect(attempts, 'the webhook request made one attempt').toHaveLength(1);
+      const failed = attempts[0];
+      const rows = await started.deliveries();
+      expect(rows, 'the failed attempt left the delivery queued for its retry').toHaveLength(1);
+      const queued = rows[0];
       expect(queued!.attempts).toBe(1);
       expect(queued!.lease_until, 'the failed attempt gave up its claim').toBeNull();
       expect(queued!.message_id).toBe(failed!.headers['webhook-id']);
