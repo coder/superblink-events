@@ -72,6 +72,8 @@ func TestDocsStateTheNumbersThatTheConstantsGive(t *testing.T) {
 		{"docs/webhooks.md", "a TLS error or a %d second timeout", []any{seconds(callbackRequestTimeout)}},
 		{"docs/webhooks.md", "is retried after %s: at most %d attempts within %d minutes", []any{retrySchedule(deliveryBackoff[:]), MaxDeliveryAttempts, minutes(DeliveryWindow)}},
 		{"docs/webhooks.md", "A subscription that holds %d unsent deliveries", []any{MaxPendingDeliveries}},
+		{"docs/webhooks.md", "it stays owed and goes again in a run at least %d seconds later", []any{seconds(DeliveryLease)}},
+		{"docs/upgrading.md", "after any other answer goes again in a run at least %d seconds later", []any{seconds(DeliveryLease)}},
 		{"docs/webhooks.md", "For a grace window of up to %d minutes", []any{minutes(rotationGrace)}},
 		{"docs/webhooks.md", "answer `2xx` within %d seconds", []any{seconds(callbackRequestTimeout)}},
 		{"docs/webhooks.md", "Each login has one per destination: %d at once, then one %s", []any{handshakeLoginBurst, refillText(handshakeLoginRefill)}},

@@ -2,6 +2,16 @@
 
 The server applies every schema change at start (on Vercel, in production only, see [deploy.md](deploy.md#previews-are-off-on-purpose)). This page lists what else an upgrade asks of you.
 
+## To a gap that waits for its endpoint
+
+It needs no migration, and settings, routes and tables do not change. A gap used to get one send and end whatever the answer, so an endpoint that was down when a delivery gave up never learned of the loss, and the `cursor` of the next event passed the lost one. Now a gap stays owed until the endpoint takes it (see [webhooks.md](webhooks.md#control-messages)).
+
+- **Subscribers get each gap until their endpoint takes it.** A gap ends at a `2xx`, `410` or `413`, and after any other answer goes again in a run at least 30 seconds later, for as long as the subscription lives. Every send of one gap carries the same `webhook-id`, an HMAC under `FAUCET_WEBHOOK_KEY` where it used to be random, so a receiver that deduplicates on it drops a repeat. A receiver that answers a gap with an error to refuse it gets it again every run: answer `410` instead.
+- **The `cursor` of a typed event body stays at or below an owed gap's**, and below the target's purge mark for a purge gap. A subscriber that lapses before the gap arrives gets the lost event again from the `cursor` it kept, or `truncated: true`. While a gap is owed, the `cursor` can stay put across many events, and a resume from it sends them again under their `webhook-id`s.
+- **A rolling deploy:** an instance of the build before that takes an owed gap sends it once, with a random `webhook-id`, and ends it whatever the answer, and its event bodies do not hold the `cursor`.
+- **The log:** "the gap envelope was not delivered" carries `retry`, which says whether the gap goes again, and `gap_owed` of "webhook given up" says whether the store recorded a gap, so it is `false` for a dead delivery whose subscription the store deleted.
+- **A host that embeds Superblink Events:** `Store.ClaimDelivery` must hold `DeliveryClaim.Watermark` at an owed gap, and `Store.FinishDelivery` and `RawStore.FinishRawDelivery` must set the new `FinishResult.GapOwed` when they record a gap. A `Store` of your own must pass the new `storetest` subtests.
+
 ## To a gap for each lost delivery (migration `000021_lost_gaps`)
 
 This came in [#98](https://github.com/coder/superblink-events/pull/98). A delivery that ended without its subscriber getting the event used to end in silence for a typed subscription, and for a raw one on a `413`, its last attempt or the end of its window. Now each such give-up owes the subscription a `gap` control message (see [webhooks.md](webhooks.md#control-messages)).
