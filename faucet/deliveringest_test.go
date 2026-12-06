@@ -516,7 +516,8 @@ func (s *slowEmptyClaimStore) FinishDelivery(ctx context.Context, ref faucet.Del
 	res, err := s.Store.FinishDelivery(ctx, ref, now, f)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.open--; s.open == 0 {
+	s.open--
+	if s.open == 0 {
 		close(s.idle)
 	}
 	return res, err
