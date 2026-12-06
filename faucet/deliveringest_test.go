@@ -431,8 +431,14 @@ func TestAWebhookRequestSendsAtMostEightDeliveries(t *testing.T) {
 	t.Parallel()
 
 	const subscribers = 10
-	d := newSendingHarness(t)
+	// Every endpoint is on the receiver's origin. Under the cap of workers per
+	// origin, a worker whose claim passes over the full origin still holds a
+	// place among the 8 for a moment, so a busy machine could send 7.
+	d := newSendingHarness(t, func(deps *faucet.Deps) { deps.Webhook.MaxWorkersPerOrigin = -1 })
 	for i := range subscribers {
+		// A run reads one principal's subscriptions for a second at most, so
+		// on a busy machine one principal's ten could queue fewer than ten.
+		d.as(fmt.Sprintf("subscriber-%d", i))
 		d.subscribePRs(d.recordedEndpoint(fmt.Sprintf("/hook-%d", i)))
 	}
 	d.advance(time.Second)
