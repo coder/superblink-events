@@ -35,12 +35,18 @@ const (
 	handshakeIDBytes     = 16
 	handshakeUserAgent   = "superblink-events-webhook-verification"
 	subscriptionIDHeader = "X-MCP-Subscription-Id"
+	// handshakeTimeout is longer than callbackRequestTimeout, which deliveries
+	// keep: a subscriber's function that starts cold can take most of 5
+	// seconds to answer, and a failed handshake fails the subscribe, while a
+	// failed delivery is retried.
+	handshakeTimeout = 8 * time.Second
 )
 
 type HandshakeOptions struct {
 	// Client sends the verification request. Build it with NewHTTPClient: a
 	// client without its checks lets a subscriber aim the request at an
-	// address inside your network.
+	// address inside your network. The handshake waits 8 seconds for the
+	// answer, whatever the Timeout of the client.
 	Client *http.Client
 	// Clock times the rate limit and the webhook-timestamp. Nil uses the real
 	// clock.
@@ -76,7 +82,9 @@ func NewCallbackHandshake(opts HandshakeOptions) (CallbackVerifier, error) {
 	if clock == nil {
 		clock = quartz.NewReal()
 	}
-	return &handshake{client: opts.Client, clock: clock, hosts: newHostLimiter(clock)}, nil
+	client := *opts.Client
+	client.Timeout = handshakeTimeout
+	return &handshake{client: &client, clock: clock, hosts: newHostLimiter(clock)}, nil
 }
 
 type verificationMessage struct {

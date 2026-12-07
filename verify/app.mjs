@@ -359,6 +359,7 @@ const EVENT_STATUSES = {
 //   error500, notfound   answer that status
 //   redirect  answers 302 to /hook/internal/<id>, which answers the nonce like an internal service would
 //   slow      never answers
+//   late      answers like echo after 6 seconds, later than a delivery waits and sooner than a handshake gives up
 //   large     answers the nonce and then 4 KiB of spaces
 // The delivery behaviors answer a verification request like echo, and answer an event request (a body with no type) by the
 // statuses of the behavior, one per request for the callback id, the last one for every request after that. A 200 needs a
@@ -449,6 +450,8 @@ async function startReceiver({ control, revoked }) {
           return reply(res, 200, answer + ' '.repeat(4096), json);
         case 'slow':
           return undefined;
+        case 'late':
+          return setTimeout(echo, 6_000);
         default:
           return reply(res, 404);
       }
