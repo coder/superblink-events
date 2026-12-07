@@ -116,8 +116,6 @@ func resolveToLoopback() *sequenceResolver {
 	return &sequenceResolver{answers: []lookup{answer("127.0.0.1")}}
 }
 
-// newHandshakeHarness gives the handshake and the deliveries one client, as
-// cmd/faucet does.
 func newHandshakeHarness(t *testing.T, tg *target, resolver faucet.Resolver) *webhookHarness {
 	t.Helper()
 	client := tg.client(resolver)
@@ -285,11 +283,6 @@ func TestHandshakeTimesOutOnAnEndpointThatNeverAnswers(t *testing.T) {
 	require.Less(t, time.Since(start), 12*time.Second)
 }
 
-// answersLikeSuperblink answers as Superblink's /api/mcp-events does
-// (coder/superblink src/commands/mcp-events.ts): a signed verification request
-// that names its subscription gets {"challenge":"<nonce>"} as JSON, after wait.
-// A function that starts cold answers late, and Superblink's took up to 5.1
-// seconds.
 func answersLikeSuperblink(secret string, wait time.Duration) func(http.ResponseWriter, *http.Request, received) {
 	return func(w http.ResponseWriter, r *http.Request, got received) {
 		select {
