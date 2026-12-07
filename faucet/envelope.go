@@ -3,9 +3,12 @@ package faucet
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -49,43 +52,61 @@ type gapEnvelope struct {
 	Cursor string `json:"cursor"`
 }
 
-// sendEnvelope signs one control envelope of SEP-3415 with the subscription's
-// stored secrets, which are the current one and, during a rotation window, the
-// previous one, and posts it once through the guarded client. It returns ""
-// when the endpoint answered 2xx, and else the category of the failure. It
-// never retries: the caller counts and logs the failure. The secrets are opened
-// here, to sign, and go nowhere else.
-func (wh *webhookState) sendEnvelope(ctx context.Context, now time.Time, kind string, key SubscriptionKeyHash, callbackURL string, sealed sealedSecrets, envelope any) string {
+// sendEnvelope signs one control envelope of SEP-3415 under the webhook-id id
+// with the subscription's stored secrets, which are the current one and,
+// during a rotation window, the previous one, and posts it once through the
+// guarded client. It returns the status that the endpoint answered, 0 when no
+// answer came, and the failure: "" when the endpoint answered 2xx, and else its
+// category. It never retries: the caller counts and logs the failure, and
+// decides whether the envelope goes again. The secrets are opened here, to
+// sign, and go nowhere else.
+func (wh *webhookState) sendEnvelope(ctx context.Context, now time.Time, id string, key SubscriptionKeyHash, callbackURL string, sealed sealedSecrets, envelope any) (status int, failure string) {
 	body, err := json.Marshal(envelope)
 	if err != nil {
-		return failureEnvelopeEncoding
+		return 0, failureEnvelopeEncoding
 	}
 	secrets, err := wh.signingSecrets(ctx, now, key, sealed)
 	if err != nil {
-		return failureSecretUnreadable
+		return 0, failureSecretUnreadable
 	}
-	headers, err := signWithSecrets(secrets, newEnvelopeID(kind), now, body)
+	headers, err := signWithSecrets(secrets, id, now, body)
 	if err != nil {
-		return failureSecretUnreadable
+		return 0, failureSecretUnreadable
 	}
 	status, category := wh.post(ctx, callbackURL, key.ID(), headers, body)
 	switch {
 	case status >= 200 && status <= 299:
-		return ""
+		return status, ""
 	case status >= 500:
-		return string(CallbackHTTP5xx)
+		return status, string(CallbackHTTP5xx)
 	case status > 0:
-		return string(CallbackHTTP4xx)
+		return status, string(CallbackHTTP4xx)
 	}
-	return string(category)
+	return 0, string(category)
 }
 
-// newEnvelopeID is the webhook-id of a control envelope, msg_<type>_<random>.
-// It is fresh per message and shares nothing with the subscription's secret.
+// newEnvelopeID is the webhook-id of a control envelope that is sent at most
+// once, msg_<type>_<random>. It is fresh per message and shares nothing with
+// the subscription's secret.
 func newEnvelopeID(kind string) string {
 	var random [envelopeEntropy]byte
 	_, _ = rand.Read(random[:])
 	return messageIDPrefix + kind + "_" + base64.RawURLEncoding.EncodeToString(random[:])
+}
+
+// gapMessageID is the webhook-id of a gap envelope, msg_gap_<id>. A gap is
+// sent until the endpoint takes it, and SEP-3415 has every send of one message
+// carry one webhook-id, so that a receiver can drop a repeat. The id is an HMAC
+// under the operator's ID key, as messageID is, over the subscription, its
+// incarnation, what the gap covers and the cursor that the envelope carries:
+// every send of one owed gap has the same ID, and a gap that grew since, or
+// whose cursor moved, has a new one. Like newEnvelopeID it shares nothing with
+// the subscription's secret.
+func (wh *webhookState) gapMessageID(ref GapRef, cursor string) string {
+	mac := hmac.New(sha256.New, wh.idKey)
+	_, _ = mac.Write(ref.Key[:])
+	_, _ = fmt.Fprintf(mac, "%s.%d.%d.%d.%s", envelopeGap, ref.Incarnation.UnixNano(), ref.Through, ref.LostThrough, cursor)
+	return messageIDPrefix + envelopeGap + "_" + base64.RawURLEncoding.EncodeToString(mac.Sum(nil)[:envelopeEntropy])
 }
 
 // post sends one request and returns the status, or the category of the
@@ -129,7 +150,7 @@ func (s *Service) endRevokedSubscription(ctx context.Context, logger slog.Logger
 		return
 	}
 	logger = logger.With(slog.F("subscription", key.ID()), slog.F("login", principal.Login))
-	failure := wh.sendEnvelope(context.WithoutCancel(ctx), s.clock.Now(), envelopeTerminated, key, row.CallbackURL, row.sealedSecrets(),
+	_, failure := wh.sendEnvelope(context.WithoutCancel(ctx), s.clock.Now(), newEnvelopeID(envelopeTerminated), key, row.CallbackURL, row.sealedSecrets(),
 		terminatedEnvelope{Type: envelopeTerminated, Error: terminatedError{Code: codeForbidden, Message: "Forbidden", Data: map[string]string{"reason": "Access revoked"}}})
 	if failure == "" {
 		wh.terminated.sent.Add(1)

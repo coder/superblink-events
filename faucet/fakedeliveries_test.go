@@ -21,12 +21,13 @@ type fakeDeliveryKey struct {
 
 // fakeGap is what a subscription is owed: a purge gap through the mark
 // through, and, for a typed one, a lost gap through the event lostThrough whose
-// cursor is the line's position at lostAfter.
+// cursor is the line's position at lostAfter. attempts counts its sends.
 type fakeGap struct {
 	through     int64
 	lostThrough int64
 	lostAfter   int64
 	leaseUntil  time.Time
+	attempts    int32
 }
 
 type fakeDelivery struct {
@@ -182,6 +183,18 @@ func (s *fakeStore) ClaimDelivery(ctx context.Context, now time.Time, lease time
 			watermark, lowest = sub.Target.PositionOf(s.events[i]), k.eventID
 		}
 	}
+	watermark--
+	// While a gap is owed the watermark stays at its hold, as ClaimDelivery's
+	// query reads it: below the purge mark for a purge gap, and at the cursor
+	// that ClaimGap gives a lost gap.
+	if gap := s.gaps[best.key]; gap != nil {
+		if gap.through > 0 {
+			watermark = min(watermark, s.purgedThroughLocked(sub.Target)-1)
+		}
+		if gap.lostThrough > 0 {
+			watermark = min(watermark, s.positionThroughLocked(sub.Target, max(gap.lostAfter, s.purgeMark)))
+		}
+	}
 	claim := faucet.DeliveryClaim{
 		Ref:                 faucet.DeliveryRef{Key: best.key, EventID: best.eventID, MessageID: bestRow.messageID, Attempt: bestRow.attempts, Incarnation: sub.CreatedAt},
 		MessageID:           bestRow.messageID,
@@ -192,7 +205,7 @@ func (s *fakeStore) ClaimDelivery(ctx context.Context, now time.Time, lease time
 		PreviousSecretEnc:   slices.Clone(sub.PreviousSecretEnc),
 		PreviousSecretUntil: sub.PreviousSecretUntil,
 		Target:              sub.Target,
-		Watermark:           max(watermark-1, 0),
+		Watermark:           max(watermark, 0),
 	}
 	for _, e := range s.events {
 		if e.ID == best.eventID {
@@ -225,12 +238,13 @@ func (s *fakeStore) ClaimGap(ctx context.Context, now time.Time, lease time.Dura
 	}
 	sub, gap := s.subs[best], s.gaps[best]
 	gap.leaseUntil = now.Add(lease)
+	gap.attempts++
 	cursor := s.purgedThroughLocked(sub.Target)
 	if gap.through == 0 {
 		cursor = s.positionThroughLocked(sub.Target, max(gap.lostAfter, s.purgeMark))
 	}
 	return faucet.GapClaim{
-		Ref:         faucet.GapRef{Key: best, Incarnation: sub.CreatedAt, Through: gap.through, LostThrough: gap.lostThrough},
+		Ref:         faucet.GapRef{Key: best, Incarnation: sub.CreatedAt, Attempt: gap.attempts, Through: gap.through, LostThrough: gap.lostThrough},
 		Cursor:      cursor,
 		CallbackURL: sub.CallbackURL, SecretEnc: slices.Clone(sub.SecretEnc),
 		PreviousSecretEnc: slices.Clone(sub.PreviousSecretEnc), PreviousSecretUntil: sub.PreviousSecretUntil,
@@ -253,8 +267,35 @@ func (s *fakeStore) FinishGap(_ context.Context, ref faucet.GapRef) error {
 	if gap.lostThrough <= ref.LostThrough {
 		gap.lostThrough, gap.lostAfter = 0, 0
 	}
-	gap.leaseUntil = time.Time{}
+	gap.leaseUntil, gap.attempts = time.Time{}, 0
 	return nil
+}
+
+func (s *fakeStore) FailGap(_ context.Context, ref faucet.GapRef, f faucet.GapFailure) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.err != nil {
+		return false, s.err
+	}
+	sub, gap := s.subs[ref.Key], s.gaps[ref.Key]
+	if gap == nil || !sub.CreatedAt.Equal(ref.Incarnation) || gap.attempts != ref.Attempt {
+		return false, nil
+	}
+	s.failGapLocked(ref.Key, gap, f)
+	return true, nil
+}
+
+// failGapLocked records f for the gap of the subscription key, as FailGap and
+// FailRawGap do once they found the claim current.
+func (s *fakeStore) failGapLocked(key faucet.SubscriptionKeyHash, gap *fakeGap, f faucet.GapFailure) {
+	if !f.Lapse {
+		gap.leaseUntil = f.At
+		return
+	}
+	if sub := s.subs[key]; sub.ExpiresAt.After(f.At) {
+		sub.ExpiresAt = f.At
+		s.subs[key] = sub
+	}
 }
 
 func (s *fakeStore) FinishDelivery(_ context.Context, ref faucet.DeliveryRef, now time.Time, f faucet.Finish) (faucet.FinishResult, error) {
@@ -297,6 +338,7 @@ func (s *fakeStore) FinishDelivery(_ context.Context, ref faucet.DeliveryRef, no
 	}
 	if f.Gap {
 		s.raiseLostGapLocked(ref.Key, ref.EventID)
+		result.GapOwed = true
 	}
 	s.subs[ref.Key] = sub
 	return result, nil

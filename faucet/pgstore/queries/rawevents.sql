@@ -321,12 +321,13 @@ WITH due AS (
   FOR UPDATE OF g SKIP LOCKED
 ), claimed AS (
   UPDATE faucet_raw_gaps g
-  SET lease_until = sqlc.arg(lease_until)
+  SET lease_until = sqlc.arg(lease_until),
+      attempts = g.attempts + 1
   FROM due
   WHERE g.key_hash = due.key_hash AND g.incarnation = due.incarnation
-  RETURNING g.key_hash, g.incarnation, g.through
+  RETURNING g.key_hash, g.incarnation, g.through, g.attempts
 )
-SELECT c.key_hash, c.incarnation, c.through, s.callback_url, s.secret_enc, s.previous_secret_enc, s.previous_secret_until
+SELECT c.key_hash, c.incarnation, c.through, c.attempts, s.callback_url, s.secret_enc, s.previous_secret_enc, s.previous_secret_until
 FROM claimed c
 JOIN faucet_subscriptions s ON s.key_hash = c.key_hash AND s.created_at = c.incarnation;
 
@@ -335,7 +336,20 @@ DELETE FROM faucet_raw_gaps
 WHERE key_hash = sqlc.arg(key_hash) AND incarnation = sqlc.arg(incarnation) AND through <= sqlc.arg(through);
 
 -- name: ReleaseRawGap :exec
-UPDATE faucet_raw_gaps SET lease_until = NULL WHERE key_hash = sqlc.arg(key_hash) AND incarnation = sqlc.arg(incarnation);
+-- What stays of a gap that grew since the claim that the endpoint took starts
+-- its count of sends anew.
+UPDATE faucet_raw_gaps SET lease_until = NULL, attempts = 0 WHERE key_hash = sqlc.arg(key_hash) AND incarnation = sqlc.arg(incarnation);
+
+-- name: RetryRawGap :execrows
+UPDATE faucet_raw_gaps SET lease_until = sqlc.arg(retry_at)
+WHERE key_hash = sqlc.arg(key_hash) AND incarnation = sqlc.arg(incarnation) AND attempts = sqlc.arg(attempt);
+
+-- name: LapseRawGap :execrows
+UPDATE faucet_subscriptions s
+SET expires_at = LEAST(s.expires_at, sqlc.arg(now))
+FROM faucet_raw_gaps g
+WHERE g.key_hash = sqlc.arg(key_hash) AND g.incarnation = sqlc.arg(incarnation) AND g.attempts = sqlc.arg(attempt)
+  AND s.key_hash = g.key_hash AND s.created_at = g.incarnation;
 
 -- name: ExpireRawDeliveries :execrows
 DELETE FROM faucet_raw_deliveries

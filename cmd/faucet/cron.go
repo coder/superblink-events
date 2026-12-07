@@ -115,6 +115,7 @@ func (c cronRoutes) deliver(w http.ResponseWriter, r *http.Request) {
 		Gaps                   int                         `json:"gaps"`
 		GapsSent               int                         `json:"gaps_sent"`
 		GapsFailed             int                         `json:"gaps_failed"`
+		GapsLapsed             int                         `json:"gaps_lapsed"`
 		Claimed                int                         `json:"claimed"`
 		Sent                   int                         `json:"sent"`
 		Delivered              int                         `json:"delivered"`
@@ -124,7 +125,7 @@ func (c cronRoutes) deliver(w http.ResponseWriter, r *http.Request) {
 		PreviousSecretsCleared int                         `json:"previous_secrets_cleared"`
 		Incomplete             bool                        `json:"incomplete"`
 		RawFailures            int                         `json:"raw_failures"`
-	}{res.Enqueued, res.Gaps, res.GapsSent, res.GapsFailed, res.Claimed, res.Sent, res.Delivered, res.Retried, res.GaveUp, res.Superseded, res.PreviousSecretsCleared, res.Incomplete, res.RawFailures})
+	}{res.Enqueued, res.Gaps, res.GapsSent, res.GapsFailed, res.GapsLapsed, res.Claimed, res.Sent, res.Delivered, res.Retried, res.GaveUp, res.Superseded, res.PreviousSecretsCleared, res.Incomplete, res.RawFailures})
 }
 
 // redeliver answers with the counts of the run, also when the run failed: the

@@ -165,7 +165,7 @@ func (s *Store) ClaimGap(ctx context.Context, now time.Time, lease time.Duration
 		return faucet.GapClaim{}, false, err
 	}
 	return faucet.GapClaim{
-		Ref:                 faucet.GapRef{Key: key, Incarnation: row.Incarnation, Through: row.GapThrough, LostThrough: row.LostThrough},
+		Ref:                 faucet.GapRef{Key: key, Incarnation: row.Incarnation, Attempt: row.GapAttempts, Through: row.GapThrough, LostThrough: row.LostThrough},
 		Cursor:              faucet.Position(row.CursorPosition),
 		CallbackURL:         row.CallbackUrl,
 		SecretEnc:           row.SecretEnc,
@@ -180,6 +180,20 @@ func (s *Store) FinishGap(ctx context.Context, ref faucet.GapRef) (err error) {
 		return xerrors.Errorf("finish gap: %w", err)
 	}
 	return nil
+}
+
+func (s *Store) FailGap(ctx context.Context, ref faucet.GapRef, f faucet.GapFailure) (_ bool, err error) {
+	defer func() { err = endedBy(ctx, err) }()
+	var rows int64
+	if f.Lapse {
+		rows, err = s.q.LapseGap(ctx, database.LapseGapParams{Now: f.At, KeyHash: ref.Key[:], Incarnation: ref.Incarnation, Attempt: ref.Attempt})
+	} else {
+		rows, err = s.q.RetryGap(ctx, database.RetryGapParams{RetryAt: sql.NullTime{Time: f.At, Valid: true}, KeyHash: ref.Key[:], Incarnation: ref.Incarnation, Attempt: ref.Attempt})
+	}
+	if err != nil {
+		return false, xerrors.Errorf("fail gap: %w", err)
+	}
+	return rows > 0, nil
 }
 
 // nonNil turns a nil list into an empty one: lib/pq sends a nil slice as NULL,
@@ -266,6 +280,7 @@ func finishLocked(ctx context.Context, q *database.Queries, ref faucet.DeliveryR
 		if err := q.RaiseLostGap(ctx, database.RaiseLostGapParams{EventID: ref.EventID, KeyHash: ref.Key[:]}); err != nil {
 			return faucet.FinishResult{}, xerrors.Errorf("record the lost gap: %w", err)
 		}
+		result.GapOwed = true
 	}
 	return result, nil
 }

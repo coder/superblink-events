@@ -14,7 +14,8 @@ const (
 	// holds. The enqueue stops there, and the events behind the cap stay in
 	// the log until the deliveries ahead of them end.
 	MaxPendingDeliveries = 100
-	// MaxDeliveryAttempts is the most requests that one delivery gets.
+	// MaxDeliveryAttempts is the most requests that one delivery gets, and
+	// the most sends of one gap.
 	MaxDeliveryAttempts = 5
 	// DeliveryWindow is how long after the enqueue a delivery may still send.
 	DeliveryWindow = 15 * time.Minute
@@ -23,8 +24,9 @@ const (
 	DeliveryLease = 30 * time.Second
 )
 
-// deliveryBackoff is the wait after attempt n, at index n-1. The fifth
-// attempt has no wait, because nothing follows it.
+// deliveryBackoff is the wait after attempt n, at index n-1, of a delivery
+// and of the sends of a gap. The fifth attempt has no wait, because nothing
+// follows it.
 var deliveryBackoff = [MaxDeliveryAttempts - 1]time.Duration{15 * time.Second, time.Minute, 3 * time.Minute, 6 * time.Minute}
 
 // DeliveryStatus is what a subscription has recorded about its deliveries, for
@@ -144,7 +146,11 @@ type DeliveryClaim struct {
 	// events of a target that a renewal moved the subscription from do not
 	// count. When a purge deleted the lowest unsent event, which may have been
 	// of Target, or no unsent event is of Target, it is the line's purge mark
-	// less one, so a resume from it reports the loss.
+	// less one, so a resume from it reports the loss. While the subscription is
+	// owed a gap it is at most the gap's hold, so that no body moves the
+	// subscriber past a loss that it was not told of: the cursor that ClaimGap
+	// gives a lost gap, and the line's purge mark less one for a purge gap, so
+	// that a resume from it reports the purge.
 	Watermark Position
 	// Event is nil when a purge deleted the event.
 	Event *Event
@@ -157,6 +163,11 @@ type GapRef struct {
 	Key SubscriptionKeyHash
 	// Incarnation is the CreatedAt of the subscription row that the claim read.
 	Incarnation time.Time
+	// Attempt counts the sends of the gap from 1 and rises at every claim, as
+	// DeliveryRef.Attempt does. It starts at 1 again once the endpoint took the
+	// gap, also for what stays owed of a gap that grew since the claim, and for
+	// a gap that starts while the subscription owes none.
+	Attempt int32
 	// Through is the purge mark of the purge gap that the envelope covers, and
 	// zero when none is owed. For a raw gap it is the newest raw event that the
 	// subscription missed.
@@ -189,6 +200,14 @@ type GapClaim struct {
 	// signs the envelope too.
 	PreviousSecretEnc   []byte
 	PreviousSecretUntil time.Time
+}
+
+// GapFailure is what a run decided after a send of a gap that the endpoint did
+// not take. With Lapse the send was the gap's last, and the subscription
+// expires at At. Without it the gap is due again at At.
+type GapFailure struct {
+	At    time.Time
+	Lapse bool
 }
 
 // CallbackOrigin is the scheme, host and port of a callback URL, in the form
@@ -265,6 +284,10 @@ type FinishResult struct {
 	// Removed is the number of deliveries the call ended: one, and for a
 	// FinishDead that deleted the subscription, the others it held.
 	Removed int64
+	// GapOwed says that the call recorded the gap that Finish.Gap asked for.
+	// It is false when Finish.Gap was false, and for a FinishDead that deleted
+	// the subscription, which leaves no one to owe it to.
+	GapOwed bool
 }
 
 // GiveUpReason says why a delivery ended without a success. Every reason is
@@ -319,12 +342,17 @@ type DeliverResult struct {
 	// them before the run read them, and for which the run queued a gap
 	// envelope. GapsSent and GapsFailed count the envelopes that the run
 	// attempted, which can include one that an earlier run queued but did not
-	// send and one that a delivery that gave up owes: the endpoint answered
-	// with 2xx, or it did not, with no retry. A gap that no worker took stays
-	// queued for the next run, and Incomplete says so.
+	// send or sent and failed, and one that a delivery that gave up owes: the
+	// endpoint answered with 2xx, or it did not. A failed gap stays owed and a
+	// later run sends it again after the backoff of a delivery's attempts,
+	// unless the endpoint answered 410 or 413, which end it. A gap that no
+	// worker took stays queued for the next run, and Incomplete says so.
+	// GapsLapsed counts the subscriptions that lapsed because their endpoint
+	// took none of the MaxDeliveryAttempts sends of a gap.
 	Gaps       int
 	GapsSent   int
 	GapsFailed int
+	GapsLapsed int
 	// Claimed is the attempts that the run took. Sent is how many of them made
 	// a request.
 	Claimed int

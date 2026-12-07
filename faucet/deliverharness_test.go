@@ -275,6 +275,7 @@ func (d *deliverHarness) deliverDueWith(ctx context.Context) faucet.DeliverResul
 func (d *deliverHarness) record(res faucet.DeliverResult) {
 	d.ledger.Enqueued += res.Enqueued
 	d.ledger.Delivered += res.Delivered
+	d.ledger.GapsLapsed += res.GapsLapsed
 	for reason, n := range res.GaveUp {
 		d.ledger.GaveUp[reason] += n
 	}

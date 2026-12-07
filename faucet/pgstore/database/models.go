@@ -128,6 +128,7 @@ type FaucetRawGap struct {
 	Incarnation time.Time
 	Through     int64
 	LeaseUntil  sql.NullTime
+	Attempts    int32
 }
 
 type FaucetRawLease struct {
@@ -243,6 +244,7 @@ type FaucetSubscription struct {
 	Position            int64
 	LostThrough         int64
 	LostAfter           int64
+	GapAttempts         int32
 }
 
 type FaucetUserSession struct {

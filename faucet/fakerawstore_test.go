@@ -483,6 +483,7 @@ func (s *fakeStore) FinishRawDelivery(ctx context.Context, ref faucet.DeliveryRe
 	}
 	if f.Gap {
 		s.raiseRawGapLocked(fakeRawGapKey{ref.Key, ref.Incarnation.UnixNano()}, ref.EventID)
+		result.GapOwed = true
 	}
 	s.subs[ref.Key] = sub
 	return result, nil
@@ -515,8 +516,9 @@ func (s *fakeStore) ClaimRawGap(ctx context.Context, now time.Time, lease time.D
 	}
 	sub := s.subs[best.key]
 	bestGap.leaseUntil = now.Add(lease)
+	bestGap.attempts++
 	return faucet.GapClaim{
-		Ref:         faucet.GapRef{Key: best.key, Incarnation: sub.CreatedAt, Through: bestGap.through},
+		Ref:         faucet.GapRef{Key: best.key, Incarnation: sub.CreatedAt, Attempt: bestGap.attempts, Through: bestGap.through},
 		CallbackURL: sub.CallbackURL, SecretEnc: slices.Clone(sub.SecretEnc),
 		PreviousSecretEnc: slices.Clone(sub.PreviousSecretEnc), PreviousSecretUntil: sub.PreviousSecretUntil,
 	}, true, nil
@@ -534,9 +536,23 @@ func (s *fakeStore) FinishRawGap(ctx context.Context, ref faucet.GapRef) error {
 	case gap.through <= ref.Through:
 		delete(s.rawGaps, k)
 	default:
-		gap.leaseUntil = time.Time{}
+		gap.leaseUntil, gap.attempts = time.Time{}, 0
 	}
 	return nil
+}
+
+func (s *fakeStore) FailRawGap(ctx context.Context, ref faucet.GapRef, f faucet.GapFailure) (bool, error) {
+	err := s.beginRaw(ctx)
+	defer s.mu.Unlock()
+	if err != nil {
+		return false, err
+	}
+	gap := s.rawGaps[fakeRawGapKey{ref.Key, ref.Incarnation.UnixNano()}]
+	if sub, ok := s.subs[ref.Key]; gap == nil || gap.attempts != ref.Attempt || f.Lapse && (!ok || !sub.CreatedAt.Equal(ref.Incarnation)) {
+		return false, nil
+	}
+	s.failGapLocked(ref.Key, gap, f)
+	return true, nil
 }
 
 func (s *fakeStore) ExpireRawDeliveries(ctx context.Context, now time.Time) (int64, error) {

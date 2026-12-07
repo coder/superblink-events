@@ -32,12 +32,17 @@ var deliverySubtests = []subtest{
 	{"FinishGapIgnoresAnOlderIncarnationAndKeepsANewerGap", finishGapIgnoresAnOlderIncarnationAndKeepsANewerGap},
 	{"EnqueueDeliveriesKeepsAnOwedGapAndItsHigherMark", enqueueDeliveriesKeepsAnOwedGapAndItsHigherMark},
 	{"ClaimGapSkipsExpiredSubscriptions", claimGapSkipsExpiredSubscriptions},
+	{"FailGapSetsWhenTheNextSendIsDueOnlyForTheCurrentSend", failGapSetsWhenTheNextSendIsDueOnlyForTheCurrentSend},
+	{"FailGapLapsesTheSubscriptionAfterTheLastSend", failGapLapsesTheSubscriptionAfterTheLastSend},
+	{"FinishGapStartsTheCountOfSendsAnew", finishGapStartsTheCountOfSendsAnew},
 	{"FinishDeliveryGiveUpOwesAGapBelowWhatTheSubscriberStillLacks", finishDeliveryGiveUpOwesAGapBelowWhatTheSubscriberStillLacks},
 	{"ClaimGapRaisesTheCursorOfALostGapToThePurgeMark", claimGapRaisesTheCursorOfALostGapToThePurgeMark},
 	{"ClaimGapMergesAPurgeGapAndALostGapAtThePurgeMark", claimGapMergesAPurgeGapAndALostGapAtThePurgeMark},
 	{"FinishGapKeepsALostGapThatAGiveUpRaisedWhileTheEnvelopeWasOut", finishGapKeepsALostGapThatAGiveUpRaisedWhileTheEnvelopeWasOut},
 	{"FinishDeliveryRaisesNoGapForAnAttemptItRefuses", finishDeliveryRaisesNoGapForAnAttemptItRefuses},
 	{"ClaimGapPassesOverALostGapOfAnExpiredOrRecreatedSubscription", claimGapPassesOverALostGapOfAnExpiredOrRecreatedSubscription},
+	{"ClaimDeliveryHoldsTheWatermarkAtAnOwedLostGap", claimDeliveryHoldsTheWatermarkAtAnOwedLostGap},
+	{"ClaimDeliveryHoldsTheWatermarkBelowThePurgeMarkWhileAPurgeGapIsOwed", claimDeliveryHoldsTheWatermarkBelowThePurgeMarkWhileAPurgeGapIsOwed},
 	{"ClaimDeliveryGivesOneAttemptToOneCaller", claimDeliveryGivesOneAttemptToOneCaller},
 	{"ClaimDeliveryLeaseRunsOutAndTheNextAttemptCounts", claimDeliveryLeaseRunsOutAndTheNextAttemptCounts},
 	{"ClaimDeliverySkipsExpiredSubscriptions", claimDeliverySkipsExpiredSubscriptions},
@@ -619,6 +624,7 @@ func finishDeliveryGiveUpRecordsOnlyWhatTheEndpointSaid(t *testing.T, s faucet.S
 	res := r.finish(ours.Ref, r.now, faucet.Finish{Kind: faucet.FinishGiveUp})
 	require.True(t, res.Accepted)
 	require.EqualValues(t, 1, res.Removed)
+	require.False(t, res.GapOwed, "a give-up that asks for no gap records none")
 	require.Equal(t, faucet.DeliveryStatus{}, r.status(), "a give-up that Superblink Events chose says nothing about the endpoint")
 
 	theirs := r.mustClaim(r.now)
@@ -674,7 +680,7 @@ func finishDeliveryDeadOwesAGapWhenARenewalKeptTheSubscription(t *testing.T, s f
 	require.NoError(t, err)
 
 	res := r.finish(claim.Ref, r.now, faucet.Finish{Kind: faucet.FinishDead, Unreadable: claim.SecretEnc, Gap: true})
-	require.Equal(t, faucet.FinishResult{Accepted: true, Removed: 1}, res, "a renewal sealed a new secret, so only this delivery ends")
+	require.Equal(t, faucet.FinishResult{Accepted: true, Removed: 1, GapOwed: true}, res, "a renewal sealed a new secret, so only this delivery ends, and the gap is recorded")
 	gap := r.mustClaimGap()
 	require.Equal(t, r.sub.KeyHash, gap.Ref.Key)
 	require.Zero(t, gap.Ref.Through, "no purge gap is owed")
@@ -692,7 +698,7 @@ func finishDeliveryDeadThatDeletesTheSubscriptionOwesNoGap(t *testing.T, s fauce
 	claim := r.mustClaim(r.now)
 
 	res := r.finish(claim.Ref, r.now, faucet.Finish{Kind: faucet.FinishDead, Unreadable: claim.SecretEnc, Gap: true})
-	require.Equal(t, faucet.FinishResult{Accepted: true, Removed: 2}, res, "the subscription is deleted with the delivery that was still queued")
+	require.Equal(t, faucet.FinishResult{Accepted: true, Removed: 2}, res, "the subscription is deleted with the delivery that was still queued, and no gap is recorded")
 	_, ok := r.claimGap()
 	require.False(t, ok, "a deleted subscription is owed no gap")
 
@@ -1206,8 +1212,7 @@ func claimDeliveryCarriesTheRepositoryTheSubscriptionIsGrantedNow(t *testing.T, 
 func (r *rig) giveUpLosing(claim faucet.DeliveryClaim) {
 	r.t.Helper()
 	res := r.finish(claim.Ref, r.now, faucet.Finish{Kind: faucet.FinishGiveUp, Gap: true})
-	require.True(r.t, res.Accepted)
-	require.EqualValues(r.t, 1, res.Removed)
+	require.Equal(r.t, faucet.FinishResult{Accepted: true, Removed: 1, GapOwed: true}, res, "the give-up ends the delivery and records the gap")
 }
 
 func (r *rig) claimGap() (faucet.GapClaim, bool) {
@@ -1219,9 +1224,117 @@ func (r *rig) claimGap() (faucet.GapClaim, bool) {
 
 func (r *rig) mustClaimGap() faucet.GapClaim {
 	r.t.Helper()
-	claim, ok := r.claimGap()
-	require.True(r.t, ok, "a gap is owed")
+	return r.mustClaimGapAt(r.now)
+}
+
+func (r *rig) claimGapAt(now time.Time) (faucet.GapClaim, bool) {
+	r.t.Helper()
+	claim, ok, err := r.s.ClaimGap(r.ctx, now, testLease, nil)
+	require.NoError(r.t, err)
+	return claim, ok
+}
+
+func (r *rig) mustClaimGapAt(now time.Time) faucet.GapClaim {
+	r.t.Helper()
+	claim, ok := r.claimGapAt(now)
+	require.True(r.t, ok, "a gap is due at %s", now)
 	return claim
+}
+
+func (r *rig) failGap(ref faucet.GapRef, f faucet.GapFailure) bool {
+	r.t.Helper()
+	recorded, err := r.s.FailGap(r.ctx, ref, f)
+	require.NoError(r.t, err)
+	return recorded
+}
+
+// A claim counts the send of a gap, and a send that failed waits until the
+// time that FailGap recorded, past the lease of its claim. The result of a
+// send that is no longer the gap's current one changes nothing, and a gap that
+// grows while it is owed keeps its count.
+func failGapSetsWhenTheNextSendIsDueOnlyForTheCurrentSend(t *testing.T, s faucet.Store) {
+	r := newRig(t, s, 0)
+	r.recordGap(5)
+	first := r.mustClaimGap()
+	require.EqualValues(t, 1, first.Ref.Attempt, "the claim counts the first send")
+	retryAt := r.now.Add(time.Minute)
+	require.True(t, r.failGap(first.Ref, faucet.GapFailure{At: retryAt}))
+	_, ok := r.claimGapAt(retryAt.Add(-time.Second))
+	require.False(t, ok, "the gap waits until the time that FailGap recorded, past the lease of its claim")
+	second := r.mustClaimGapAt(retryAt)
+	require.EqualValues(t, 2, second.Ref.Attempt)
+	require.EqualValues(t, 5, second.Ref.Through)
+
+	require.False(t, r.failGap(first.Ref, faucet.GapFailure{At: retryAt.Add(time.Hour)}), "the first send is not the gap's current one any more")
+	require.False(t, r.failGap(first.Ref, faucet.GapFailure{At: retryAt, Lapse: true}))
+	older := second.Ref
+	older.Incarnation = older.Incarnation.Add(-time.Second)
+	require.False(t, r.failGap(older, faucet.GapFailure{At: retryAt, Lapse: true}), "nor is a send to another incarnation")
+	third := r.mustClaimGapAt(retryAt.Add(testLease))
+	require.EqualValues(t, 3, third.Ref.Attempt, "the stale results changed nothing, and a run that died after its claim leaves the gap to a run after the lease, with the send counted")
+
+	r.recordGap(9)
+	fourthAt := retryAt.Add(2 * testLease)
+	require.True(t, r.failGap(third.Ref, faucet.GapFailure{At: fourthAt}))
+	fourth := r.mustClaimGapAt(fourthAt)
+	require.EqualValues(t, 9, fourth.Ref.Through)
+	require.EqualValues(t, 4, fourth.Ref.Attempt, "a gap that grew while it was owed keeps its count")
+}
+
+// The failure of a gap's last send ends the subscription at the time that the
+// run gave, and never later than it would have ended. A subscribe after that
+// makes the subscription again, and the new one owes no gap.
+func failGapLapsesTheSubscriptionAfterTheLastSend(t *testing.T, s faucet.Store) {
+	r := newRig(t, s, 1)
+	r.enqueue(r.events...)
+	r.recordGap(r.scanned)
+	gap := r.mustClaimGap()
+	lapseAt := r.now.Add(time.Minute)
+	require.True(t, r.failGap(gap.Ref, faucet.GapFailure{At: lapseAt, Lapse: true}))
+	_, ok := r.claim(lapseAt)
+	require.False(t, ok, "the subscription expired at the time of the last send")
+	_, ok = r.claimGapAt(lapseAt.Add(time.Hour))
+	require.False(t, ok, "and its gap goes no more")
+	r.mustClaim(lapseAt.Add(-time.Second))
+
+	r.now = lapseAt
+	r.sub.ExpiresAt = r.now.Add(time.Hour)
+	row, err := s.UpsertSubscription(r.ctx, r.sub, r.now, 10)
+	require.NoError(t, err)
+	require.True(t, r.now.Equal(row.CreatedAt), "a subscribe after the lapse makes the subscription again, got %s", row.CreatedAt)
+	_, ok = r.claimGap()
+	require.False(t, ok, "the new subscription owes no gap")
+
+	r.scanned = 0
+	r.recordGap(r.events[0].ID)
+	last := r.mustClaimGap()
+	require.True(t, r.failGap(last.Ref, faucet.GapFailure{At: r.sub.ExpiresAt.Add(time.Hour), Lapse: true}))
+	_, ok = r.claimGapAt(r.sub.ExpiresAt)
+	require.False(t, ok, "a lapse after the subscription's own end leaves that end")
+	_, ok = r.claimGapAt(r.sub.ExpiresAt.Add(-time.Second))
+	require.True(t, ok, "and the subscription lives until then")
+}
+
+// The endpoint took the gap, so the count of its sends starts anew, also for
+// what stays owed of a gap that grew during the send, and for the next gap.
+func finishGapStartsTheCountOfSendsAnew(t *testing.T, s faucet.Store) {
+	r := newRig(t, s, 0)
+	r.recordGap(5)
+	first := r.mustClaimGap()
+	require.True(t, r.failGap(first.Ref, faucet.GapFailure{At: r.now}))
+	second := r.mustClaimGap()
+	require.EqualValues(t, 2, second.Ref.Attempt)
+
+	r.recordGap(9)
+	require.NoError(t, r.s.FinishGap(r.ctx, second.Ref))
+	grown := r.mustClaimGap()
+	require.EqualValues(t, 9, grown.Ref.Through)
+	require.EqualValues(t, 1, grown.Ref.Attempt, "the endpoint took the gap, so what stays owed of it starts its count anew")
+
+	require.True(t, r.failGap(grown.Ref, faucet.GapFailure{At: r.now}))
+	require.NoError(t, r.s.FinishGap(r.ctx, r.mustClaimGap().Ref))
+	r.recordGap(12)
+	require.EqualValues(t, 1, r.mustClaimGap().Ref.Attempt, "and so does the next gap")
 }
 
 // A give-up that owes a gap leaves one whose cursor lies below the lost event
@@ -1370,4 +1483,57 @@ func claimGapPassesOverALostGapOfAnExpiredOrRecreatedSubscription(t *testing.T, 
 	require.NoError(t, err)
 	_, ok = r.claimGap()
 	require.False(t, ok, "the subscription made again after a delete lost nothing")
+}
+
+// retryNow ends the attempt as a failure that is due again at once.
+func (r *rig) retryNow(claim faucet.DeliveryClaim) {
+	r.t.Helper()
+	require.True(r.t, r.finish(claim.Ref, r.now, faucet.Finish{Kind: faucet.FinishRetry, RetryAt: r.now, Failure: faucet.CallbackHTTP5xx}).Accepted)
+}
+
+// While a lost gap is owed, every claim's watermark stays at the gap's cursor,
+// also while a claim of the gap is out, so no body moves the subscriber past an
+// event that it lost and was not told of. Once the gap ends, it moves on.
+func claimDeliveryHoldsTheWatermarkAtAnOwedLostGap(t *testing.T, s faucet.Store) {
+	r := newRig(t, s, 2)
+	r.enqueue(r.events...)
+	r.giveUpLosing(r.mustClaim(r.now))
+
+	held := r.mustClaim(r.now)
+	require.Equal(t, r.events[1].ID, held.Ref.EventID)
+	require.Equal(t, r.events[0].RepoPosition-1, held.Watermark, "a lost gap is owed, so the watermark stays below the lost event")
+	r.retryNow(held)
+
+	gap := r.mustClaimGap()
+	require.Equal(t, r.events[0].RepoPosition-1, gap.Cursor)
+	again := r.mustClaim(r.now)
+	require.Equal(t, gap.Cursor, again.Watermark, "a gap that is out and not yet taken still holds the watermark at its cursor")
+	r.retryNow(again)
+
+	require.NoError(t, s.FinishGap(r.ctx, gap.Ref))
+	after := r.mustClaim(r.now)
+	require.Equal(t, r.events[1].RepoPosition-1, after.Watermark, "once the gap ended, the watermark moves past the lost event")
+}
+
+// While a purge gap is owed, every claim's watermark stays below the line's
+// purge mark, so a resume from a body's cursor reports the purge. Once the gap
+// ends, it moves on.
+func claimDeliveryHoldsTheWatermarkBelowThePurgeMarkWhileAPurgeGapIsOwed(t *testing.T, s faucet.Store) {
+	r := newRig(t, s, 1)
+	_, err := s.Purge(r.ctx, time.Now().Add(time.Hour))
+	require.NoError(t, err)
+	purged := r.events[0]
+	r.recordGap(purged.ID)
+	survivor := r.addEvent()
+	r.enqueue(survivor)
+
+	held := r.mustClaim(r.now)
+	require.Equal(t, purged.RepoPosition-1, held.Watermark, "a purge gap is owed, so the watermark stays below the purge mark")
+	r.retryNow(held)
+
+	gap := r.mustClaimGap()
+	require.Equal(t, purged.RepoPosition, gap.Cursor, "the gap itself carries the purge mark")
+	require.NoError(t, s.FinishGap(r.ctx, gap.Ref))
+	after := r.mustClaim(r.now)
+	require.Equal(t, survivor.RepoPosition-1, after.Watermark, "once the gap ended, the watermark reaches the purge mark")
 }
