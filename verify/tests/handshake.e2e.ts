@@ -104,6 +104,16 @@ describe('callback handshake', () => {
     });
   });
 
+  test('an endpoint that answers after 6 seconds, as a function that starts cold can, is subscribed', async ({ faucet, receiver }) => {
+    await withHandshakeFaucet(faucet, async (started) => {
+      const at = await endpoint(receiver, 'late');
+      const begun = Date.now();
+      await subscribed(started, paramsFor(newRepoId(), at));
+      expect(Date.now() - begun, 'the handshake waited for the answer').toBeGreaterThanOrEqual(6_000);
+      expect(await started.subscriptions(at.id)).toHaveLength(1);
+    });
+  });
+
   test('an answer that is wrong, reflected, an error, or signed under another secret is refused with its category and writes no row', async ({ faucet, receiver }) => {
     await withHandshakeFaucet(faucet, async (started, output) => {
       const repoId = newRepoId();

@@ -116,12 +116,16 @@ func resolveToLoopback() *sequenceResolver {
 	return &sequenceResolver{answers: []lookup{answer("127.0.0.1")}}
 }
 
+// newHandshakeHarness gives the handshake and the deliveries one client, as
+// cmd/faucet does.
 func newHandshakeHarness(t *testing.T, tg *target, resolver faucet.Resolver) *webhookHarness {
 	t.Helper()
+	client := tg.client(resolver)
 	return newWebhookHarness(t, func(d *faucet.Deps) {
-		verifier, err := faucet.NewCallbackHandshake(faucet.HandshakeOptions{Client: tg.client(resolver), Clock: d.Clock})
+		verifier, err := faucet.NewCallbackHandshake(faucet.HandshakeOptions{Client: client, Clock: d.Clock})
 		require.NoError(t, err)
 		d.Webhook.Callbacks = verifier
+		d.Webhook.Client = client
 	})
 }
 
@@ -277,8 +281,66 @@ func TestHandshakeTimesOutOnAnEndpointThatNeverAnswers(t *testing.T) {
 	start := time.Now()
 	rpcErr := h.subscribeError(subscribeTo(repoArgs(), ep.callback(), secret))
 	requireRefused(t, h, rpcErr, "timeout", secret, ep)
-	require.Greater(t, time.Since(start), 4*time.Second)
-	require.Less(t, time.Since(start), 9*time.Second)
+	require.Greater(t, time.Since(start), 7*time.Second)
+	require.Less(t, time.Since(start), 12*time.Second)
+}
+
+// answersLikeSuperblink answers as Superblink's /api/mcp-events does
+// (coder/superblink src/commands/mcp-events.ts): a signed verification request
+// that names its subscription gets {"challenge":"<nonce>"} as JSON, after wait.
+// A function that starts cold answers late, and Superblink's took up to 5.1
+// seconds.
+func answersLikeSuperblink(secret string, wait time.Duration) func(http.ResponseWriter, *http.Request, received) {
+	return func(w http.ResponseWriter, r *http.Request, got received) {
+		select {
+		case <-time.After(wait):
+		case <-r.Context().Done():
+			return
+		}
+		verifier, err := standardwebhooks.NewWebhook(secret)
+		var msg struct {
+			Type      string `json:"type"`
+			Challenge string `json:"challenge"`
+		}
+		switch {
+		case got.header.Get("X-MCP-Subscription-Id") == "", err != nil, verifier.VerifyIgnoringTimestamp(got.body, got.header) != nil:
+			w.WriteHeader(http.StatusUnauthorized)
+		case json.Unmarshal(got.body, &msg) != nil || msg.Type != "verification":
+			w.WriteHeader(http.StatusAccepted)
+		default:
+			answer, _ := json.Marshal(map[string]string{"challenge": msg.Challenge})
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(answer)
+		}
+	}
+}
+
+func TestHandshakeWaitsForAColdEndpointThatADeliveryGivesUpOn(t *testing.T) {
+	t.Parallel()
+
+	secret := newSecret(t, 32)
+	ep := newEndpoint(t, answersLikeSuperblink(secret, 6*time.Second))
+	h := newHandshakeHarness(t, ep.target, resolveToLoopback())
+
+	h.subscribe(subscribeTo(repoArgs(), ep.callback(), secret))
+	require.Len(t, h.rows(), 1, "the handshake waited 6 seconds for the answer")
+
+	h.clock.Advance(time.Second)
+	h.insert(repoID, "ci.run_completed", "")
+	start := time.Now()
+	res, err := h.svc.DeliverDue(h.ctx)
+	require.NoError(t, err)
+	require.Zero(t, res.Delivered)
+	require.Greater(t, time.Since(start), 4*time.Second, "the delivery waited for its limit")
+
+	h.clock.Advance(time.Second)
+	refreshed, err := h.call(methodSubscribe, subscribeTo(repoArgs(), ep.callback(), secret))
+	require.NoError(t, err)
+	var status deliveredStatus
+	require.NoError(t, json.Unmarshal(refreshed.fields["deliveryStatus"], &status))
+	require.NotNil(t, status.LastError)
+	require.Equal(t, "timeout", *status.LastError, "the delivery gave up before the answer came")
+	require.Len(t, ep.requests(), 2, "a handshake and a delivery, and the refresh sent nothing")
 }
 
 func TestHandshakeAcceptsWhateverFormattingTheEndpointUses(t *testing.T) {
