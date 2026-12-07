@@ -26,6 +26,13 @@ func (s *fakeStore) rawOutboxRows() int {
 	return len(s.rawOutbox)
 }
 
+// rawQueuedEver is how many raw deliveries the store has queued.
+func (s *fakeStore) rawQueuedEver() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.rawQueued
+}
+
 // corruptRawArguments gives a raw subscription arguments that do not decode.
 func (s *fakeStore) corruptRawArguments(key faucet.SubscriptionKeyHash) {
 	s.mu.Lock()
@@ -43,15 +50,15 @@ func (d *deliverHarness) subscribeRaw(name string, ep hookEndpoint) subscribed {
 
 // deliverRaw posts a signed delivery through the webhook handler, which must
 // store it, and returns its raw ID. It adds the raw deliveries that the
-// handler queued to the ledger.
+// handler queued to the ledger, also the ones that it sent before it answered.
 func (d *deliverHarness) deliverRaw(event string, body []byte) int64 {
 	d.t.Helper()
 	d.deliveries++
-	before := d.store.rawOutboxRows()
+	before := d.store.rawQueuedEver()
 	rec := httptest.NewRecorder()
 	d.svc.WebhookHandler().ServeHTTP(rec, newRequest(http.MethodPost, body, event, fmt.Sprintf("raw-delivery-%d", d.deliveries)))
 	require.Equal(d.t, "stored", strings.TrimSpace(rec.Body.String()))
-	d.rawQueued += d.store.rawOutboxRows() - before
+	d.rawQueued += d.store.rawQueuedEver() - before
 	head, err := d.store.RawHead(d.ctx)
 	require.NoError(d.t, err)
 	return head

@@ -9,6 +9,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -221,8 +223,45 @@ func (d *deliverHarness) requireEveryDeliveryAccountedFor() {
 		return
 	}
 	pending := len(d.store.deliveryRows()) + d.store.rawOutboxRows()
-	require.Equal(d.t, d.ledger.Enqueued+d.rawQueued, d.ledger.Delivered+d.ledger.GaveUpTotal()+pending,
-		"queued %d and %d raw, delivered %d, ended %v, still queued %d", d.ledger.Enqueued, d.rawQueued, d.ledger.Delivered, d.ledger.GaveUp, pending)
+	ingest := d.ingestRuns()
+	require.Equal(d.t, d.ledger.Enqueued+ingest.enqueued+d.rawQueued, d.ledger.Delivered+ingest.delivered+d.ledger.GaveUpTotal()+ingest.gaveUp+pending,
+		"queued %d, %d at ingest and %d raw, delivered %d and %d at ingest, ended %v and %d at ingest, still queued %d",
+		d.ledger.Enqueued, ingest.enqueued, d.rawQueued, d.ledger.Delivered, ingest.delivered, d.ledger.GaveUp, ingest.gaveUp, pending)
+}
+
+// ingestTally is what the runs inside webhook requests reported.
+type ingestTally struct{ runs, enqueued, claimed, delivered, gaveUp int }
+
+var ingestRunField = regexp.MustCompile(`\b(enqueued|claimed|delivered|gave_up)=(\d+)`)
+
+// ingestRuns adds up the summary lines of the runs at ingest. A webhook
+// request answers only stored, so its log line is the run's only report.
+func (d *deliverHarness) ingestRuns() ingestTally {
+	return ingestRunsIn(d.logs.String())
+}
+
+func ingestRunsIn(logs string) ingestTally {
+	var tally ingestTally
+	for line := range strings.Lines(logs) {
+		if !strings.Contains(line, "deliveries run at ingest") {
+			continue
+		}
+		tally.runs++
+		for _, m := range ingestRunField.FindAllStringSubmatch(line, -1) {
+			n, _ := strconv.Atoi(m[2])
+			switch m[1] {
+			case "enqueued":
+				tally.enqueued += n
+			case "claimed":
+				tally.claimed += n
+			case "delivered":
+				tally.delivered += n
+			case "gave_up":
+				tally.gaveUp += n
+			}
+		}
+	}
+	return tally
 }
 
 func (d *deliverHarness) deliverDueWith(ctx context.Context) faucet.DeliverResult {

@@ -62,6 +62,7 @@ type fakeStore struct {
 	rawLastID     int64
 	rawReceivedAt time.Time
 	rawOutbox     map[fakeRawOutboxKey]*fakeRawOutbox
+	rawQueued     int
 	rawGaps       map[fakeRawGapKey]*fakeGap
 	rawLeases     map[faucet.RawLeaseID]*fakeRawLease
 }

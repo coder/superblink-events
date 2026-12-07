@@ -3,7 +3,10 @@ import { samples } from './payloads';
 import { expect, newDeliveryId, type Faucet, type ReceivedRequest, type Receiver, type Reply } from './support';
 import { EVENT, newMarker, newSecret, repoOf, subscribed, type Params } from './subscriptions';
 
-const HANDSHAKE_ENV = { FAUCET_WEBHOOK_KEY: randomBytes(32).toString('base64'), FAUCET_WEBHOOK_CALLBACK_VERIFICATION: 'handshake' };
+// SENDING_ENV is webhook delivery as the binary starts by default: the webhook request sends what an event queued before it
+// answers GitHub. HANDSHAKE_ENV turns that off, so that the tests of /cron/deliver count every send in its replies.
+const SENDING_ENV = { FAUCET_WEBHOOK_KEY: randomBytes(32).toString('base64'), FAUCET_WEBHOOK_CALLBACK_VERIFICATION: 'handshake' };
+const HANDSHAKE_ENV = { ...SENDING_ENV, FAUCET_WEBHOOK_SEND_ON_INGEST: 'false' };
 const run = samples['workflow_run.completed'];
 
 export const MESSAGE_ID = /^msg_[A-Za-z0-9_-]{22}$/;
@@ -28,14 +31,21 @@ export async function endpoint(receiver: Receiver, behavior: string): Promise<En
   return { id, token, secret, url: receiver.callback(behavior, id, { query: `token=${token}` }) };
 }
 
-// withDeliveryFaucet starts a faucet that verifies callbacks by the handshake and reaches the receiver on loopback.
-// opts.browserLogin turns on its browser login, as withFaucet's does, for a test that needs the person.
+// withDeliveryFaucet starts a faucet that verifies callbacks by the handshake, reaches the receiver on loopback and sends
+// only from /cron/deliver. opts.browserLogin turns on its browser login, as withFaucet's does, for a test that needs the
+// person.
 export function withDeliveryFaucet<T>(
   faucet: Faucet,
   fn: (started: Faucet, output: () => string) => Promise<T>,
   opts: { browserLogin?: boolean } = {},
 ): Promise<T> {
   return faucet.withFaucet(HANDSHAKE_ENV, fn, { e2eBuild: true, ...opts });
+}
+
+// withSendingFaucet starts the faucet of withDeliveryFaucet with FAUCET_WEBHOOK_SEND_ON_INGEST unset, so that the webhook
+// request sends what an event queued before it answers.
+export function withSendingFaucet<T>(faucet: Faucet, fn: (started: Faucet, output: () => string) => Promise<T>): Promise<T> {
+  return faucet.withFaucet(SENDING_ENV, fn, { e2eBuild: true });
 }
 
 export function paramsFor(repoId: number, at: Endpoint, args: Record<string, unknown> = {}, name: string = EVENT): Params {

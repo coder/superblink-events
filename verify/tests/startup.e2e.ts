@@ -108,6 +108,7 @@ describe('startup configuration', () => {
     ['the handshake with FAUCET_WEBHOOK_ALLOWED_ORIGINS', { ...webhook, FAUCET_WEBHOOK_CALLBACK_VERIFICATION: 'handshake' }, 'FAUCET_WEBHOOK_ALLOWED_ORIGINS must not be set when FAUCET_WEBHOOK_CALLBACK_VERIFICATION is handshake\n'],
     ['the allowlist named without origins', { FAUCET_WEBHOOK_KEY: KEY_32, FAUCET_WEBHOOK_CALLBACK_VERIFICATION: 'allowlist' }, 'webhook delivery needs FAUCET_WEBHOOK_ALLOWED_ORIGINS\n'],
     ['a callback verification that does not exist', { ...webhook, FAUCET_WEBHOOK_CALLBACK_VERIFICATION: VERIFY_UNKNOWN }, 'FAUCET_WEBHOOK_CALLBACK_VERIFICATION must be allowlist or handshake\n'],
+    ['a send on ingest that is neither true nor false', { ...webhook, FAUCET_WEBHOOK_SEND_ON_INGEST: VERIFY_UNKNOWN }, 'FAUCET_WEBHOOK_SEND_ON_INGEST must be true or false\n'],
   ];
   const cases: { name: string; env: Record<string, string>; message: string }[] = [
     {

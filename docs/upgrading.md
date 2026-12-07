@@ -2,6 +2,15 @@
 
 The server applies every schema change at start (on Vercel, in production only, see [deploy.md](deploy.md#previews-are-off-on-purpose)). This page lists what else an upgrade asks of you.
 
+## To sends inside the webhook request
+
+The GitHub webhook request that stores an event now sends the deliveries that the event queued before it answers, so a subscriber no longer waits for `/cron/deliver` (see [webhooks.md](webhooks.md#latency)). It needs no migration.
+
+- **It is on by default.** `FAUCET_WEBHOOK_SEND_ON_INGEST=false` turns it off. A host that embeds Superblink Events gets it only with `WebhookDeps.SendOnIngest`.
+- **GitHub's answer waits for the sends,** up to 8 seconds after the request arrived, and the request holds its function that long on Vercel.
+- **`/cron/deliver` counts less.** Its `enqueued`, `claimed` and `delivered` leave out what the webhook requests sent. Each of those requests logs a `deliveries run at ingest` line with the same fields.
+- **A rolling deploy:** an instance of the build before sends nothing in the webhook request, so the events that it stores wait for `/cron/deliver` as before.
+
 ## To a gap for each lost delivery (migration `000021_lost_gaps`)
 
 This came in [#98](https://github.com/coder/superblink-events/pull/98). A delivery that ended without its subscriber getting the event used to end in silence for a typed subscription, and for a raw one on a `413`, its last attempt or the end of its window. Now each such give-up owes the subscription a `gap` control message (see [webhooks.md](webhooks.md#control-messages)).
