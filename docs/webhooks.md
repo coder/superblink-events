@@ -61,7 +61,7 @@ A renewal keeps the subscription's read position and ignores any `cursor` it car
 | Value | In lastError | In data.reason | Meaning |
 | --- | --- | --- | --- |
 | `connection_refused` | yes | yes | The connection failed: the port refused it, the name did not resolve, or the address is not public. |
-| `timeout` | yes | yes | No answer within 5 seconds. |
+| `timeout` | yes | yes | No answer within 8 seconds to a handshake, or 5 seconds to a delivery. |
 | `tls_error` | yes | yes | The TLS handshake or the certificate check failed. |
 | `http_4xx` | yes | yes | A 4xx answer. For a delivery, also any other answer that is not 2xx, 5xx, `410` or `413`, such as a redirect. |
 | `http_5xx` | yes | yes | A 5xx answer. For a delivery, also a response that declares a body over 64 KiB or has headers over 16 KiB. A delivery closes the body unread, so only a declared length counts. |
@@ -149,6 +149,6 @@ In `handshake` mode, an `events/subscribe`, a renewal included, makes Superblink
 {"type": "verification", "challenge": "<nonce>"}
 ```
 
-The endpoint must verify the signature and answer `2xx` within 5 seconds, with `{"challenge": "<nonce>"}`. Any other answer fails the subscribe with `CallbackEndpointError` and stores nothing. Each instance remembers a success for that login and URL for 10 minutes, in its memory. A renewal that reaches another instance, or one that started since, sends the challenge again, so on many short-lived instances, as on Vercel, expect a handshake on most renewals.
+The endpoint must verify the signature and answer `2xx` within 8 seconds, with `{"challenge": "<nonce>"}`. Any other answer fails the subscribe with `CallbackEndpointError` and stores nothing. Each instance remembers a success for that login and URL for 10 minutes, in its memory. A renewal that reaches another instance, or one that started since, sends the challenge again, so on many short-lived instances, as on Vercel, expect a handshake on most renewals.
 
 Each instance limits handshakes with two token buckets. Each login has one per destination: 5 at once, then one every 12 seconds. Each destination has one for all logins: 60 at once, then one a second. An endpoint that answers correctly gives the tokens back. The buckets are per instance, so N instances allow N times as many. A call over a limit gets `ResourceExhausted` with `data.limit` `callbackVerifications` and stores nothing. If a public endpoint can front an internal service, prefer `allowlist` mode. See [security.md](security.md#callback-urls) for how Superblink Events guards callback URLs.
