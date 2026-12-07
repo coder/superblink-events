@@ -133,3 +133,26 @@ func TestLoadConfigWebhookCallbackVerification(t *testing.T) {
 	require.Error(t, err)
 	require.Nil(t, cfg.webhook)
 }
+
+func TestLoadConfigWebhookSendOnIngest(t *testing.T) {
+	t.Parallel()
+
+	key := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0xA5}, 32))
+	load := func(value string) (config, error) {
+		return loadHandshakeConfig(t, map[string]string{envWebhookKey: key, envWebhookVerify: verifyHandshake, envWebhookSendOnIngest: value})
+	}
+	for value, want := range map[string]bool{"": true, "true": true, "false": false} {
+		cfg, err := load(value)
+		require.NoError(t, err, "%q", value)
+		require.Equal(t, want, cfg.webhook.SendOnIngest, "%q", value)
+	}
+	for _, value := range []string{"yes", "TRUE", "0", "off", "sometimes-7c1f4e"} {
+		_, err := load(value)
+		require.ErrorContains(t, err, envWebhookSendOnIngest+" must be true or false", "%q refuses to start", value)
+		if len(value) >= 8 {
+			require.NotContains(t, err.Error(), value, "the error names the variable, never the value")
+		}
+	}
+	_, err := loadHandshakeConfig(t, map[string]string{envWebhookSendOnIngest: "sometimes"})
+	require.ErrorContains(t, err, envWebhookSendOnIngest, "a typo refuses to start with webhook delivery off too")
+}

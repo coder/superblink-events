@@ -47,8 +47,8 @@ const (
 	// maxEventBodyBytes is the largest body that faucet sends, the delivery
 	// profile of SEP-3415.
 	maxEventBodyBytes = 256 << 10
-	// finishTimeout lets an attempt that has ended record its result even when
-	// the run's context is done.
+	// finishTimeout bounds the record of an attempt's result. A scheduled run
+	// records it even when the run's context is done.
 	finishTimeout    = 5 * time.Second
 	deliveryAgent    = "superblink-events-webhook"
 	messageIDPrefix  = "msg_"
@@ -84,7 +84,9 @@ type webhookBody struct {
 // service's guarded client, and records how each attempt ended. Hosts call it
 // on a schedule, for example every minute from a cron route, and a call
 // finishes inside the deadline of ctx: it starts no attempt with less than 10
-// seconds left.
+// seconds left. With WebhookDeps.SendOnIngest the webhook handler sends most
+// deliveries before DeliverDue sees them, and DeliverDue sends the retries,
+// what the handler had no time or attempts for, and the gaps.
 //
 // A subscription gets only the events of the repository it was granted, of its
 // event type, that match its sha, pr and field filter arguments, and only while
@@ -132,8 +134,9 @@ type webhookBody struct {
 // at a time, for deliveries and gaps alike, so one endpoint that stalls cannot
 // hold up the others. WebhookDeps.MaxWorkersPerOrigin changes the number.
 //
-// Calls may overlap, in one process or in several. A claim gives an attempt to
-// one caller for 30 seconds, and a caller whose claim lapsed records nothing.
+// Calls may overlap, in one process or in several, and with the sends of the
+// webhook handler. A claim gives an attempt to one caller for 30 seconds, and
+// a caller whose claim lapsed records nothing.
 // A call that dies between a claim and its result leaves the delivery to the
 // next call after the lease, and the attempt counts.
 //
@@ -154,7 +157,7 @@ func (s *Service) DeliverDue(ctx context.Context) (DeliverResult, error) {
 	if s.webhook == nil {
 		return DeliverResult{}, ErrNoWebhook
 	}
-	run := &deliveryRun{svc: s, wh: s.webhook, result: DeliverResult{GaveUp: map[GiveUpReason]int{}}, gate: endpointGate{limit: s.webhook.workersPerOrigin}}
+	run := s.newRun(scheduledRun)
 	if err := run.enqueue(ctx); err != nil {
 		return run.result, cmp.Or(run.scanErr, run.unlessEnded(ctx, err))
 	}
@@ -163,22 +166,48 @@ func (s *Service) DeliverDue(ctx context.Context) (DeliverResult, error) {
 	}
 	run.sweepPreviousSecrets(ctx)
 	err := cmp.Or(run.scanErr, run.send(ctx))
-	res := run.result
-	logger := s.logger.Debug
+	run.logResult(ctx, s.logger, "deliveries run")
+	return run.result, err
+}
+
+func (s *Service) newRun(limits runLimits) *deliveryRun {
+	return &deliveryRun{svc: s, wh: s.webhook, limits: limits, result: DeliverResult{GaveUp: map[GiveUpReason]int{}}, gate: endpointGate{limit: s.webhook.workersPerOrigin}}
+}
+
+// logResult logs one summary line of the run, at Info when it did something.
+func (r *deliveryRun) logResult(ctx context.Context, logger slog.Logger, msg string) {
+	res := r.result
+	log := logger.Debug
 	if res.Claimed > 0 || res.Enqueued > 0 || res.GaveUpTotal() > 0 {
-		logger = s.logger.Info
+		log = logger.Info
 	}
-	logger(ctx, "deliveries run",
+	log(ctx, msg,
 		slog.F("enqueued", res.Enqueued), slog.F("gaps", res.Gaps), slog.F("gaps_sent", res.GapsSent), slog.F("gaps_failed", res.GapsFailed), slog.F("gaps_lapsed", res.GapsLapsed),
 		slog.F("claimed", res.Claimed), slog.F("sent", res.Sent),
 		slog.F("delivered", res.Delivered), slog.F("retried", res.Retried), slog.F("gave_up", res.GaveUpTotal()),
 		slog.F("superseded", res.Superseded), slog.F("incomplete", res.Incomplete))
-	return res, err
+}
+
+// runLimits bound one delivery run.
+type runLimits struct {
+	claims, workers int           // most attempts the run takes, and how many at once
+	scanBatches     int           // most batches of maxScanTargetsPerBatch subscriptions it reads
+	startRead       time.Duration // least time left on the deadline to start a subscription's read
+	startSend       time.Duration // least time left to start an attempt
+	upkeep          bool          // also sends owed gaps, ends deliveries of expired subscriptions, clears expired previous secrets
+	finishLate      bool          // records the result of an attempt that ended for up to finishTimeout, also past the deadline
+}
+
+// scheduledRun is the run of DeliverDue.
+var scheduledRun = runLimits{
+	claims: maxClaimsPerRun, workers: deliverWorkers, scanBatches: maxScanBatches,
+	startRead: 2 * minTimeToStart, startSend: minTimeToStart, upkeep: true, finishLate: true,
 }
 
 type deliveryRun struct {
-	svc *Service
-	wh  *webhookState
+	svc    *Service
+	wh     *webhookState
+	limits runLimits
 
 	mu     sync.Mutex
 	result DeliverResult
@@ -333,7 +362,7 @@ func (r *deliveryRun) unlessEnded(ctx context.Context, err error) error {
 
 // enqueue reads the events of the subscriptions that have some, in batches
 // that start with the ones furthest behind. It leaves the sends the time they
-// need: it starts no subscription with less than twice minTimeToStart left.
+// need: it starts no subscription with less than the run's startRead left.
 // The reads of one principal's subscriptions share scanTimeout, so no
 // principal can take the run from the others, and a later batch passes over
 // the principals that used it up. A subscription that the run did not read to
@@ -343,7 +372,7 @@ func (r *deliveryRun) enqueue(ctx context.Context) error {
 	unfinished := map[SubscriptionKeyHash]bool{}
 	spent := map[string]time.Duration{}
 	var spentUp []string
-	for range maxScanBatches {
+	for range r.limits.scanBatches {
 		now := s.clock.Now()
 		targets, err := s.store.ScanTargets(ctx, now, MaxPendingDeliveries, maxScanTargetsPerBatch, spentUp...)
 		if err != nil {
@@ -353,7 +382,7 @@ func (r *deliveryRun) enqueue(ctx context.Context) error {
 			if unfinished[target.KeyHash] {
 				continue
 			}
-			if ctx.Err() != nil || r.outOfTimeFor(ctx, 2*minTimeToStart) {
+			if ctx.Err() != nil || r.outOfTimeFor(ctx, r.limits.startRead) {
 				r.add(func(res *DeliverResult) { res.Incomplete = true })
 				return nil
 			}
@@ -608,7 +637,7 @@ func (r *deliveryRun) sendGap(ctx context.Context, kind gapKind, claim GapClaim)
 		r.add(func(res *DeliverResult) { res.GapsFailed++ })
 		return r.failGap(ctx, kind, claim.Ref, logger, next)
 	}
-	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finishTimeout)
+	finishCtx, cancel := r.finishContext(ctx)
 	defer cancel()
 	if err := kind.finish(finishCtx, claim.Ref); err != nil {
 		return xerrors.Errorf("record the end of a %s: %w", kind.noun, err)
@@ -632,7 +661,7 @@ func (r *deliveryRun) sendGap(ctx context.Context, kind gapKind, claim GapClaim)
 // endpoint did not take, and counts and logs a lapse. A store that refuses it,
 // because another run claimed the gap since or the gap ended, changes nothing.
 func (r *deliveryRun) failGap(ctx context.Context, kind gapKind, ref GapRef, logger slog.Logger, f GapFailure) error {
-	failCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finishTimeout)
+	failCtx, cancel := r.finishContext(ctx)
 	defer cancel()
 	recorded, err := kind.fail(failCtx, ref, f)
 	if err != nil {
@@ -696,8 +725,12 @@ func (r *deliveryRun) sweepPreviousSecrets(ctx context.Context) {
 
 func (r *deliveryRun) send(ctx context.Context) error {
 	var (
-		wg       sync.WaitGroup
-		reserved atomic.Int64
+		wg sync.WaitGroup
+		// countMu makes the check of the claims left, the claim and its count
+		// one step, so a claim that found nothing never holds a place that
+		// another worker needs. It is taken before claimMu, never inside it.
+		countMu  sync.Mutex
+		claimed  int
 		stopped  atomic.Bool
 		errMu    sync.Mutex
 		firstErr error
@@ -710,11 +743,13 @@ func (r *deliveryRun) send(ctx context.Context) error {
 		}
 		stopped.Store(true)
 	}
-	for range deliverWorkers {
+	for range r.limits.workers {
 		wg.Go(func() {
-			if err := r.sendGaps(ctx); err != nil {
-				fail(err)
-				return
+			if r.limits.upkeep {
+				if err := r.sendGaps(ctx); err != nil {
+					fail(err)
+					return
+				}
 			}
 			kinds := r.claimKinds()
 			for !stopped.Load() {
@@ -722,17 +757,22 @@ func (r *deliveryRun) send(ctx context.Context) error {
 					r.add(func(res *DeliverResult) { res.Incomplete = true })
 					return
 				}
-				if reserved.Add(1) > maxClaimsPerRun {
+				countMu.Lock()
+				if claimed >= r.limits.claims {
+					countMu.Unlock()
 					r.add(func(res *DeliverResult) { res.Incomplete = true })
 					return
 				}
 				o, ok, err := claimNext(ctx, kinds)
+				if ok {
+					claimed++
+				}
+				countMu.Unlock()
 				if err != nil {
 					fail(err)
 					return
 				}
 				if !ok {
-					reserved.Add(-1)
 					return
 				}
 				// A worker asks the other kind first after each claim, so
@@ -754,8 +794,18 @@ func (r *deliveryRun) send(ctx context.Context) error {
 	return firstErr
 }
 
+// finishContext is the context that records the result of an attempt that
+// ended. A run that may finish late records it even when its own context is
+// done.
+func (r *deliveryRun) finishContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if r.limits.finishLate {
+		ctx = context.WithoutCancel(ctx)
+	}
+	return context.WithTimeout(ctx, finishTimeout)
+}
+
 func (r *deliveryRun) outOfTime(ctx context.Context) bool {
-	return r.outOfTimeFor(ctx, minTimeToStart)
+	return r.outOfTimeFor(ctx, r.limits.startSend)
 }
 
 func (r *deliveryRun) outOfTimeFor(ctx context.Context, least time.Duration) bool {
@@ -846,7 +896,7 @@ func (r *deliveryRun) attempt(ctx context.Context, o outbound) error {
 		out.finish.Gap = true
 	}
 
-	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finishTimeout)
+	finishCtx, cancel := r.finishContext(ctx)
 	defer cancel()
 	res, err := o.finish(finishCtx, o.ref, s.clock.Now(), out.finish)
 	if err != nil {

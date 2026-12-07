@@ -84,6 +84,16 @@ func TestDocsStateTheNumbersThatTheConstantsGive(t *testing.T) {
 		{"docs/webhooks.md", "answer `2xx` within %d seconds", []any{seconds(callbackRequestTimeout)}},
 		{"docs/webhooks.md", "Each login has one per destination: %d at once, then one %s", []any{handshakeLoginBurst, refillText(handshakeLoginRefill)}},
 		{"docs/webhooks.md", "Each destination has one for all logins: %d at once, then one %s", []any{handshakeHostBurst, refillText(handshakeHostRefill)}},
+		{"docs/webhooks.md", "That send has a deadline %d seconds after the request arrived", []any{seconds(ingestRunTimeout)}},
+		{"docs/webhooks.md", "starts a read or an attempt only while %d of those seconds are left, so in the first %s of the request", []any{seconds(ingestTimeToStart), spanText(ingestRunTimeout - ingestTimeToStart)}},
+		{"docs/webhooks.md", "an attempt's request takes at most %d seconds", []any{seconds(callbackRequestTimeout + time.Second)}},
+		{"docs/webhooks.md", "It makes at most %d attempts", []any{maxIngestClaims}},
+		{"docs/webhooks.md", "the deliveries past the first %d", []any{maxIngestClaims}},
+		{"docs/webhooks.md", "A claim leases a delivery for %d seconds", []any{seconds(DeliveryLease)}},
+		{"docs/webhooks.md", "GitHub's answer waits for the sends, up to %d seconds after the request arrived", []any{seconds(ingestRunTimeout)}},
+		{"README.md", "the deliveries past its first %d", []any{maxIngestClaims}},
+		{"docs/deploy.md", "and lasts as long as those sends, up to %d seconds", []any{seconds(ingestRunTimeout)}},
+		{"docs/upgrading.md", "GitHub's answer waits for the sends,** up to %d seconds after the request arrived", []any{seconds(ingestRunTimeout)}},
 		{"docs/diagrams/source.html", "waits up to %d s<", []any{maxWaitSeconds}},
 		{"docs/diagrams/source.html", ">within %d min<", []any{minutes(maxSubscriptionTTL)}},
 	} {
@@ -103,6 +113,15 @@ func requireDocSays(t *testing.T, file, doc, format string, args ...any) {
 	require.NotEmpty(t, lead, "a pin starts with words")
 	require.True(t, strings.Contains(doc, phrase), "%s does not say %q", file, phrase)
 	require.Equal(t, strings.Count(doc, lead), strings.Count(doc, phrase), "%s: every %q must go on as %q", file, lead, phrase)
+}
+
+// spanText writes a span as docs/webhooks.md does: "second" for one, and
+// "<n> seconds" for more.
+func spanText(d time.Duration) string {
+	if d == time.Second {
+		return "second"
+	}
+	return fmt.Sprintf("%d seconds", int(d/time.Second))
 }
 
 // retrySchedule writes the waits as docs/webhooks.md does, one unit per run

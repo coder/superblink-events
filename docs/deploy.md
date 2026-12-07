@@ -10,7 +10,7 @@ Superblink Events is one Go binary plus Postgres 13 or newer. This repository de
 
 ## Vercel
 
-[`vercel.json`](../vercel.json) deploys `cmd/faucet` as a Vercel Go service with a 90 second request limit (a wait lasts up to 50 seconds), and schedules the three cron routes. The every-minute `/cron/deliver` needs the Pro plan. Vercel runs crons on production deployments only, and sends `Authorization: Bearer $CRON_SECRET`.
+[`vercel.json`](../vercel.json) deploys `cmd/faucet` as a Vercel Go service with a 90 second request limit (a wait lasts up to 50 seconds), and schedules the three cron routes. The every-minute `/cron/deliver` needs the Pro plan. The GitHub webhook request sends most webhook deliveries itself before it answers, and lasts as long as those sends, up to 8 seconds; `/cron/deliver` sends the retries and what that request left (see [webhooks.md](webhooks.md#latency)). Vercel runs crons on production deployments only, and sends `Authorization: Bearer $CRON_SECRET`.
 
 ### Previews are off, on purpose
 

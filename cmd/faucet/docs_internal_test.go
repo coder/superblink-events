@@ -25,6 +25,9 @@ func TestDocsStateTheNumbersThatTheConstantsGive(t *testing.T) {
 		{"docs/deploy.md", "per million rows per scan, and stops after %d seconds", []any{cronSeconds}},
 		{"docs/redelivery.md", "half of its %d seconds reading the list", []any{cronSeconds}},
 		{"docs/redelivery.md", "The cron route stops a run after %d seconds", []any{cronSeconds}},
+		{"docs/webhooks.md", "`" + envWebhookSendOnIngest + "=%s` to answer GitHub without that wait", []any{sendOnIngestOff}},
+		{"README.md", "With `" + envWebhookSendOnIngest + "=%s` it sends them all", []any{sendOnIngestOff}},
+		{"docs/upgrading.md", "`" + envWebhookSendOnIngest + "=%s` turns it off", []any{sendOnIngestOff}},
 	} {
 		doc, err := os.ReadFile(filepath.Join("..", "..", filepath.FromSlash(p.file)))
 		require.NoError(t, err)
