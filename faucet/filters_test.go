@@ -573,7 +573,7 @@ func TestTheWaitRefusesAnAuthorAssociationThatGitHubNeverSends(t *testing.T) {
 // gitHubLogin is the form of a GitHub login: that of an owner
 // (faucet/internal/githubapi), and the [bot] that ends the login of an app's
 // bot.
-const gitHubLogin = `^[A-Za-z0-9][A-Za-z0-9_-]{0,38}(\[bot\])?$`
+const gitHubLogin = `^[A-Za-z0-9][A-Za-z0-9_-]{0,38}(\[[Bb][Oo][Tt]\])?$`
 
 func TestAnAuthorLoginFilterMatchesTheLoginThatOpenedThePullRequestInAnyCase(t *testing.T) {
 	t.Parallel()
@@ -591,6 +591,7 @@ func TestAnAuthorLoginFilterMatchesTheLoginThatOpenedThePullRequestInAnyCase(t *
 	require.Equal(t, []string{byCodertocat.DeliveryID}, login("codertocat"), "Codertocat sent all three, and only the author counts")
 	require.Equal(t, []string{byMonalisa.DeliveryID}, login("MonaLisa"))
 	require.Equal(t, []string{byTheBot.DeliveryID}, login("Dependabot[bot]"))
+	require.Equal(t, []string{byTheBot.DeliveryID}, login("DEPENDABOT[BOT]"), "the [bot] of a login matches in any case too")
 	require.Equal(t, []string{byCodertocat.DeliveryID, byMonalisa.DeliveryID, byTheBot.DeliveryID}, login("CODERTOCAT", "monalisa", "dependabot[bot]"))
 	require.Empty(t, login("dependabot"), "the login of an app's bot ends in [bot]")
 	require.Empty(t, login("codertocat-fan", "mona"), "a login matches whole")

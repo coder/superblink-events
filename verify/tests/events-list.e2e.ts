@@ -26,7 +26,7 @@ const fieldFilters: Record<string, string[]> = {
 const GITHUB_AUTHOR_ASSOCIATIONS = ['COLLABORATOR', 'CONTRIBUTOR', 'FIRST_TIMER', 'FIRST_TIME_CONTRIBUTOR', 'MANNEQUIN', 'MEMBER', 'NONE', 'OWNER'];
 // GITHUB_LOGIN is the form of a GitHub login: that of an owner, and the [bot] that ends the login of an app's bot. The
 // author_login filter takes only it.
-const GITHUB_LOGIN = '^[A-Za-z0-9][A-Za-z0-9_-]{0,38}(\\[bot\\])?$';
+const GITHUB_LOGIN = '^[A-Za-z0-9][A-Za-z0-9_-]{0,38}(\\[[Bb][Oo][Tt]\\])?$';
 const FILTER_ITEMS: Record<string, object> = {
   author_association: { type: 'string', enum: GITHUB_AUTHOR_ASSOCIATIONS },
   author_login: { type: 'string', pattern: GITHUB_LOGIN },

@@ -291,10 +291,11 @@ var fieldFilters = []fieldFilter{
 }
 
 // loginPattern is the form of a GitHub login: that of an owner, and the [bot]
-// that ends the login of an app's bot. It is looser than the rule GitHub
+// that ends the login of an app's bot, in any case as the rest of a login is
+// matched. It is looser than the rule GitHub
 // documents for a new username, so that no login GitHub gave, such as an old
 // one or one of an enterprise's managed users, is refused.
-const loginPattern = `^[A-Za-z0-9][A-Za-z0-9_-]{0,38}(\[bot\])?$`
+const loginPattern = `^[A-Za-z0-9][A-Za-z0-9_-]{0,38}(\[[Bb][Oo][Tt]\])?$`
 
 // authorAssociations are the values of author_association that GitHub
 // documents: the author-association schema of its REST API description
