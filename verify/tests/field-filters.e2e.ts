@@ -14,7 +14,7 @@ interface Polled {
 
 interface Payload {
   workflow_run: Record<string, unknown>;
-  pull_request: { base: Record<string, unknown>; head: Record<string, unknown> };
+  pull_request: { base: Record<string, unknown>; head: Record<string, unknown>; user: Record<string, unknown> };
   review: Record<string, unknown>;
   comment: Record<string, unknown>;
 }
@@ -44,6 +44,17 @@ function runFromFork(payload: Payload): Payload {
 function pullRequestFrom(payload: Payload, repo: object | null): Payload {
   payload.pull_request.head.repo = repo;
   return payload;
+}
+
+// Codertocat opened and sent the recorded pull request. openedBy edits a sample so that login opened it, and Codertocat
+// stays its sender.
+function openedBy(payload: Payload, login: string): Payload {
+  payload.pull_request.user.login = login;
+  return payload;
+}
+
+function pullRequestBy(name: string, repoId: number, login: string): Payload {
+  return openedBy(recorded(name, repoId) as Payload, login);
 }
 
 // The recorded review and comment are by the repository's OWNER. review and comment edit a sample so that GitHub
@@ -122,6 +133,21 @@ const USE_CASES: Record<string, UseCase> = {
     },
     seen: (data) => `${String(data.state)} by ${String(data.author_association)}`,
     matched: ['approved by MEMBER', 'dismissed by MEMBER'],
+  },
+  'pull requests by their authors': {
+    family: 'pr.activity',
+    args: { author_login: ['codertocat', 'Dependabot[bot]'] },
+    store: async (faucet, repoId) => {
+      const opened = await store(faucet, 'pull_request', recorded('pull_request_opened', repoId));
+      await store(faucet, 'pull_request', pullRequestBy('pull_request_labeled', repoId, 'monalisa'));
+      await store(faucet, 'pull_request', pullRequestBy('pull_request_opened', repoId, 'codertocat-fan'));
+      const pushed = await store(faucet, 'pull_request', pullRequestBy('pull_request_synchronize', repoId, 'dependabot[bot]'));
+      await store(faucet, 'pull_request', pullRequestBy('pull_request_opened', repoId, 'dependabot'));
+      await store(faucet, 'workflow_run', run(repoId, 'main', 'failure'));
+      return [opened, pushed];
+    },
+    seen: (data) => `${String(data.action)} of ${String(data.author_login)}, sent by ${String(data.sender_login)}`,
+    matched: ['opened of Codertocat, sent by Codertocat', 'synchronize of dependabot[bot], sent by Codertocat'],
   },
 };
 
@@ -235,6 +261,12 @@ describe('field filters', () => {
       ['ci.runs', { head_branch: 'main' }],
       ['ci.runs', { author_association: ['MEMBER'] }],
       ['pr.reviews', { author_association: ['member'] }],
+      ['ci.runs', { author_login: ['Codertocat'] }],
+      ['pr.reviews', { author_login: ['Codertocat'] }],
+      ['pr.activity', { author_login: ['-bad'] }],
+      ['pr.activity', { author_login: ['a b'] }],
+      ['pr.activity', { author_login: ['x[bot]y'] }],
+      ['pr.activity', { author_login: ['a'.repeat(40)] }],
     ] as const) {
       const label = `${name} ${JSON.stringify(args)}`;
       const polledReply = await poll(faucet, name, { repo, ...args }, { cursor: 'v2.0' });
@@ -286,5 +318,41 @@ describe('field filters', () => {
     const lowercase = await faucet.waitForEvents({ repo, types: ['pr.reviews'], author_association: ['member'], cursor: idle.cursor, timeout_s: 1 });
     expect(lowercase.isError, 'GitHub writes the values in capitals, so member is refused and does not match nothing').toBe(true);
     expect(lowercase.text).toContain('author_association');
+  });
+
+  test('an author_login filter matches the login that opened the pull request in any case, and takes only a GitHub login', async ({ faucet }) => {
+    const repoId = newRepoId();
+    const repo = repoOf(repoId);
+    const idle = await faucet.waitForEvents({ repo, types: ['pr.activity'], timeout_s: 1 });
+    await store(faucet, 'pull_request', recorded('pull_request_opened', repoId));
+    await store(faucet, 'pull_request', pullRequestBy('pull_request_opened', repoId, 'monalisa'));
+    await store(faucet, 'pull_request', pullRequestBy('pull_request_opened', repoId, 'dependabot[bot]'));
+
+    const authors = await faucet.waitForEvents({ repo, types: ['pr.activity'], author_login: ['CODERTOCAT', 'Dependabot[bot]'], cursor: idle.cursor, timeout_s: 5 });
+    expect(authors.isError).toBe(false);
+    expect(authors.events?.map((e) => `${String(e.data.author_login)} sent by ${String(e.data.sender_login)}`)).toEqual([
+      'Codertocat sent by Codertocat',
+      'dependabot[bot] sent by Codertocat',
+    ]);
+    const polledMona = await polled(faucet, 'pr.activity', { repo, author_login: ['MonaLisa'] }, { cursor: idle.cursor });
+    expect(polledMona.events.map((e) => e.data.author_login), 'Codertocat sent all three, and only the author counts').toEqual(['monalisa']);
+
+    const notALogin = await faucet.waitForEvents({ repo, types: ['pr.activity'], author_login: ['x[bot]y'], cursor: idle.cursor, timeout_s: 1 });
+    expect(notALogin.isError).toBe(true);
+    expect(notALogin.text).toContain('author_login');
+    const ofReviews = await faucet.waitForEvents({ repo, types: ['pr.reviews'], author_login: ['Codertocat'], cursor: idle.cursor, timeout_s: 1 });
+    expect(ofReviews.isError, 'a review names its author user_login').toBe(true);
+    expect(ofReviews.text).toContain('author_login is a filter of none of the names in types, only of pr.activity');
+  });
+
+  test('author logins that differ only in case, order or repeats address the same subscription', async ({ faucet }) => {
+    const repoId = newRepoId();
+    const marker = newMarker();
+    const params = subscribeParams(repoId, marker, { name: 'pr.activity' });
+    const first = await subscribed(faucet, { ...params, arguments: { repo: repoOf(repoId), author_login: ['ThomasK33', 'dependabot[bot]'] } });
+    const again = await subscribed(faucet, { ...params, arguments: { repo: repoOf(repoId), author_login: ['Dependabot[bot]', 'thomask33', 'THOMASK33'] } });
+
+    expect(again.id).toBe(first.id);
+    expect(await faucet.subscriptions(marker)).toHaveLength(1);
   });
 });

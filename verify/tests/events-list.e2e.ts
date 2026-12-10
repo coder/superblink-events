@@ -15,7 +15,7 @@ const fieldFilters: Record<string, string[]> = {
   'ci.jobs': ['conclusion'],
   'ci.checks': ['conclusion'],
   'ci.suites': ['conclusion'],
-  'pr.activity': ['author_association', 'base_branch', 'head_branch'],
+  'pr.activity': ['author_association', 'author_login', 'base_branch', 'head_branch'],
   'pr.reviews': ['author_association'],
   'pr.comments': ['author_association'],
   'pr.review_comments': ['author_association'],
@@ -24,6 +24,13 @@ const fieldFilters: Record<string, string[]> = {
 // GITHUB_AUTHOR_ASSOCIATIONS are the values of author-association in GitHub's REST API description
 // (github/rest-api-description). The author_association filter takes these only, and the other filters any string.
 const GITHUB_AUTHOR_ASSOCIATIONS = ['COLLABORATOR', 'CONTRIBUTOR', 'FIRST_TIMER', 'FIRST_TIME_CONTRIBUTOR', 'MANNEQUIN', 'MEMBER', 'NONE', 'OWNER'];
+// GITHUB_LOGIN is the form of a GitHub login: that of an owner, and the [bot] that ends the login of an app's bot. The
+// author_login filter takes only it.
+const GITHUB_LOGIN = '^[A-Za-z0-9][A-Za-z0-9_-]{0,38}(\\[[Bb][Oo][Tt]\\])?$';
+const FILTER_ITEMS: Record<string, object> = {
+  author_association: { type: 'string', enum: GITHUB_AUTHOR_ASSOCIATIONS },
+  author_login: { type: 'string', pattern: GITHUB_LOGIN },
+};
 const WEBHOOK_UNSUPPORTED = {
   code: -32026,
   message: 'webhook delivery is not supported by this server',
@@ -93,10 +100,13 @@ describe('events list', () => {
       );
       expect(Object.keys(event.payloadSchema.properties), `${event.name} filters fields of its data`).toEqual(expect.arrayContaining(filters));
       for (const filter of filters) {
-        const items = (event.inputSchema.properties[filter] as { items: { type: string; enum?: string[] } }).items;
-        expect(items, `${event.name} ${filter} items`).toEqual(
-          filter === 'author_association' ? { type: 'string', enum: GITHUB_AUTHOR_ASSOCIATIONS } : { type: 'string' },
-        );
+        const items = (event.inputSchema.properties[filter] as { items: { type: string; enum?: string[]; pattern?: string } }).items;
+        expect(items, `${event.name} ${filter} items`).toEqual(FILTER_ITEMS[filter] ?? { type: 'string' });
+      }
+      if (filters.includes('author_login')) {
+        const { description } = event.inputSchema.properties.author_login as { description: string };
+        expect(description, `${event.name} author_login names the account that opened the pull request`).toContain('opened the pull request');
+        expect(description, `${event.name} author_login is not a commit author`).toContain('not a commit author');
       }
       expect(event.inputSchema.required, `${event.name} names its target with repo, owner or all, so it requires none`).toBeUndefined();
       expect(event.payloadSchema.type, `${event.name} payloadSchema`).toBe('object');

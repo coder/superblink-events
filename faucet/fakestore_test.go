@@ -450,6 +450,9 @@ func passes(e faucet.Event, f faucet.FieldFilter) bool {
 	}
 	switch v := data[f.Field].(type) {
 	case string:
+		if f.IgnoreCase {
+			v = strings.ToLower(v)
+		}
 		return slices.Contains(f.Values, v)
 	case bool:
 		return slices.Contains(f.Values, strconv.FormatBool(v))

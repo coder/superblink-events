@@ -164,7 +164,7 @@ var families = []*family{
 		author:      "author_login",
 		githubEvent: "pull_request",
 		description: "Pull requests: every action of GitHub's pull_request event, for example opened, synchronize, labeled or closed.",
-		filters:     []string{"base_branch", "head_branch", "author_association"},
+		filters:     []string{"base_branch", "head_branch", "author_association", "author_login"},
 		properties: `{
     "merged": {"type": "boolean"},
     "merge_commit_sha": {"type": ["string", "null"], "description": "The merge commit, in closed events only. When the pull request closed unmerged it is the test-merge commit of GitHub or null, so it does not mean the pull request merged. Read merged."},
@@ -175,7 +175,7 @@ var families = []*family{
     "base_branch": {"type": "string", "description": "The branch that the pull request merges into."},
     "head_branch": {"type": "string", "description": "The branch that holds the changes."},
     "from_fork": {"type": "boolean", "description": "True when head_branch is a branch of another repository, a fork, or of a fork that was deleted. A head_branch filter never matches the event then."},
-    "author_login": {"type": "string", "description": "The account that opened the pull request."},
+    "author_login": {"type": "string", "description": "The login of the account that opened the pull request, as GitHub authenticated it, and not a commit author. A bot's login ends in [bot]."},
     "sender_login": {"type": "string", "description": "The account that made the change."},
     "sender_id": {"type": "integer", "description": "The GitHub user ID of sender_login."},
     "before": {"type": "string", "description": "In synchronize events, the head commit before the push."},
@@ -260,6 +260,12 @@ type fieldFilter struct {
 	// values, when set, are the only values that the filter takes, so a value
 	// that the field never holds is refused instead of matching nothing.
 	values []string
+	// pattern, when set, is the JSON Schema pattern that each value must
+	// match, for the same reason.
+	pattern string
+	// foldCase is set for a field whose values GitHub compares without regard
+	// to case, such as a login. The filter matches the field in any case.
+	foldCase bool
 }
 
 var fieldFilters = []fieldFilter{
@@ -275,7 +281,21 @@ var fieldFilters = []fieldFilter{
 		description: "Only events whose author_association is one of these. It cuts noise from accounts that have no tie to the repository, and it is not a permission check. An event stored before the field existed has no value, so it never matches.",
 		values:      authorAssociations,
 	},
+	{
+		name: "author_login",
+		description: "Only events whose author_login, the login of the account that opened the pull request as GitHub authenticated it, is one of these, compared without regard to case. " +
+			"It is not a commit author, whose name is git metadata that anyone can set. A bot's login ends in [bot]. An event stored without the field never matches.",
+		pattern:  loginPattern,
+		foldCase: true,
+	},
 }
+
+// loginPattern is the form of a GitHub login: that of an owner, and the [bot]
+// that ends the login of an app's bot, in any case as the rest of a login is
+// matched. It is looser than the rule GitHub
+// documents for a new username, so that no login GitHub gave, such as an old
+// one or one of an enterprise's managed users, is refused.
+const loginPattern = `^[A-Za-z0-9][A-Za-z0-9_-]{0,38}(\[[Bb][Oo][Tt]\])?$`
 
 // authorAssociations are the values of author_association that GitHub
 // documents: the author-association schema of its REST API description
@@ -302,17 +322,46 @@ type fieldArguments struct {
 	HeadBranch        []string `json:"head_branch,omitempty" jsonschema:"only events whose head_branch is one of these branches of the repository; a branch of a fork never matches"`
 	Conclusion        []string `json:"conclusion,omitempty" jsonschema:"only events whose conclusion is one of these, such as failure or timed_out"`
 	AuthorAssociation []string `json:"author_association,omitempty" jsonschema:"only events whose author_association, how GitHub relates the author to the repository, is one of these; a hint that cuts noise, not a permission check"`
+	AuthorLogin       []string `json:"author_login,omitempty" jsonschema:"only events whose author_login, the login of the account that opened the pull request as GitHub authenticated it, is one of these, compared without regard to case; not a commit author, whose name is git metadata that anyone can set; a bot's login ends in [bot]; an event stored without the field never matches"`
+}
+
+// lists are the lists of a by the name of their data field.
+func (a *fieldArguments) lists() map[string]*[]string {
+	return map[string]*[]string{
+		"base_branch": &a.BaseBranch, "head_branch": &a.HeadBranch, "conclusion": &a.Conclusion,
+		"author_association": &a.AuthorAssociation, "author_login": &a.AuthorLogin,
+	}
 }
 
 func (a fieldArguments) byName() map[string][]string {
-	return map[string][]string{"base_branch": a.BaseBranch, "head_branch": a.HeadBranch, "conclusion": a.Conclusion, "author_association": a.AuthorAssociation}
+	values := map[string][]string{}
+	for name, list := range a.lists() {
+		values[name] = *list
+	}
+	return values
 }
 
+// canonical is a with each list sorted and without repeats, and in lower case
+// for a filter that folds case, so arguments that ask for the same events are
+// spelled the same.
 func (a fieldArguments) canonical() fieldArguments {
-	return fieldArguments{
-		BaseBranch: sortedSet(a.BaseBranch), HeadBranch: sortedSet(a.HeadBranch), Conclusion: sortedSet(a.Conclusion),
-		AuthorAssociation: sortedSet(a.AuthorAssociation),
+	lists := a.lists()
+	for _, f := range fieldFilters {
+		values := *lists[f.name]
+		if f.foldCase {
+			values = lowerCase(values)
+		}
+		*lists[f.name] = sortedSet(values)
 	}
+	return a
+}
+
+func lowerCase(values []string) []string {
+	lower := make([]string, len(values))
+	for i, v := range values {
+		lower[i] = strings.ToLower(v)
+	}
+	return lower
 }
 
 // fieldFilters is the store's form of the arguments. typesOf gives the stored
@@ -325,7 +374,7 @@ func (a fieldArguments) fieldFilters(typesOf func(name string) []string) []Field
 			continue
 		}
 		types := typesOf(f.name)
-		out = append(out, FieldFilter{Field: f.name, Values: values[f.name], Types: types})
+		out = append(out, FieldFilter{Field: f.name, Values: values[f.name], Types: types, IgnoreCase: f.foldCase})
 		if f.requireFalse != "" {
 			out = append(out, FieldFilter{Field: f.requireFalse, Values: []string{"false"}, Types: types})
 		}
@@ -382,7 +431,7 @@ const maxListItems = 100
 // as the inputSchema holds a list argument to. A subscription stored before
 // the limit can hold more.
 func (a pollArguments) withinLimits() bool {
-	for _, list := range [][]string{a.Repos, a.Actions, a.BaseBranch, a.HeadBranch, a.Conclusion, a.AuthorAssociation} {
+	for _, list := range [][]string{a.Repos, a.Actions, a.BaseBranch, a.HeadBranch, a.Conclusion, a.AuthorAssociation, a.AuthorLogin} {
 		if len(list) > maxListItems {
 			return false
 		}
@@ -431,6 +480,9 @@ func argumentsSchema(f *family, actions, filters []string) json.RawMessage {
 		items := map[string]any{"type": "string"}
 		if filter.values != nil {
 			items["enum"] = filter.values
+		}
+		if filter.pattern != "" {
+			items["pattern"] = filter.pattern
 		}
 		properties[name] = map[string]any{
 			"type":        "array",

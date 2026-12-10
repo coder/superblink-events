@@ -51,8 +51,9 @@ WITH mark AS (
     AND (sqlc.arg(head_sha)::text = '' OR e.head_sha = sqlc.arg(head_sha)::text)
     AND (sqlc.arg(pr)::int = 0 OR sqlc.arg(pr)::int = ANY(e.prs))
     AND NOT EXISTS (
-      SELECT 1 FROM jsonb_to_recordset(sqlc.arg(fields)::text::jsonb) AS f(field text, matches text[], types text[])
-      WHERE e.type = ANY(f.types) AND NOT COALESCE(e.data ->> f.field = ANY(f.matches), false)
+      SELECT 1 FROM jsonb_to_recordset(sqlc.arg(fields)::text::jsonb) AS f(field text, matches text[], types text[], ignore_case boolean)
+      WHERE e.type = ANY(f.types)
+        AND NOT COALESCE(CASE WHEN f.ignore_case THEN lower(e.data ->> f.field) ELSE e.data ->> f.field END = ANY(f.matches), false)
     )
   ORDER BY e.id
   LIMIT sqlc.arg(row_limit)
@@ -103,8 +104,9 @@ WITH line AS (
     AND (sqlc.arg(head_sha)::text = '' OR e.head_sha = sqlc.arg(head_sha)::text)
     AND (sqlc.arg(pr)::int = 0 OR sqlc.arg(pr)::int = ANY(e.prs))
     AND NOT EXISTS (
-      SELECT 1 FROM jsonb_to_recordset(sqlc.arg(fields)::text::jsonb) AS f(field text, matches text[], types text[])
-      WHERE e.type = ANY(f.types) AND NOT COALESCE(e.data ->> f.field = ANY(f.matches), false)
+      SELECT 1 FROM jsonb_to_recordset(sqlc.arg(fields)::text::jsonb) AS f(field text, matches text[], types text[], ignore_case boolean)
+      WHERE e.type = ANY(f.types)
+        AND NOT COALESCE(CASE WHEN f.ignore_case THEN lower(e.data ->> f.field) ELSE e.data ->> f.field END = ANY(f.matches), false)
     )
   ORDER BY CASE sqlc.arg(target_kind)::text WHEN 'repo' THEN e.repo_seq WHEN 'owner' THEN e.owner_seq ELSE e.id END
   LIMIT sqlc.arg(row_limit)
