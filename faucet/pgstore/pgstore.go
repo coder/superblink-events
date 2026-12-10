@@ -247,11 +247,13 @@ func filterParams(f faucet.EventFilter) (readFilter, error) {
 }
 
 // fieldFilter is the JSON of a faucet.FieldFilter that PollEvents reads with
-// jsonb_to_recordset. A null list there matches nothing, as an empty one does.
+// jsonb_to_recordset. A null list there matches nothing, as an empty one does,
+// and a null ignore_case compares the case.
 type fieldFilter struct {
-	Field  string   `json:"field"`
-	Values []string `json:"matches"`
-	Types  []string `json:"types"`
+	Field      string   `json:"field"`
+	Values     []string `json:"matches"`
+	Types      []string `json:"types"`
+	IgnoreCase bool     `json:"ignore_case"`
 }
 
 func (s *Store) PositionAt(ctx context.Context, target faucet.Target, t time.Time) (_ faucet.Position, err error) {

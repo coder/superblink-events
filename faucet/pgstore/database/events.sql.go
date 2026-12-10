@@ -392,8 +392,9 @@ WITH line AS (
     AND ($8::text = '' OR e.head_sha = $8::text)
     AND ($9::int = 0 OR $9::int = ANY(e.prs))
     AND NOT EXISTS (
-      SELECT 1 FROM jsonb_to_recordset($10::text::jsonb) AS f(field text, matches text[], types text[])
-      WHERE e.type = ANY(f.types) AND NOT COALESCE(e.data ->> f.field = ANY(f.matches), false)
+      SELECT 1 FROM jsonb_to_recordset($10::text::jsonb) AS f(field text, matches text[], types text[], ignore_case boolean)
+      WHERE e.type = ANY(f.types)
+        AND NOT COALESCE(CASE WHEN f.ignore_case THEN lower(e.data ->> f.field) ELSE e.data ->> f.field END = ANY(f.matches), false)
     )
   ORDER BY CASE $1::text WHEN 'repo' THEN e.repo_seq WHEN 'owner' THEN e.owner_seq ELSE e.id END
   LIMIT $11
@@ -564,8 +565,9 @@ WITH mark AS (
     AND ($8::text = '' OR e.head_sha = $8::text)
     AND ($9::int = 0 OR $9::int = ANY(e.prs))
     AND NOT EXISTS (
-      SELECT 1 FROM jsonb_to_recordset($10::text::jsonb) AS f(field text, matches text[], types text[])
-      WHERE e.type = ANY(f.types) AND NOT COALESCE(e.data ->> f.field = ANY(f.matches), false)
+      SELECT 1 FROM jsonb_to_recordset($10::text::jsonb) AS f(field text, matches text[], types text[], ignore_case boolean)
+      WHERE e.type = ANY(f.types)
+        AND NOT COALESCE(CASE WHEN f.ignore_case THEN lower(e.data ->> f.field) ELSE e.data ->> f.field END = ANY(f.matches), false)
     )
   ORDER BY e.id
   LIMIT $11

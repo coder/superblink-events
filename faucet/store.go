@@ -206,6 +206,9 @@ type FieldFilter struct {
 	// Types are the event types that the filter narrows. An event of another
 	// type passes it.
 	Types []string
+	// IgnoreCase, when set, passes a string member whose value in lower case
+	// is one of Values, which the caller gives in lower case.
+	IgnoreCase bool
 }
 
 // PollPage is the result of Store.PollEvents. Every number in it is a

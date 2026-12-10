@@ -426,7 +426,7 @@ func pollEventsAppliesFieldFilters(t *testing.T, s faucet.Store) {
 		{run, `{"head_branch":"main","conclusion":"failure","from_fork":false}`},
 		{run, `{"head_branch":"main","conclusion":"success","from_fork":false}`},
 		{run, `{"head_branch":"dev","conclusion":"failure","from_fork":false}`},
-		{pr, `{"base_branch":"main","head_branch":"dev"}`},
+		{pr, `{"base_branch":"main","head_branch":"dev","author_login":"Codertocat"}`},
 		{run, `{"head_branch":"main","conclusion":"timed_out","from_fork":true}`},
 		{run, `{"head_branch":"main","conclusion":null}`},
 	} {
@@ -440,6 +440,9 @@ func pollEventsAppliesFieldFilters(t *testing.T, s faucet.Store) {
 	runs := []string{run}
 	conclusion := func(values ...string) faucet.FieldFilter {
 		return faucet.FieldFilter{Field: "conclusion", Values: values, Types: runs}
+	}
+	login := func(ignoreCase bool, values ...string) faucet.FieldFilter {
+		return faucet.FieldFilter{Field: "author_login", Values: values, Types: []string{pr}, IgnoreCase: ignoreCase}
 	}
 
 	for _, tt := range []struct {
@@ -463,6 +466,10 @@ func pollEventsAppliesFieldFilters(t *testing.T, s faucet.Store) {
 			{Field: "base_branch", Values: []string{"release"}, Types: []string{pr}},
 		}, []faucet.Event{e[0], e[2]}},
 		{"no values pass nothing", runs, []faucet.FieldFilter{conclusion()}, nil},
+		{"a filter that ignores case passes a member in another case", []string{pr}, []faucet.FieldFilter{login(true, "codertocat")}, []faucet.Event{e[3]}},
+		{"a filter that keeps case passes no member in another case", []string{pr}, []faucet.FieldFilter{login(false, "codertocat")}, nil},
+		{"a filter that ignores case passes no missing member", runs, []faucet.FieldFilter{{Field: "author_login", Values: []string{"codertocat", ""}, Types: runs, IgnoreCase: true}}, nil},
+		{"a filter that ignores case passes no null member", runs, []faucet.FieldFilter{{Field: "conclusion", Values: []string{"failure", "null", ""}, Types: runs, IgnoreCase: true}}, []faucet.Event{e[0], e[2]}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			requirePollIDs(t, s, faucet.PollQuery{EventFilter: faucet.EventFilter{Target: faucet.RepoTarget(42), Types: tt.types, Fields: tt.fields}, Limit: 100}, tt.want...)
