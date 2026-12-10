@@ -17,7 +17,7 @@ flowchart LR
 | `ci.checks` | `completed`, `created` | `conclusion` |
 | `ci.suites` | `completed` | `conclusion` |
 | `ci.statuses` | `error`, `failure`, `pending`, `success` | none |
-| `pr.activity` | `assigned`, `auto_merge_disabled`, `auto_merge_enabled`, `closed`, `converted_to_draft`, `demilestoned`, `dequeued`, `edited`, `enqueued`, `labeled`, `locked`, `milestoned`, `opened`, `ready_for_review`, `reopened`, `review_request_removed`, `review_requested`, `synchronize`, `unassigned`, `unlabeled`, `unlocked` | `base_branch`, `head_branch`, `author_association` |
+| `pr.activity` | `assigned`, `auto_merge_disabled`, `auto_merge_enabled`, `closed`, `converted_to_draft`, `demilestoned`, `dequeued`, `edited`, `enqueued`, `labeled`, `locked`, `milestoned`, `opened`, `ready_for_review`, `reopened`, `review_request_removed`, `review_requested`, `synchronize`, `unassigned`, `unlabeled`, `unlocked` | `base_branch`, `head_branch`, `author_association`, `author_login` |
 | `pr.reviews` | `dismissed`, `edited`, `submitted` | `author_association` |
 | `pr.comments` | `created`, `deleted`, `edited` | `author_association` |
 | `pr.review_comments` | `created`, `deleted`, `edited` | `author_association` |
@@ -71,6 +71,7 @@ A family also takes filters named after a field of its data, so an agent wakes o
 - A field that is null passes no value, so a `conclusion` filter matches no run, job or check that has not completed.
 - `head_branch` never matches a branch of a fork, because a fork's `main` is not this repository's. It matches only events whose `from_fork` is false, so an event stored before `from_fork` existed matches none.
 - `author_association` cuts the noise of accounts with no tie to the repository, such as `"NONE"`, and grants nothing: GitHub's value is a hint, not a permission (see [security](security.md#a-review-or-a-comment-grants-nothing)). A member of the organization whose membership is private can show as `"CONTRIBUTOR"`, so a `"MEMBER"` filter can miss them. It takes only GitHub's values, in capitals as GitHub sends them, and an event stored before the field existed matches none.
+- `author_login` matches the login of the account that opened the pull request. GitHub authenticated that account, so the login is not a commit author, whose name is git metadata that anyone can set. It matches without regard to case, so `codertocat` matches `Codertocat`. The login of an app's bot ends in `[bot]`, such as `dependabot[bot]`. A value that cannot be a GitHub login is refused, and an event stored without the field matches none. Like `author_association`, it grants nothing (see [security](security.md#a-review-or-a-comment-grants-nothing)).
 - The store applies the filters before it cuts a page, so `maxEvents`, `hasMore`, the cursor and the 100 deliveries that a subscription may hold count only the events that match. It reads the `data` of the rows that the target and the cursor select, with no index of its own, and one read looks at no more than 50000 events of the target. A poll that stopped there before the newest event says `hasMore`, also when it found nothing, and its cursor goes on from there. A wait reads on through the windows without sleeping.
 
 ## What an event carries

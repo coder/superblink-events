@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -23,7 +24,16 @@ var (
 	ciFailedOnMain   = []any{"actions", []string{"completed"}, "head_branch", []string{"main"}, "conclusion", []string{"failure", "timed_out"}}
 	prsIntoMain      = []any{"actions", []string{"opened", "reopened", "ready_for_review", "synchronize"}, "base_branch", []string{"main"}}
 	reviewsByMembers = []any{"author_association", []string{"MEMBER"}}
+	prsByAuthors     = []any{"author_login", []string{"codertocat", "Dependabot[bot]"}}
 )
+
+// openedBy edits a recorded pull_request payload so that login opened the
+// pull request. Codertocat, who opened the sample, stays its sender.
+func openedBy(t *testing.T, login string) func(doc map[string]any) {
+	return func(doc map[string]any) {
+		member(t, doc, "pull_request", "user")["login"] = login
+	}
+}
 
 // authoredAs edits a recorded payload so that GitHub relates the author of the
 // event to the repository as association, or sends no author_association for
@@ -113,6 +123,23 @@ func storePullRequests(ctx context.Context, t *testing.T, store faucet.Store) ma
 	return matched{opened, pushed}
 }
 
+// storePullRequestsByAuthors stores a pull request that Codertocat opened and
+// a push to one that dependabot[bot] opened, around pull requests that others
+// opened, though Codertocat sent every event.
+func storePullRequestsByAuthors(ctx context.Context, t *testing.T, store faucet.Store) matched {
+	t.Helper()
+	pr := func(fixtureName, guid string, edits ...func(map[string]any)) faucet.Event {
+		return storePayload(ctx, t, store, "pull_request", mutate(t, fixtureName, edits...), guid)
+	}
+	opened := pr("pull_request_opened", "opened-by-codertocat")
+	pr("pull_request_labeled", "labeled-of-monalisa", openedBy(t, "monalisa"))
+	pr("pull_request_opened", "opened-by-a-login-that-starts-alike", openedBy(t, "codertocat-fan"))
+	pushed := pr("pull_request_synchronize", "pushed-to-the-bots", openedBy(t, "dependabot[bot]"))
+	pr("pull_request_opened", "opened-by-a-user-named-like-the-bot", openedBy(t, "dependabot"))
+	storePayload(ctx, t, store, "workflow_run", mutate(t, "workflow_run_completed", runOn(t, "main", "failure")), "failed-on-main")
+	return matched{opened, pushed}
+}
+
 // storeReviews stores an approval and a dismissal by a member, around an
 // approval by an account with no tie to the repository and one by its owner.
 func storeReviews(ctx context.Context, t *testing.T, store faucet.Store) matched {
@@ -138,6 +165,7 @@ func TestPollWithFieldFiltersReturnsOnlyTheMatchingEventsPageByPage(t *testing.T
 		"CI failed on main":       {"ci.runs", ciFailedOnMain, storeRuns},
 		"pull requests into main": {"pr.activity", prsIntoMain, storePullRequests},
 		"reviews by members":      {"pr.reviews", reviewsByMembers, storeReviews},
+		"pull requests by author": {"pr.activity", prsByAuthors, storePullRequestsByAuthors},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -178,6 +206,7 @@ func TestASubscriptionWithFieldFiltersIsDeliveredOnlyTheMatchingEvents(t *testin
 		"CI failed on main":       {"ci.runs", ciFailedOnMain, storeRuns, "conclusion"},
 		"pull requests into main": {"pr.activity", prsIntoMain, storePullRequests, "action"},
 		"reviews by members":      {"pr.reviews", reviewsByMembers, storeReviews, "state"},
+		"pull requests by author": {"pr.activity", prsByAuthors, storePullRequestsByAuthors, "author_login"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -308,6 +337,9 @@ func TestAFieldFilterThatTheNameDoesNotOfferIsInvalidParams(t *testing.T) {
 		"a head branch of reviews":                      {"pr.reviews", repoArgs("head_branch", []string{"main"})},
 		"an author association of CI runs":              {"ci.runs", repoArgs("author_association", []string{"MEMBER"})},
 		"an author association that GitHub never sends": {"pr.reviews", repoArgs("author_association", []string{"member"})},
+		"an author login of CI runs":                    {"ci.runs", repoArgs("author_login", []string{"Codertocat"})},
+		"an author login of reviews":                    {"pr.reviews", repoArgs("author_login", []string{"Codertocat"})},
+		"an author login of comments":                   {"pr.comments", repoArgs("author_login", []string{"Codertocat"})},
 		"a filter for an exact type":                    {"ci.run_completed", repoArgs("head_branch", []string{"main"})},
 		"no value":                                      {"ci.runs", repoArgs("head_branch", []string{})},
 		"a value that is not a list":                    {"ci.runs", repoArgs("head_branch", "main")},
@@ -327,8 +359,9 @@ type inputProperties struct {
 	InputSchema struct {
 		Properties map[string]struct {
 			Items struct {
-				Type string   `json:"type"`
-				Enum []string `json:"enum"`
+				Type    string   `json:"type"`
+				Enum    []string `json:"enum"`
+				Pattern string   `json:"pattern"`
 			} `json:"items"`
 		} `json:"properties"`
 	} `json:"inputSchema"`
@@ -350,13 +383,13 @@ func TestEventsListOffersEachFieldFilterOnlyWhereTheDataHasTheField(t *testing.T
 		"ci.jobs":            {"conclusion"},
 		"ci.checks":          {"conclusion"},
 		"ci.suites":          {"conclusion"},
-		"pr.activity":        {"author_association", "base_branch", "head_branch"},
+		"pr.activity":        {"author_association", "author_login", "base_branch", "head_branch"},
 		"pr.reviews":         {"author_association"},
 		"pr.comments":        {"author_association"},
 		"pr.review_comments": {"author_association"},
 		"pr.review_threads":  {"author_association"},
 	}
-	fieldFilters := []string{"author_association", "base_branch", "conclusion", "head_branch"}
+	fieldFilters := []string{"author_association", "author_login", "base_branch", "conclusion", "head_branch"}
 	for _, e := range events {
 		var offered []string
 		for property := range e.InputSchema.Properties {
@@ -365,10 +398,15 @@ func TestEventsListOffersEachFieldFilterOnlyWhereTheDataHasTheField(t *testing.T
 				require.Contains(t, e.PayloadSchema.Properties, property, "%s offers %s, a field of its data", e.Name, property)
 				items := e.InputSchema.Properties[property].Items
 				require.Equal(t, "string", items.Type)
-				if property == "author_association" {
+				switch property {
+				case "author_association":
 					require.ElementsMatch(t, gitHubAuthorAssociations, items.Enum, "%s takes only the values that GitHub sends", e.Name)
-				} else {
+				case "author_login":
+					require.Empty(t, items.Enum)
+					require.Equal(t, gitHubLogin, items.Pattern, "%s takes only what can be a GitHub login", e.Name)
+				default:
 					require.Empty(t, items.Enum, "%s takes any %s", e.Name, property)
+					require.Empty(t, items.Pattern, "%s takes any %s", e.Name, property)
 				}
 			}
 		}
@@ -397,6 +435,7 @@ func TestWaitWithFieldFiltersReturnsOnlyTheMatchingEvents(t *testing.T) {
 		"CI failed on main":       {"ci.runs", ciFailedOnMain, storeRuns},
 		"pull requests into main": {"pr.activity", prsIntoMain, storePullRequests},
 		"reviews by members":      {"pr.reviews", reviewsByMembers, storeReviews},
+		"pull requests by author": {"pr.activity", prsByAuthors, storePullRequestsByAuthors},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -421,11 +460,15 @@ func TestWaitWithAFieldFilterLeavesTheNamesThatDoNotOfferItWhole(t *testing.T) {
 		"conclusion narrows ci.runs, and pr.activity, which has no conclusion, stays whole")
 	require.Equal(t, []int64{closed.ID}, waitIDs(t, h, []string{"pr.activity", "pr.closed"}, "base_branch", []string{"release"}),
 		"base_branch narrows pr.activity, and pr.closed, an exact type, offers no field filter and stays whole")
+	require.Equal(t, []int64{failed.ID}, waitIDs(t, h, []string{"ci.runs", "pr.activity"}, "conclusion", []string{"failure"}, "author_login", []string{"monalisa"}),
+		"author_login narrows pr.activity, whose pull requests Codertocat opened, and ci.runs, which has no author_login, stays whole")
 
 	for name, filters := range map[string][]any{
 		"a filter of another family":    {"types", []string{"ci.runs"}, "base_branch", []string{"main"}},
 		"a filter and only exact types": {"types", []string{"ci.run_completed"}, "head_branch", []string{"main"}},
 		"a filter of none of several":   {"types", []string{"pr.activity", "pr.reviews"}, "conclusion", []string{"failure"}},
+		"an author login of CI runs":    {"types", []string{"ci.runs"}, "author_login", []string{"codertocat"}},
+		"an author login of reviews":    {"types", []string{"pr.reviews", "pr.comments"}, "author_login", []string{"codertocat"}},
 	} {
 		require.Contains(t, h.call(args(append([]any{"repo", testRepo, "cursor", "v2.0"}, filters...)...)).failure(t), "is a filter of none of the names in types", name)
 	}
@@ -525,4 +568,120 @@ func TestTheWaitRefusesAnAuthorAssociationThatGitHubNeverSends(t *testing.T) {
 	require.Contains(t, failure, "author_association")
 	require.Empty(t, w.store.pollQueries(), "the refused wait read nothing")
 	require.Len(t, waitIDs(t, w, []string{"pr.reviews"}, "author_association", []string{"MEMBER"}), 1)
+}
+
+// gitHubLogin is the form of a GitHub login: that of an owner
+// (faucet/internal/githubapi), and the [bot] that ends the login of an app's
+// bot.
+const gitHubLogin = `^[A-Za-z0-9][A-Za-z0-9_-]{0,38}(\[bot\])?$`
+
+func TestAnAuthorLoginFilterMatchesTheLoginThatOpenedThePullRequestInAnyCase(t *testing.T) {
+	t.Parallel()
+
+	h := newEventsHarness(t)
+	start := h.headCursor(repoArgs())
+	opened := func(login string) faucet.Event {
+		return storePayload(h.ctx, t, h.store, "pull_request", mutate(t, "pull_request_opened", openedBy(t, login)), "opened-by-"+login)
+	}
+	byCodertocat, byMonalisa, byTheBot := opened("Codertocat"), opened("monalisa"), opened("dependabot[bot]")
+	login := func(values ...string) []string {
+		t.Helper()
+		return h.poll(pollParams("pr.activity", repoArgs("author_login", values), cursorOf(start))).eventIDs()
+	}
+	require.Equal(t, []string{byCodertocat.DeliveryID}, login("codertocat"), "Codertocat sent all three, and only the author counts")
+	require.Equal(t, []string{byMonalisa.DeliveryID}, login("MonaLisa"))
+	require.Equal(t, []string{byTheBot.DeliveryID}, login("Dependabot[bot]"))
+	require.Equal(t, []string{byCodertocat.DeliveryID, byMonalisa.DeliveryID, byTheBot.DeliveryID}, login("CODERTOCAT", "monalisa", "dependabot[bot]"))
+	require.Empty(t, login("dependabot"), "the login of an app's bot ends in [bot]")
+	require.Empty(t, login("codertocat-fan", "mona"), "a login matches whole")
+}
+
+func TestAnAuthorLoginFilterNeverMatchesAnEventStoredWithoutTheField(t *testing.T) {
+	t.Parallel()
+
+	h := newEventsHarness(t)
+	start := h.headCursor(repoArgs())
+	old := h.insert(repoID, "pr.closed", "")
+	current := storeDelivery(h.ctx, t, h.store, "pull_request", "pull_request_closed", "closed")
+	poll := func(arguments map[string]any) []string {
+		t.Helper()
+		return h.poll(pollParams("pr.activity", arguments, cursorOf(start))).eventIDs()
+	}
+	require.Equal(t, []string{old.DeliveryID, current.DeliveryID}, poll(repoArgs()))
+	require.Equal(t, []string{current.DeliveryID}, poll(repoArgs("author_login", []string{"codertocat"})),
+		"an event stored without author_login matches no login")
+}
+
+func TestAnAuthorLoginFilterAndTheOtherFiltersMustAllMatch(t *testing.T) {
+	t.Parallel()
+
+	h := newEventsHarness(t)
+	start := h.headCursor(repoArgs())
+	pr := func(fixtureName, guid string, edits ...func(map[string]any)) faucet.Event {
+		return storePayload(h.ctx, t, h.store, "pull_request", mutate(t, fixtureName, edits...), guid)
+	}
+	openedIntoMain := pr("pull_request_opened", "opened-into-main", prInto(t, "main", "feature"))
+	labeledIntoMain := pr("pull_request_labeled", "labeled-into-main", prInto(t, "main", "feature"))
+	openedIntoRelease := pr("pull_request_opened", "opened-into-release", prInto(t, "release", "feature"))
+	pr("pull_request_opened", "opened-into-main-by-monalisa", prInto(t, "main", "feature"), openedBy(t, "monalisa"))
+	poll := func(filters ...any) []string {
+		t.Helper()
+		arguments := repoArgs(slices.Concat([]any{"author_login", []string{"codertocat"}}, filters)...)
+		return h.poll(pollParams("pr.activity", arguments, cursorOf(start))).eventIDs()
+	}
+
+	require.Equal(t, []string{openedIntoMain.DeliveryID, openedIntoRelease.DeliveryID}, poll("actions", []string{"opened"}))
+	require.Equal(t, []string{openedIntoMain.DeliveryID, labeledIntoMain.DeliveryID}, poll("base_branch", []string{"main"}))
+	require.Equal(t, []string{openedIntoMain.DeliveryID}, poll("actions", []string{"opened"}, "base_branch", []string{"main"}))
+}
+
+func TestAnAuthorLoginFilterTakesOnlyWhatCanBeAGitHubLogin(t *testing.T) {
+	t.Parallel()
+
+	h := newWebhookHarness(t)
+	w := newWaitHarness(t)
+	secret := newSecret(t, 32)
+	for _, login := range []string{"Codertocat", "a", strings.Repeat("a", 39), "monalisa_octo", "dependabot[bot]", "copilot-swe-agent[bot]"} {
+		h.poll(pollParams("pr.activity", repoArgs("author_login", []string{login}), nil))
+		opened := storePayload(w.ctx, t, w.store, "pull_request", mutate(t, "pull_request_opened", openedBy(t, login)), "opened-by-"+login)
+		require.Equal(t, []int64{opened.ID}, waitIDs(t, w, []string{"pr.activity"}, "author_login", []string{login}), login)
+	}
+	reads := len(w.store.pollQueries())
+	for _, login := range []string{"-bad", "a b", "x[bot]y", "[bot]", "_underscore", strings.Repeat("a", 40), "", "codertocat@example.com", "Codertocat\n"} {
+		arguments := repoArgs("author_login", []string{login})
+		require.EqualValues(t, codeInvalidParams, h.pollError(pollParams("pr.activity", arguments, nil)).Code, "poll with %q", login)
+		require.EqualValues(t, codeInvalidParams, h.subscribeError(&rawParams{
+			Name: "pr.activity", Arguments: raw(arguments), Delivery: deliveryTo(callbackURL, secret),
+		}).Code, "subscribe with %q", login)
+		failure := w.call(args("repo", testRepo, "types", []string{"pr.activity"}, "cursor", "v2.0", "author_login", []string{login})).failure(t)
+		require.Contains(t, failure, "author_login", "wait with %q", login)
+	}
+	requireNothingStored(t, h, "a refused subscribe")
+	require.Len(t, w.store.pollQueries(), reads, "a refused wait reads nothing")
+}
+
+func TestAuthorLoginsThatDifferOnlyInCaseOrderOrRepeatsAddressTheSameSubscription(t *testing.T) {
+	t.Parallel()
+
+	h := newWebhookHarness(t)
+	secret := newSecret(t, 32)
+	params := func(logins ...string) *rawParams {
+		return &rawParams{Name: "pr.activity", Arguments: raw(repoArgs("author_login", logins)), Delivery: deliveryTo(callbackURL, secret)}
+	}
+
+	first := h.subscribe(params("ThomasK33", "dependabot[bot]"))
+	require.Equal(t, first.ID, h.subscribe(params("Dependabot[bot]", "thomask33", "THOMASK33")).ID)
+	require.Len(t, h.rows(), 1)
+
+	other := h.subscribe(params("ThomasK33"))
+	require.NotEqual(t, first.ID, other.ID, "other logins are another subscription")
+	require.Len(t, h.rows(), 2)
+
+	end := params("DEPENDABOT[bot]", "thomasK33")
+	end.Delivery = raw(map[string]any{"url": callbackURL})
+	_, err := h.call(methodUnsubscribe, end)
+	require.NoError(t, err)
+	rows := h.rows()
+	require.Len(t, rows, 1, "unsubscribe reads the logins as subscribe does")
+	require.Equal(t, other.ID, rows[0].KeyHash.ID())
 }
