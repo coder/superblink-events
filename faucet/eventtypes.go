@@ -23,8 +23,7 @@ type family struct {
 	// of the family has a head_sha and a sha filter could never match one.
 	noHeadSHA bool
 	noPRs     bool
-	// filters are the field filters specific to the family, besides identity filters.
-	filters []string
+	filters   []string
 	// properties are the payload properties of the family's data, written as
 	// a JSON object.
 	properties string
@@ -265,7 +264,6 @@ func (f *family) filterField(name string) string {
 	return name
 }
 
-// An event passes a fieldFilter when its field is one of the listed values.
 type fieldFilter struct {
 	// A membership filter matches a private observation, never a payload field.
 	membership  bool
@@ -359,7 +357,6 @@ func authorAssociationProperty(author string) map[string]any {
 	}
 }
 
-// A list in fieldArguments means any of its values.
 type fieldArguments struct {
 	AuthorMemberOf    []string `json:"author_member_of,omitempty"`
 	SenderMemberOf    []string `json:"sender_member_of,omitempty"`

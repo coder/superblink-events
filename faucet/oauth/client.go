@@ -194,7 +194,6 @@ func (g clientGrant) String() string {
 // namesAnAccount reports whether g is an org grant.
 func (g clientGrant) namesAnAccount() bool { return g.accountID > 0 }
 
-// parseGrant reads a grant as a client holds it.
 func parseGrant(g string) (clientGrant, error) {
 	if g == allGrant {
 		return clientGrant{all: true}, nil

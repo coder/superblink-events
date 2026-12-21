@@ -84,6 +84,10 @@ The optional [PR membership filters](events.md#membership-filters) cover one org
 4. Schedule `GET /cron/members` every 5 minutes. Vercel uses the schedule in `vercel.json`. Run it successfully once before relying on the filters. Monitor failures and the time of the last successful sync. A failed sync leaves the last complete roster intact. After 15 minutes without a fresh roster, new events stop matching membership filters.
 5. Give only the services that need it a [membership grant](service-accounts.md#grants). To turn the feature off, remove those grants before removing the settings. This stops queued membership deliveries too. Removing the settings alone does not revoke a grant or erase the last roster.
 
+The sync must finish within the cron deadline of 25 seconds. It reads at most 100 pages of 100 accounts and requires a final short page. An organization with 10,000 members or more exceeds that limit. Changes during pagination can affect the list. A repeated ID fails the sync rather than replacing the roster with a partial one.
+
+Before relying on the filter, use a service with the grant to check one new PR by a known private member and one by an outside collaborator. Only the member's PR should match `author_member_of`. A successful request alone does not prove that the App can see private members.
+
 To rotate the App key, generate a second key, replace the setting, redeploy and check the sync before revoking the old key.
 
 ## Scheduled routes

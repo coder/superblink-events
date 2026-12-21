@@ -43,7 +43,7 @@ func openedBy(t *testing.T, login string) func(doc map[string]any) {
 // Every other author_association of the sample, such as that of the pull
 // request of a review, keeps the OWNER that GitHub sent. A thread gains a
 // reply by an OWNER, as the author of a thread is the author of its first
-// comment. MonaLisa writes the MEMBER examples so the sender stays distinct.
+// comment.
 func authoredAs(t *testing.T, event, association string) func(doc map[string]any) {
 	set := func(author map[string]any) {
 		if association == "MEMBER" {
