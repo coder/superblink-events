@@ -402,20 +402,15 @@ WITH line AS (
     AND (cardinality($7::text[]) = 0 OR e.type = ANY($7::text[]))
     AND ($8::text = '' OR e.head_sha = $8::text)
     AND ($9::int = 0 OR $9::int = ANY(e.prs))
+    AND ($10::bigint = 0 OR faucet_matches_membership(
+      e.id, $10::bigint, $11::boolean, $12::boolean))
     AND NOT EXISTS (
-      SELECT 1 FROM jsonb_to_recordset($10::text::jsonb) AS f(field text, matches text[], types text[], ignore_case boolean)
+      SELECT 1 FROM jsonb_to_recordset($13::text::jsonb) AS f(field text, matches text[], types text[], ignore_case boolean)
       WHERE e.type = ANY(f.types)
-        AND NOT COALESCE(CASE
-          WHEN f.field = 'author_member_of' THEN
-            (SELECT m.org_id::text FROM faucet_event_membership m WHERE m.event_id = e.id AND m.author_member)
-          WHEN f.field = 'sender_member_of' THEN
-            (SELECT m.org_id::text FROM faucet_event_membership m WHERE m.event_id = e.id AND m.sender_member)
-          WHEN f.ignore_case THEN lower(e.data ->> f.field)
-          ELSE e.data ->> f.field
-        END = ANY(f.matches), false)
+        AND NOT COALESCE(CASE WHEN f.ignore_case THEN lower(e.data ->> f.field) ELSE e.data ->> f.field END = ANY(f.matches), false)
     )
   ORDER BY CASE $1::text WHEN 'repo' THEN e.repo_seq WHEN 'owner' THEN e.owner_seq ELSE e.id END
-  LIMIT $11
+  LIMIT $14
 )
 SELECT
   line.head,
@@ -428,17 +423,20 @@ ORDER BY page.id
 `
 
 type PollLineParams struct {
-	TargetKind string
-	RepoID     int64
-	OwnerID    int64
-	After      int64
-	Through    int64
-	RepoNames  []string
-	Types      []string
-	HeadSha    string
-	Pr         int32
-	Fields     string
-	RowLimit   int32
+	TargetKind   string
+	RepoID       int64
+	OwnerID      int64
+	After        int64
+	Through      int64
+	RepoNames    []string
+	Types        []string
+	HeadSha      string
+	Pr           int32
+	MemberOrgID  int64
+	MemberAuthor bool
+	MemberSender bool
+	Fields       string
+	RowLimit     int32
 }
 
 type PollLineRow struct {
@@ -479,6 +477,9 @@ func (q *Queries) PollLine(ctx context.Context, arg PollLineParams) ([]PollLineR
 		pq.Array(arg.Types),
 		arg.HeadSha,
 		arg.Pr,
+		arg.MemberOrgID,
+		arg.MemberAuthor,
+		arg.MemberSender,
 		arg.Fields,
 		arg.RowLimit,
 	)
@@ -603,20 +604,15 @@ WITH mark AS (
     AND (cardinality($7::text[]) = 0 OR e.type = ANY($7::text[]))
     AND ($8::text = '' OR e.head_sha = $8::text)
     AND ($9::int = 0 OR $9::int = ANY(e.prs))
+    AND ($10::bigint = 0 OR faucet_matches_membership(
+      e.id, $10::bigint, $11::boolean, $12::boolean))
     AND NOT EXISTS (
-      SELECT 1 FROM jsonb_to_recordset($10::text::jsonb) AS f(field text, matches text[], types text[], ignore_case boolean)
+      SELECT 1 FROM jsonb_to_recordset($13::text::jsonb) AS f(field text, matches text[], types text[], ignore_case boolean)
       WHERE e.type = ANY(f.types)
-        AND NOT COALESCE(CASE
-          WHEN f.field = 'author_member_of' THEN
-            (SELECT m.org_id::text FROM faucet_event_membership m WHERE m.event_id = e.id AND m.author_member)
-          WHEN f.field = 'sender_member_of' THEN
-            (SELECT m.org_id::text FROM faucet_event_membership m WHERE m.event_id = e.id AND m.sender_member)
-          WHEN f.ignore_case THEN lower(e.data ->> f.field)
-          ELSE e.data ->> f.field
-        END = ANY(f.matches), false)
+        AND NOT COALESCE(CASE WHEN f.ignore_case THEN lower(e.data ->> f.field) ELSE e.data ->> f.field END = ANY(f.matches), false)
     )
   ORDER BY e.id
-  LIMIT $11
+  LIMIT $14
 )
 SELECT
   head.max_id AS head,
@@ -629,17 +625,20 @@ ORDER BY page.id
 `
 
 type ScanEventsParams struct {
-	TargetKind string
-	RepoID     int64
-	OwnerID    int64
-	RepoNames  []string
-	AfterID    int64
-	Through    int64
-	Types      []string
-	HeadSha    string
-	Pr         int32
-	Fields     string
-	RowLimit   int32
+	TargetKind   string
+	RepoID       int64
+	OwnerID      int64
+	RepoNames    []string
+	AfterID      int64
+	Through      int64
+	Types        []string
+	HeadSha      string
+	Pr           int32
+	MemberOrgID  int64
+	MemberAuthor bool
+	MemberSender bool
+	Fields       string
+	RowLimit     int32
 }
 
 type ScanEventsRow struct {
@@ -675,6 +674,9 @@ func (q *Queries) ScanEvents(ctx context.Context, arg ScanEventsParams) ([]ScanE
 		pq.Array(arg.Types),
 		arg.HeadSha,
 		arg.Pr,
+		arg.MemberOrgID,
+		arg.MemberAuthor,
+		arg.MemberSender,
 		arg.Fields,
 		arg.RowLimit,
 	)

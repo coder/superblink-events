@@ -357,9 +357,12 @@ func authorAssociationProperty(author string) map[string]any {
 	}
 }
 
+type membershipArguments struct {
+	AuthorMemberOf []string `json:"author_member_of,omitempty"`
+	SenderMemberOf []string `json:"sender_member_of,omitempty"`
+}
+
 type fieldArguments struct {
-	AuthorMemberOf    []string `json:"author_member_of,omitempty"`
-	SenderMemberOf    []string `json:"sender_member_of,omitempty"`
 	BaseBranch        []string `json:"base_branch,omitempty"`
 	HeadBranch        []string `json:"head_branch,omitempty"`
 	Conclusion        []string `json:"conclusion,omitempty"`
@@ -372,7 +375,6 @@ type fieldArguments struct {
 
 func (a *fieldArguments) lists() map[string]*[]string {
 	return map[string]*[]string{
-		"author_member_of": &a.AuthorMemberOf, "sender_member_of": &a.SenderMemberOf,
 		"base_branch": &a.BaseBranch, "head_branch": &a.HeadBranch, "conclusion": &a.Conclusion,
 		"author_association": &a.AuthorAssociation, "author_login": &a.AuthorLogin, "author_id": &a.AuthorID,
 		"sender_login": &a.SenderLogin, "sender_id": &a.SenderID,
@@ -393,6 +395,9 @@ func (a fieldArguments) byName() map[string][]string {
 func (a fieldArguments) canonical() fieldArguments {
 	lists := a.lists()
 	for _, f := range fieldFilters {
+		if f.membership {
+			continue
+		}
 		values := *lists[f.name]
 		if f.foldCase {
 			values = lowerCase(values)
@@ -483,7 +488,7 @@ const maxListItems = 100
 // withinLimits reports whether every list of a holds at most maxListItems,
 // as the inputSchema holds a list argument to. A subscription stored before
 // the limit can hold more.
-func (a pollArguments) withinLimits() bool {
+func (a eventArguments) withinLimits() bool {
 	if len(a.Repos) > maxListItems || len(a.Actions) > maxListItems {
 		return false
 	}
@@ -752,12 +757,23 @@ func EventNames() []EventName {
 	return names
 }
 
-type pollArguments struct {
+type eventArguments struct {
 	targetArguments
-	SHA     string   `json:"sha"`
-	PR      int32    `json:"pr"`
-	Actions []string `json:"actions"`
+	SHA     string   `json:"sha,omitempty"`
+	PR      int32    `json:"pr,omitempty"`
+	Actions []string `json:"actions,omitempty"`
 	fieldArguments
+}
+
+type pollArguments struct {
+	eventArguments
+	membershipArguments
+}
+
+// Stored arguments carry a bound organization ID, never a caller-supplied login.
+type storedArguments struct {
+	eventArguments
+	Membership *MembershipFilter `json:"membership,omitempty"`
 }
 
 func lookupFieldFilter(name string) fieldFilter {

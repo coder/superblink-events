@@ -57,6 +57,9 @@ func TestPrivateMembershipMatchesAtIngestAcrossWaitPollAndDelivery(t *testing.T)
 	db := postgresDB(t)
 	store := pgstore.New(db)
 	ctx := t.Context()
+	owner := faucet.Owner{ID: 7, Login: "octo"}
+	require.NoError(t, store.RecordOwner(ctx, owner))
+	require.NoError(t, store.RecordRepository(ctx, faucet.Repository{ID: repoID, OwnerID: owner.ID, OwnerLogin: owner.Login, FullName: testRepo}, time.Now()))
 	_, err := db.ExecContext(ctx, `INSERT INTO faucet_service_clients (client_id, resource, grants, scopes, created_at)
 		VALUES ('ci', 'https://example.org/github/mcp', ARRAY['all','members:7'], ARRAY['events:read','events:subscribe'], now())`)
 	require.NoError(t, err)
@@ -118,11 +121,28 @@ func TestPrivateMembershipMatchesAtIngestAcrossWaitPollAndDelivery(t *testing.T)
 	_, err = d.call(methodUnsubscribe, &rawParams{Name: "pr.activity", Arguments: raw(repoArgs("sender_member_of", []string{"CODER"})), Delivery: raw(map[string]any{"url": url})})
 	require.NoError(t, err)
 
-	// This principal passed its access check before revocation. The write
-	// must refuse it without telling the caller to retry a store failure.
-	_, err = db.ExecContext(ctx, `UPDATE faucet_service_clients SET grants = ARRAY['all'] WHERE client_id = 'ci'`)
-	require.NoError(t, err)
-	denied := d.subscribeError(&rawParams{Name: "pr.activity", Arguments: raw(ep.args), Delivery: deliveryTo(url, ep.secret)})
-	require.EqualValues(t, codeForbidden, denied.Code)
-	require.Equal(t, faucet.ErrMembershipAccess.Error(), denied.Message)
+	// The authorizer already accepted this target. The write must still
+	// reject a concurrent change to either grant, before queuing anything.
+	for _, remaining := range []string{"all", "members:7"} {
+		_, err = db.ExecContext(ctx, `UPDATE faucet_service_clients SET grants = ARRAY[$1::text] WHERE client_id = 'ci'`, remaining)
+		require.NoError(t, err)
+		denied := d.subscribeError(&rawParams{Name: "pr.activity", Arguments: raw(ep.args), Delivery: deliveryTo(url, ep.secret)})
+		require.EqualValues(t, codeForbidden, denied.Code)
+		require.Equal(t, faucet.ErrMembershipAccess.Error(), denied.Message)
+	}
+	send("after-revocation", 11, 22)
+	require.Zero(t, d.deliverDue().Delivered)
+	require.Len(t, d.rcv.requests(ep.path), 1)
+}
+
+func TestMembershipCannotBeReadFromPublicFields(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"author_member_of", "sender_member_of"} {
+		filter := faucet.EventFilter{Target: faucet.AllTarget(), Fields: []faucet.FieldFilter{{Field: name}}}
+		require.Error(t, filter.Validate())
+	}
+	for _, invalid := range []faucet.MembershipFilter{{Author: true}, {OrgID: 7}, {OrgID: -1, Sender: true}} {
+		filter := faucet.EventFilter{Target: faucet.AllTarget(), Membership: invalid}
+		require.Error(t, filter.Validate())
+	}
 }

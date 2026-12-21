@@ -357,28 +357,27 @@ func (a TokenAuthorizer) get(ctx context.Context, token, path string, out any) (
 	return resp.StatusCode, nil
 }
 
-// A match itself discloses membership. A repository grant, even all, never
-// suffices. Bind the filters to an ID before constructing a subscription
-// key so a later owner of the login cannot inherit its deliveries.
-func (s *Service) bindMembership(p Principal, a *fieldArguments) error {
+// CanFilterMembers is independent of repository access, including all.
+func (c ServiceClient) CanFilterMembers(orgID int64) bool {
+	return orgID > 0 && slices.Contains(c.Grants, "members:"+strconv.FormatInt(orgID, 10))
+}
+
+// Bind the requested login to the configured ID before building the
+// subscription key. A later owner of the login cannot inherit deliveries.
+func (s *Service) bindMembership(p Principal, a membershipArguments) (MembershipFilter, error) {
 	if len(a.AuthorMemberOf) == 0 && len(a.SenderMemberOf) == 0 {
-		return nil
+		return MembershipFilter{}, nil
 	}
 	client, service := p.ServiceClient()
-	id := strconv.FormatInt(s.memberOrg.ID, 10)
-	if !service || s.memberOrg.ID == 0 || !slices.Contains(client.Grants, "members:"+id) {
-		return ErrMembershipAccess
+	if !service || !client.CanFilterMembers(s.memberOrg.ID) {
+		return MembershipFilter{}, ErrMembershipAccess
 	}
-	for _, list := range []*[]string{&a.AuthorMemberOf, &a.SenderMemberOf} {
-		if len(*list) == 0 {
-			continue
-		}
-		for _, login := range *list {
+	for _, list := range [][]string{a.AuthorMemberOf, a.SenderMemberOf} {
+		for _, login := range list {
 			if !strings.EqualFold(login, s.memberOrg.Login) {
-				return ErrMembershipAccess
+				return MembershipFilter{}, ErrMembershipAccess
 			}
 		}
-		*list = []string{id}
 	}
-	return nil
+	return MembershipFilter{OrgID: s.memberOrg.ID, Author: len(a.AuthorMemberOf) > 0, Sender: len(a.SenderMemberOf) > 0}, nil
 }

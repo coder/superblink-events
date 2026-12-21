@@ -38,3 +38,14 @@ CREATE TRIGGER faucet_record_event_membership
   AFTER INSERT ON faucet_events
   FOR EACH ROW WHEN (NEW.type LIKE 'pr.%')
   EXECUTE FUNCTION faucet_record_event_membership();
+
+-- Polling and subscription delivery use the same private observation.
+CREATE FUNCTION faucet_matches_membership(eid bigint, org bigint, by_author boolean, by_sender boolean)
+RETURNS boolean LANGUAGE sql STABLE AS $$
+  SELECT EXISTS (
+    SELECT 1 FROM faucet_event_membership m
+    WHERE m.event_id = eid AND m.org_id = org
+      AND (NOT by_author OR m.author_member)
+      AND (NOT by_sender OR m.sender_member)
+  )
+$$;

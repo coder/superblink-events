@@ -9,7 +9,6 @@ import (
 	"math"
 	"time"
 
-	"github.com/lib/pq"
 	"golang.org/x/xerrors"
 
 	"github.com/coder/superblink-events/faucet"
@@ -159,17 +158,20 @@ func (s *Store) PollEvents(ctx context.Context, q faucet.PollQuery) (_ faucet.Po
 		through = math.MaxInt64
 	}
 	rows, err := s.q.PollLine(ctx, database.PollLineParams{
-		TargetKind: f.kind,
-		RepoID:     f.repoID,
-		OwnerID:    f.ownerID,
-		After:      int64(q.After),
-		Through:    int64(through),
-		RepoNames:  f.repoNames,
-		Types:      f.types,
-		HeadSha:    f.headSHA,
-		Pr:         f.pr,
-		Fields:     f.fields,
-		RowLimit:   q.Limit,
+		TargetKind:   f.kind,
+		RepoID:       f.repoID,
+		OwnerID:      f.ownerID,
+		After:        int64(q.After),
+		Through:      int64(through),
+		RepoNames:    f.repoNames,
+		Types:        f.types,
+		HeadSha:      f.headSHA,
+		Pr:           f.pr,
+		Fields:       f.fields,
+		MemberOrgID:  f.membership.OrgID,
+		MemberAuthor: f.membership.Author,
+		MemberSender: f.membership.Sender,
+		RowLimit:     q.Limit,
 	})
 	if err != nil {
 		return faucet.PollPage{}, xerrors.Errorf("poll events: %w", err)
@@ -208,17 +210,20 @@ func (s *Store) ScanEvents(ctx context.Context, q faucet.ScanQuery) (_ faucet.Sc
 		through = math.MaxInt64
 	}
 	rows, err := s.q.ScanEvents(ctx, database.ScanEventsParams{
-		TargetKind: f.kind,
-		RepoID:     f.repoID,
-		OwnerID:    f.ownerID,
-		RepoNames:  f.repoNames,
-		AfterID:    q.After,
-		Types:      f.types,
-		HeadSha:    f.headSHA,
-		Pr:         f.pr,
-		Fields:     f.fields,
-		RowLimit:   q.Limit,
-		Through:    through,
+		TargetKind:   f.kind,
+		RepoID:       f.repoID,
+		OwnerID:      f.ownerID,
+		RepoNames:    f.repoNames,
+		AfterID:      q.After,
+		Types:        f.types,
+		HeadSha:      f.headSHA,
+		Pr:           f.pr,
+		Fields:       f.fields,
+		MemberOrgID:  f.membership.OrgID,
+		MemberAuthor: f.membership.Author,
+		MemberSender: f.membership.Sender,
+		RowLimit:     q.Limit,
+		Through:      through,
 	})
 	if err != nil {
 		return faucet.ScanPage{}, xerrors.Errorf("scan events: %w", err)
@@ -248,6 +253,7 @@ type readFilter struct {
 	headSHA         string
 	pr              int32
 	fields          string
+	membership      faucet.MembershipFilter
 }
 
 func filterParams(f faucet.EventFilter) (readFilter, error) {
@@ -260,10 +266,11 @@ func filterParams(f faucet.EventFilter) (readFilter, error) {
 		return readFilter{}, xerrors.Errorf("encode field filters: %w", err)
 	}
 	return readFilter{
-		kind:      string(f.Target.Kind()),
-		repoID:    f.Target.RepoID(),
-		ownerID:   f.Target.OwnerID(),
-		repoNames: nonNil(f.RepoNames),
+		membership: f.Membership,
+		kind:       string(f.Target.Kind()),
+		repoID:     f.Target.RepoID(),
+		ownerID:    f.Target.OwnerID(),
+		repoNames:  nonNil(f.RepoNames),
 		// lib/pq sends a nil slice as NULL, which makes the type filter match nothing.
 		types:   nonNil(f.Types),
 		headSHA: f.HeadSHA,
@@ -380,6 +387,11 @@ func (s *Store) upsertSubscriptionChecked(ctx context.Context, sub faucet.Subscr
 	if err := q.LockSubscriptions(ctx, sub.Principal); err != nil {
 		return faucet.Subscription{}, xerrors.Errorf("lock subscriptions: %w", err)
 	}
+	// Revocation locks the client before deleting subscriptions. Take
+	// the locks in that order even if an expired row needs cleaning up.
+	if err := s.checkMembershipGrants(ctx, q, sub); err != nil {
+		return faucet.Subscription{}, err
+	}
 	if err := q.DeleteExpiredSubscriptionsOf(ctx, database.DeleteExpiredSubscriptionsOfParams{Principal: sub.Principal, Now: now}); err != nil {
 		return faucet.Subscription{}, xerrors.Errorf("delete expired subscriptions: %w", err)
 	}
@@ -413,10 +425,6 @@ func (s *Store) upsertSubscriptionChecked(ctx context.Context, sub faucet.Subscr
 		PreviousSecretUntil: sql.NullTime{Time: now.Add(sub.RotationGrace), Valid: sub.RotationGrace > 0},
 	})
 	if err != nil {
-		var pqErr *pq.Error
-		if xerrors.As(err, &pqErr) && pqErr.Code == "42501" && pqErr.Constraint == "faucet_check_member_grant" {
-			return faucet.Subscription{}, faucet.ErrMembershipAccess
-		}
 		return faucet.Subscription{}, xerrors.Errorf("upsert subscription: %w", err)
 	}
 	if err := tx.Commit(); err != nil {

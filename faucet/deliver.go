@@ -419,8 +419,8 @@ func (r *deliveryRun) enqueue(ctx context.Context) error {
 // run's error.
 func (r *deliveryRun) scan(ctx context.Context, now time.Time, target ScanTarget, budget time.Duration) bool {
 	logger := r.svc.logger.With(slog.F("subscription", target.KeyHash.ID()))
-	var args pollArguments
-	if err := json.Unmarshal(target.Arguments, &args); err != nil || !args.withinLimits() {
+	var args storedArguments
+	if err := json.Unmarshal(target.Arguments, &args); err != nil || !args.withinLimits() || args.Membership != nil && args.Membership.Validate() != nil {
 		if err := r.endUndecodable(ctx, now, target, logger); err != nil {
 			r.scanErr = cmp.Or(r.scanErr, r.unlessEnded(ctx, err))
 			return false
@@ -460,16 +460,21 @@ func (r *deliveryRun) ranOutOfTime(ctx context.Context, logger slog.Logger) {
 // enqueueWindow reads the next window of target's events under readCtx and
 // queues its matches under ctx, so the time of the reads cannot cut a write
 // short. It moves target on, and reports whether the read is done.
-func (r *deliveryRun) enqueueWindow(ctx, readCtx context.Context, now time.Time, target *ScanTarget, args pollArguments) (bool, error) {
+func (r *deliveryRun) enqueueWindow(ctx, readCtx context.Context, now time.Time, target *ScanTarget, args storedArguments) (bool, error) {
 	s := r.svc
+	var membership MembershipFilter
+	if args.Membership != nil {
+		membership = *args.Membership
+	}
 	page, err := s.store.ScanEvents(readCtx, ScanQuery{
 		EventFilter: EventFilter{
-			Target:    target.Target,
-			Types:     target.EventTypes,
-			HeadSHA:   strings.ToLower(args.SHA),
-			PR:        args.PR,
-			Fields:    args.fieldFilters(func(string) []string { return target.EventTypes }),
-			RepoNames: args.repoNames(),
+			Target:     target.Target,
+			Types:      target.EventTypes,
+			HeadSHA:    strings.ToLower(args.SHA),
+			PR:         args.PR,
+			Membership: membership,
+			Fields:     args.fieldFilters(func(string) []string { return target.EventTypes }),
+			RepoNames:  args.repoNames(),
 		},
 		After:   target.ScannedThrough,
 		Limit:   MaxPendingDeliveries - target.Pending,

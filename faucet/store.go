@@ -90,6 +90,24 @@ type EventFilter struct {
 	PR int32
 	// Fields limits the result to events that pass every filter.
 	Fields []FieldFilter
+	// A nonzero Membership requires a private observation made at receipt.
+	Membership MembershipFilter
+}
+
+// MembershipFilter requires every selected role to have been a member of
+// OrgID at receipt. A missing or stale roster never matches. Never read a
+// membership decision from Event.Data or add it to the payload.
+type MembershipFilter struct {
+	OrgID  int64 `json:"org_id"`
+	Author bool  `json:"author,omitempty"`
+	Sender bool  `json:"sender,omitempty"`
+}
+
+func (m MembershipFilter) Validate() error {
+	if m.OrgID <= 0 || (!m.Author && !m.Sender) {
+		return xerrors.New("a membership filter needs an organization ID and an author or sender")
+	}
+	return nil
 }
 
 // Validate checks the fields of a filter.
@@ -99,8 +117,12 @@ func (f EventFilter) Validate() error {
 		return xerrors.Errorf("target: %w", f.Target.Validate())
 	case f.PR < 0:
 		return xerrors.New("pr must not be negative")
+	case slices.ContainsFunc(f.Fields, func(f FieldFilter) bool { return f.Field == "author_member_of" || f.Field == "sender_member_of" }):
+		return xerrors.New("membership is not a public field filter")
 	case slices.ContainsFunc(f.Fields, func(f FieldFilter) bool { return f.Field == "" }):
 		return xerrors.New("a field filter must name a field")
+	case f.Membership != (MembershipFilter{}):
+		return f.Membership.Validate()
 	}
 	return nil
 }
@@ -195,10 +217,6 @@ type Start struct {
 }
 
 // FieldFilter narrows the events of some types by one member of their data.
-// The exceptions are author_member_of and sender_member_of, which match
-// only a private positive observation at ingest, by decimal organization
-// ID. An unavailable or stale roster never matches. Never read these from
-// Data or add them to it.
 type FieldFilter struct {
 	// Field names a string, integer or boolean member of the data, for example
 	// "head_branch".
@@ -351,8 +369,8 @@ type Store interface {
 	// expired counts as absent and is replaced whole. When the principal
 	// already holds maxLive live subscriptions under other keys it returns
 	// ErrSubscriptionLimit and writes nothing. maxLive must be positive.
-	// A store that supports membership filters must recheck the grant at
-	// the write and return ErrMembershipAccess if it was revoked.
+	// A store that supports membership filters must recheck membership and target
+	// grants at the write and return ErrMembershipAccess if either was revoked.
 	UpsertSubscription(ctx context.Context, sub Subscription, now time.Time, maxLive int) (Subscription, error)
 	// DeleteSubscription deletes the subscription with this key if it belongs
 	// to principal, live or not, and reports whether it did. Another

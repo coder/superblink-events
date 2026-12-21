@@ -83,7 +83,7 @@ func TestMemberFiltersReadOnlyTheDecisionAtInsert(t *testing.T) {
 	insert("unknown", opened, 7, `{"sender_id":0,"author_member_of":"7","sender_member_of":"7"}`)
 	author := insert("author", opened, 7, activity)
 	other := insert("other-org", opened, 8, forged)
-	ci := insert("not-a-pr", run, 7, `{"author_id":11,"sender_id":11}`)
+	insert("not-a-pr", run, 7, `{"author_id":11,"sender_id":11}`)
 
 	require.NoError(t, store.SaveMembers(ctx, 7, before.ReceivedAt, []int64{22}))
 	for _, original := range []faucet.Event{before, author} {
@@ -95,27 +95,25 @@ func TestMemberFiltersReadOnlyTheDecisionAtInsert(t *testing.T) {
 	sender := insert("sender", opened, 7, activity)
 	both := insert("both", review, 7, `{"author_id":22,"sender_id":22}`)
 
-	types := []string{opened, review, run}
-	byAuthor := faucet.FieldFilter{Field: "author_member_of", Types: types, Values: []string{"7"}}
-	bySender := faucet.FieldFilter{Field: "sender_member_of", Types: types, Values: []string{"7"}}
+	byAuthor := faucet.MembershipFilter{OrgID: 7, Author: true}
+	bySender := faucet.MembershipFilter{OrgID: 7, Sender: true}
 	for _, tt := range []struct {
-		name   string
-		fields []faucet.FieldFilter
-		limit  int32
-		want   []faucet.Event
+		name       string
+		membership faucet.MembershipFilter
+		fields     []faucet.FieldFilter
+		limit      int32
+		want       []faucet.Event
 	}{
-		{"author", []faucet.FieldFilter{byAuthor}, 10, []faucet.Event{author, both}},
-		{"sender", []faucet.FieldFilter{bySender}, 10, []faucet.Event{sender, both}},
-		{"both", []faucet.FieldFilter{byAuthor, bySender}, 10, []faucet.Event{both}},
-		{"before the page limit", []faucet.FieldFilter{bySender}, 1, []faucet.Event{sender}},
-		{"either organization", []faucet.FieldFilter{{Field: "author_member_of", Types: types, Values: []string{"7", "8"}}}, 10, []faucet.Event{author, other, both}},
-		{"only the named types", []faucet.FieldFilter{{Field: "author_member_of", Types: []string{opened}, Values: []string{"7"}}}, 10, []faucet.Event{author, ci, both}},
-		{"decimal ID only", []faucet.FieldFilter{{Field: "sender_member_of", Types: types, Values: []string{"07", "octocat", "true"}}}, 10, nil},
-		{"with a data filter", []faucet.FieldFilter{byAuthor, {Field: "author_login", Types: types, Values: []string{"octocat"}, IgnoreCase: true}}, 10, []faucet.Event{author}},
+		{"author", byAuthor, nil, 10, []faucet.Event{author, both}},
+		{"sender", bySender, nil, 10, []faucet.Event{sender, both}},
+		{"both", faucet.MembershipFilter{OrgID: 7, Author: true, Sender: true}, nil, 10, []faucet.Event{both}},
+		{"before the page limit", bySender, nil, 1, []faucet.Event{sender}},
+		{"other organization", faucet.MembershipFilter{OrgID: 8, Author: true}, nil, 10, []faucet.Event{other}},
+		{"with a data filter", byAuthor, []faucet.FieldFilter{{Field: "author_login", Types: []string{opened, review}, Values: []string{"octocat"}, IgnoreCase: true}}, 10, []faucet.Event{author}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			filter := faucet.EventFilter{Target: faucet.RepoTarget(42), Fields: tt.fields}
+			filter := faucet.EventFilter{Target: faucet.RepoTarget(42), Membership: tt.membership, Fields: tt.fields}
 			poll, err := store.PollEvents(ctx, faucet.PollQuery{EventFilter: filter, Limit: tt.limit})
 			require.NoError(t, err)
 			require.Equal(t, tt.want, poll.Events)
@@ -201,8 +199,8 @@ func TestTheEventMembershipMigrationLeavesThePublicLogAlone(t *testing.T) {
 		t.Helper()
 		page, err := store.PollEvents(ctx, faucet.PollQuery{
 			EventFilter: faucet.EventFilter{
-				Target: faucet.AllTarget(),
-				Fields: []faucet.FieldFilter{{Field: "author_member_of", Types: []string{"pr.opened"}, Values: []string{"7"}}},
+				Target:     faucet.AllTarget(),
+				Membership: faucet.MembershipFilter{OrgID: 7, Author: true},
 			},
 			Limit: 10,
 		})

@@ -45,6 +45,7 @@ type waitInput struct {
 	Cursor   *string  `json:"cursor,omitempty" jsonschema:"return events after this cursor, the string that an earlier result or events/poll returned"`
 	TimeoutS *int     `json:"timeout_s,omitempty" jsonschema:"seconds to wait for an event, from 1 to 50, default 45"`
 	fieldArguments
+	membershipArguments
 }
 
 type waitEvent struct {
@@ -167,6 +168,8 @@ func (in waitInput) parse() (waitRequest, error) {
 		types = append(types, entryTypes[i]...)
 	}
 	values := in.byName()
+	values["author_member_of"] = in.AuthorMemberOf
+	values["sender_member_of"] = in.SenderMemberOf
 	for _, f := range fieldFilters {
 		if len(values[f.name]) == 0 {
 			continue
@@ -230,10 +233,11 @@ func (s *Service) waitForEvents(ctx context.Context, _ *mcp.CallToolRequest, in 
 	if err != nil {
 		return nil, waitOutput{}, err
 	}
-	if err := s.bindMembership(p, &in.fieldArguments); err != nil {
+	req, err := in.parse()
+	if err != nil {
 		return nil, waitOutput{}, err
 	}
-	req, err := in.parse()
+	req.query.Membership, err = s.bindMembership(p, in.membershipArguments)
 	if err != nil {
 		return nil, waitOutput{}, err
 	}

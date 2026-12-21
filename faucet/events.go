@@ -263,7 +263,8 @@ func (s *Service) pollEventsMethod(ctx context.Context, _ *mcp.ServerSession, p 
 	if err != nil {
 		return nil, accessError(err)
 	}
-	if err := s.bindMembership(principal, &req.args.fieldArguments); err != nil {
+	req.query.Membership, err = s.bindMembership(principal, req.args.membershipArguments)
+	if err != nil {
 		return nil, accessError(err)
 	}
 	req.query.Fields = req.args.fieldFilters(func(string) []string { return req.query.Types })

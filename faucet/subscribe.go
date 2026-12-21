@@ -220,10 +220,11 @@ func (s *Service) subscribeMethod(ctx context.Context, _ *mcp.ServerSession, p *
 	if err != nil {
 		return nil, err
 	}
-	if err := s.bindMembership(principal, &req.arguments.fieldArguments); err != nil {
+	membership, err := s.bindMembership(principal, req.arguments.membershipArguments)
+	if err != nil {
 		return nil, accessError(err)
 	}
-	canonical := canonicalArguments(req.arguments)
+	canonical := canonicalArguments(req.arguments.eventArguments, membership)
 	key := NewSubscriptionKeyHash(principal.Login, req.callbackURL, req.entry.name, canonical)
 	target, err := s.authorizeFreshTarget(ctx, logger, principal, "subscribe", req.arguments.targetArguments)
 	if err != nil {
@@ -325,10 +326,11 @@ func (s *Service) unsubscribeMethod(ctx context.Context, _ *mcp.ServerSession, p
 	if err != nil {
 		return nil, err
 	}
-	if err := s.bindMembership(principal, &args.fieldArguments); err != nil {
+	membership, err := s.bindMembership(principal, args.membershipArguments)
+	if err != nil {
 		return nil, accessError(err)
 	}
-	key := NewSubscriptionKeyHash(principal.Login, callbackURL, entry.name, canonicalArguments(args))
+	key := NewSubscriptionKeyHash(principal.Login, callbackURL, entry.name, canonicalArguments(args.eventArguments, membership))
 	return s.endSubscription(ctx, logger, principal, key)
 }
 
@@ -521,14 +523,15 @@ func parseSubscriptionName(rawName, arguments json.RawMessage, input func(*catal
 // and so keep their key, and so do arguments that name a repository, from
 // before owner and all targets existed. repos is in lower case, which a store
 // that reads it compares.
-func canonicalArguments(args pollArguments) json.RawMessage {
-	return marshalRaw(struct {
-		targetArguments
-		SHA     string   `json:"sha,omitempty"`
-		PR      int32    `json:"pr,omitempty"`
-		Actions []string `json:"actions,omitempty"`
-		fieldArguments
-	}{args.normalized(), args.SHA, args.PR, sortedSet(args.Actions), args.canonical()})
+func canonicalArguments(args eventArguments, membership MembershipFilter) json.RawMessage {
+	args.targetArguments = args.normalized()
+	args.Actions = sortedSet(args.Actions)
+	args.fieldArguments = args.canonical()
+	stored := storedArguments{eventArguments: args}
+	if membership != (MembershipFilter{}) {
+		stored.Membership = &membership
+	}
+	return marshalRaw(stored)
 }
 
 type deliveryParams struct {

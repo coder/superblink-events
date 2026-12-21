@@ -375,6 +375,9 @@ func (s *fakeStore) ScanEvents(_ context.Context, q faucet.ScanQuery) (faucet.Sc
 
 func matches(e faucet.Event, f faucet.EventFilter) bool {
 	switch {
+	case f.Membership != (faucet.MembershipFilter{}):
+		// The fake has no private observations. Payload fields cannot substitute.
+		return false
 	case !f.Target.Covers(e.RepoID, e.OwnerID):
 		return false
 	case len(f.RepoNames) > 0 && !slices.Contains(f.RepoNames, strings.ToLower(e.RepoName)):

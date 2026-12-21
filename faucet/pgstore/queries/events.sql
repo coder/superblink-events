@@ -62,17 +62,12 @@ WITH mark AS (
     AND (cardinality(sqlc.arg(types)::text[]) = 0 OR e.type = ANY(sqlc.arg(types)::text[]))
     AND (sqlc.arg(head_sha)::text = '' OR e.head_sha = sqlc.arg(head_sha)::text)
     AND (sqlc.arg(pr)::int = 0 OR sqlc.arg(pr)::int = ANY(e.prs))
+    AND (sqlc.arg(member_org_id)::bigint = 0 OR faucet_matches_membership(
+      e.id, sqlc.arg(member_org_id)::bigint, sqlc.arg(member_author)::boolean, sqlc.arg(member_sender)::boolean))
     AND NOT EXISTS (
       SELECT 1 FROM jsonb_to_recordset(sqlc.arg(fields)::text::jsonb) AS f(field text, matches text[], types text[], ignore_case boolean)
       WHERE e.type = ANY(f.types)
-        AND NOT COALESCE(CASE
-          WHEN f.field = 'author_member_of' THEN
-            (SELECT m.org_id::text FROM faucet_event_membership m WHERE m.event_id = e.id AND m.author_member)
-          WHEN f.field = 'sender_member_of' THEN
-            (SELECT m.org_id::text FROM faucet_event_membership m WHERE m.event_id = e.id AND m.sender_member)
-          WHEN f.ignore_case THEN lower(e.data ->> f.field)
-          ELSE e.data ->> f.field
-        END = ANY(f.matches), false)
+        AND NOT COALESCE(CASE WHEN f.ignore_case THEN lower(e.data ->> f.field) ELSE e.data ->> f.field END = ANY(f.matches), false)
     )
   ORDER BY e.id
   LIMIT sqlc.arg(row_limit)
@@ -122,17 +117,12 @@ WITH line AS (
     AND (cardinality(sqlc.arg(types)::text[]) = 0 OR e.type = ANY(sqlc.arg(types)::text[]))
     AND (sqlc.arg(head_sha)::text = '' OR e.head_sha = sqlc.arg(head_sha)::text)
     AND (sqlc.arg(pr)::int = 0 OR sqlc.arg(pr)::int = ANY(e.prs))
+    AND (sqlc.arg(member_org_id)::bigint = 0 OR faucet_matches_membership(
+      e.id, sqlc.arg(member_org_id)::bigint, sqlc.arg(member_author)::boolean, sqlc.arg(member_sender)::boolean))
     AND NOT EXISTS (
       SELECT 1 FROM jsonb_to_recordset(sqlc.arg(fields)::text::jsonb) AS f(field text, matches text[], types text[], ignore_case boolean)
       WHERE e.type = ANY(f.types)
-        AND NOT COALESCE(CASE
-          WHEN f.field = 'author_member_of' THEN
-            (SELECT m.org_id::text FROM faucet_event_membership m WHERE m.event_id = e.id AND m.author_member)
-          WHEN f.field = 'sender_member_of' THEN
-            (SELECT m.org_id::text FROM faucet_event_membership m WHERE m.event_id = e.id AND m.sender_member)
-          WHEN f.ignore_case THEN lower(e.data ->> f.field)
-          ELSE e.data ->> f.field
-        END = ANY(f.matches), false)
+        AND NOT COALESCE(CASE WHEN f.ignore_case THEN lower(e.data ->> f.field) ELSE e.data ->> f.field END = ANY(f.matches), false)
     )
   ORDER BY CASE sqlc.arg(target_kind)::text WHEN 'repo' THEN e.repo_seq WHEN 'owner' THEN e.owner_seq ELSE e.id END
   LIMIT sqlc.arg(row_limit)
