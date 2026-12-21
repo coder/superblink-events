@@ -257,13 +257,19 @@ func TestDisablingAClientDeletesItsSubscriptions(t *testing.T) {
 	t.Parallel()
 	getenv, store := newClientsDatabase(t)
 	ctx := context.Background()
-	_, _, err := clients(t, getenv, "create", "-resource", "https://faucet.example.com/github/mcp", "-grant", "repo:coder/faucet", "ci-watcher")
+	_, _, err := clients(t, getenv, "create", "-resource", "https://faucet.example.com/github/mcp", "-grant", "repo:coder/faucet", "-grant", "all", "-grant", "members:7", "ci-watcher")
 	require.NoError(t, err)
 	now := time.Now()
 	mine := []faucet.Subscription{
 		subscriptionOf("svc:ci-watcher", "https://hooks.example.test/1", now.Add(time.Hour)),
 		subscriptionOf("svc:ci-watcher", "https://hooks.example.test/2", now.Add(time.Hour)),
 	}
+	private := subscriptionOf("svc:ci-watcher", "https://hooks.example.test/3", now.Add(time.Hour))
+	private.EventType, private.EventTypes = "pr.activity", []string{"pr.opened"}
+	private.Target = faucet.AllTarget()
+	private.Arguments = json.RawMessage(`{"all":true,"membership":{"org_id":7,"sender":true}}`)
+	private.KeyHash = faucet.NewSubscriptionKeyHash(private.Principal, private.CallbackURL, private.EventType, private.Arguments)
+	mine = append(mine, private)
 	other := subscriptionOf("alice", "https://hooks.example.test/1", now.Add(time.Hour))
 	for _, sub := range append(mine, other) {
 		_, err := store.UpsertSubscription(ctx, sub, now, 10)
@@ -272,7 +278,7 @@ func TestDisablingAClientDeletesItsSubscriptions(t *testing.T) {
 
 	out, _, err := clients(t, getenv, "disable", "ci-watcher")
 	require.NoError(t, err)
-	require.Contains(t, out, "deleted its 2 subscriptions")
+	require.Contains(t, out, "deleted its membership subscriptions and 2 other subscriptions")
 	for _, sub := range mine {
 		deleted, err := store.DeleteSubscription(ctx, sub.Principal, sub.KeyHash)
 		require.NoError(t, err)
@@ -619,7 +625,7 @@ func TestTheClientsCommandUpdatesAClientInPlace(t *testing.T) {
 
 	out, _, err = clients(t, getenv, "update", "superblink", "-scope", "events:read")
 	require.NoError(t, err)
-	require.Equal(t, "superblink holds repo:coder/faucet, org:Coder#7, with the scopes events:read.\nIt holds no events:subscribe, so Superblink Events deleted its 0 subscriptions.\n", out)
+	require.Equal(t, "superblink holds repo:coder/faucet, org:Coder#7, with the scopes events:read.\nIt holds no events:subscribe, so Superblink Events deleted its membership subscriptions and 0 other subscriptions.\n", out)
 
 	out, _, err = clients(t, getenv, "update", "superblink", "-scope", "events:subscribe", "-grant", "all")
 	require.NoError(t, err)

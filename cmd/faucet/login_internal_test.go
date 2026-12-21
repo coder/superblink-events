@@ -635,7 +635,7 @@ func TestUpdatingAClientReachesItsTokenOnTheNextRequest(t *testing.T) {
 	require.NoError(t, poll(session))
 	require.NoError(t, subscribeTo(ctx, session, "octo-org/octo-repo"))
 
-	require.Contains(t, update("-scope", "events:read"), "Superblink Events deleted its 1 subscriptions", "a client that cannot subscribe keeps no subscription")
+	require.Contains(t, update("-scope", "events:read"), "Superblink Events deleted its membership subscriptions and 1 other subscriptions", "a client that cannot subscribe keeps no subscription")
 	require.NoError(t, poll(session), "the token keeps the scope that the client holds")
 	require.Error(t, subscribeTo(ctx, session, "octo-org/octo-repo"), "the token drops the scope that the client lost")
 	narrow := connectSubscriber(ctx, t, ts, srv.token(t, "ci-watcher", secret))

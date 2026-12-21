@@ -171,7 +171,7 @@ func disableClient(ctx context.Context, id string, store clientStore, now time.T
 	if err != nil {
 		return xerrors.Errorf("%s is disabled, but its subscriptions could not be deleted, so run the command again: %w", c.ID, err)
 	}
-	_, err = fmt.Fprintf(stdout, "%s is disabled since %s, and Superblink Events deleted its %d subscriptions. Its tokens fail on their next request.\n",
+	_, err = fmt.Fprintf(stdout, "%s is disabled since %s, and Superblink Events deleted its membership subscriptions and %d other subscriptions. Its tokens fail on their next request.\n",
 		c.ID, c.DisabledAt.UTC().Format(time.RFC3339), deleted)
 	return err
 }
@@ -316,7 +316,7 @@ func updateClient(ctx context.Context, args []string, store clientStore, stdout,
 		if err != nil {
 			return xerrors.Errorf("%s holds no %s now, but its subscriptions could not be deleted, so run faucet clients update again: %w", id, faucet.ScopeEventsSubscribe, err)
 		}
-		if _, err := fmt.Fprintf(stdout, "It holds no %s, so Superblink Events deleted its %d subscriptions.\n", faucet.ScopeEventsSubscribe, deleted); err != nil {
+		if _, err := fmt.Fprintf(stdout, "It holds no %s, so Superblink Events deleted its membership subscriptions and %d other subscriptions.\n", faucet.ScopeEventsSubscribe, deleted); err != nil {
 			return err
 		}
 	}
