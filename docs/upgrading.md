@@ -2,6 +2,16 @@
 
 The server applies every schema change at start (on Vercel, in production only, see [deploy.md](deploy.md#previews-are-off-on-purpose)). This page lists what else an upgrade asks of you.
 
+## To sender and author filters
+
+Wait until every instance runs the new build before using the new [account filters](events.md#field-filters). An older instance can send a subscription events that its filters exclude, or skip reviews and comments whose author it cannot match. End those subscriptions before rolling back. A store of your own must match integer fields by their decimal text.
+
+Existing waits with `pr.activity` and `author_login` keep returning all the other names they request. For example, a wait that also names `pr.reviews` still gets reviews by anyone. To filter both by the same account, use `author_id`. To select different authors, run separate waits with independent cursors.
+
+Migrations 23 and 24 add a private roster, per-event membership observations and subscription grant enforcement. They leave existing events without membership observations. Membership filters require [additional configuration](deploy.md#membership-filters). If you embed the library, leave them off unless the store separates private observations from event data and enforces grant revocation on queued deliveries.
+
+Before a rollback, remove membership grants and end subscriptions that use new filters. The previous build can ignore unknown filters. Rolling back the migrations removes the subscription checks and permanently deletes the stored rosters and membership observations. It leaves the public event data intact.
+
 ## To a gap that waits for its endpoint (migration `000022_gap_attempts`)
 
 This came in [#99](https://github.com/coder/superblink-events/pull/99). Settings and routes do not change. A gap used to get one send and end whatever the answer, so an endpoint that was down when a delivery gave up never learned of the loss, and the `cursor` of the next event passed the lost one. Now a gap stays owed until the endpoint takes it, for as many sends as a delivery's attempts, and then the subscription lapses (see [webhooks.md](webhooks.md#control-messages)).

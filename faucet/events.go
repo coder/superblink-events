@@ -126,7 +126,7 @@ func (s *Service) listEvents(_ context.Context, _ *mcp.ServerSession, p *eventsL
 
 type pollRequest struct {
 	entry  *catalogEntry
-	target targetArguments
+	args   pollArguments
 	query  PollQuery
 	cursor *cursor
 	maxAge time.Duration
@@ -147,13 +147,12 @@ func parsePoll(p *eventsPollParams) (pollRequest, error) {
 	}
 	types := entry.types(args.Actions)
 	req := pollRequest{
-		entry:  entry,
-		target: args.targetArguments,
+		entry: entry,
+		args:  args,
 		query: PollQuery{EventFilter: EventFilter{
 			Types:     types,
 			HeadSHA:   strings.ToLower(args.SHA),
 			PR:        args.PR,
-			Fields:    args.fieldFilters(func(string) []string { return types }),
 			RepoNames: args.repoNames(),
 		}},
 		limit: pageLimit,
@@ -258,13 +257,18 @@ func (s *Service) pollEventsMethod(ctx context.Context, _ *mcp.ServerSession, p 
 	if err != nil {
 		return nil, err
 	}
-	logger := s.logger.With(req.target.logField(), slog.F("event", req.entry.name))
+	logger := s.logger.With(req.args.logField(), slog.F("event", req.entry.name))
 
 	principal, err := s.principal(ctx, logger, "poll", ScopeEventsRead)
 	if err != nil {
 		return nil, accessError(err)
 	}
-	target, err := s.authorizeTarget(ctx, logger, principal, "poll", req.target)
+	req.query.Membership, err = s.bindMembership(principal, req.args.membershipArguments)
+	if err != nil {
+		return nil, accessError(err)
+	}
+	req.query.Fields = req.args.fieldFilters(func(string) []string { return req.query.Types })
+	target, err := s.authorizeTarget(ctx, logger, principal, "poll", req.args.targetArguments)
 	if err != nil {
 		return nil, accessError(err)
 	}

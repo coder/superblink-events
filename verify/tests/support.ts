@@ -622,7 +622,7 @@ export class Faucet {
 
   // cronJob calls GET /cron/<job> the way Vercel Cron does, with the run's cron secret as a bearer token. opts.send says
   // what the request carries instead, as a function of the secret, so that no test names the secret.
-  async cronJob(job: 'purge' | 'deliver' | 'redeliver', opts: CronOptions = {}): Promise<Reply> {
+  async cronJob(job: 'purge' | 'deliver' | 'redeliver' | 'members', opts: CronOptions = {}): Promise<Reply> {
     const send = opts.send ?? ((secret: string): CronCredentials => ({ authorization: `Bearer ${secret}` }));
     const { authorization, query, body } = send(this.#cronSecret);
     const headers = new Headers();

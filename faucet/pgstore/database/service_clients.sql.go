@@ -127,6 +127,19 @@ func (q *Queries) ListServiceClients(ctx context.Context) ([]FaucetServiceClient
 	return items, nil
 }
 
+const lockSubscriptionGrants = `-- name: LockSubscriptionGrants :one
+SELECT grants FROM faucet_service_clients
+WHERE client_id = $1 AND disabled_at IS NULL AND 'events:subscribe' = ANY(scopes)
+FOR SHARE
+`
+
+func (q *Queries) LockSubscriptionGrants(ctx context.Context, clientID string) ([]string, error) {
+	row := q.db.QueryRowContext(ctx, lockSubscriptionGrants, clientID)
+	var grants []string
+	err := row.Scan(pq.Array(&grants))
+	return grants, err
+}
+
 const updateServiceClient = `-- name: UpdateServiceClient :one
 UPDATE faucet_service_clients
 SET grants = CASE WHEN $1::boolean THEN $2::text[] ELSE grants END,

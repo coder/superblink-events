@@ -423,7 +423,7 @@ func pollEventsAppliesFieldFilters(t *testing.T, s faucet.Store) {
 	)
 	var e []faucet.Event
 	for i, sp := range []struct{ typ, data string }{
-		{run, `{"head_branch":"main","conclusion":"failure","from_fork":false}`},
+		{run, `{"head_branch":"main","conclusion":"failure","from_fork":false,"sender_id":9007199254740993}`},
 		{run, `{"head_branch":"main","conclusion":"success","from_fork":false}`},
 		{run, `{"head_branch":"dev","conclusion":"failure","from_fork":false}`},
 		{pr, `{"base_branch":"main","head_branch":"dev","author_login":"Codertocat"}`},
@@ -457,6 +457,7 @@ func pollEventsAppliesFieldFilters(t *testing.T, s faucet.Store) {
 			conclusion("failure", "timed_out"),
 			{Field: "head_branch", Values: []string{"main"}, Types: runs},
 		}, []faucet.Event{e[0], e[4]}},
+		{"an integer by its exact decimal text", runs, []faucet.FieldFilter{{Field: "sender_id", Values: []string{"9007199254740993"}, Types: runs}}, []faucet.Event{e[0]}},
 		{"a boolean by its text", runs, []faucet.FieldFilter{{Field: "from_fork", Values: []string{"false"}, Types: runs}}, []faucet.Event{e[0], e[1], e[2]}},
 		{"a null member passes no value", runs, []faucet.FieldFilter{conclusion("failure", "success", "timed_out", "null", "")}, []faucet.Event{e[0], e[1], e[2], e[4]}},
 		{"a missing member passes no value", runs, []faucet.FieldFilter{{Field: "from_fork", Values: []string{"true", "false", ""}, Types: runs}}, []faucet.Event{e[0], e[1], e[2], e[4]}},

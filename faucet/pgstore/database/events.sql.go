@@ -173,6 +173,64 @@ func (q *Queries) DeleteLiveSubscription(ctx context.Context, arg DeleteLiveSubs
 	return i, err
 }
 
+const deleteRevokedSubscription = `-- name: DeleteRevokedSubscription :one
+DELETE FROM faucet_subscriptions
+WHERE key_hash = $1 AND principal = $2 AND expires_at > $3
+  AND target_kind = $4 AND repo_id = $5 AND owner_id = $6
+RETURNING key_hash, principal, callback_url, event_type, arguments, repo_id, secret_enc, cursor, created_at, updated_at, expires_at, scanned_through, last_delivery_at, last_error, failed_since, previous_secret_enc, previous_secret_until, gap_through, gap_lease_until, event_types, target_kind, owner_id, position, lost_through, lost_after, gap_attempts
+`
+
+type DeleteRevokedSubscriptionParams struct {
+	KeyHash    []byte
+	Principal  string
+	Now        time.Time
+	TargetKind string
+	RepoID     int64
+	OwnerID    int64
+}
+
+// The same name can already have been renewed for another repository or owner.
+func (q *Queries) DeleteRevokedSubscription(ctx context.Context, arg DeleteRevokedSubscriptionParams) (FaucetSubscription, error) {
+	row := q.db.QueryRowContext(ctx, deleteRevokedSubscription,
+		arg.KeyHash,
+		arg.Principal,
+		arg.Now,
+		arg.TargetKind,
+		arg.RepoID,
+		arg.OwnerID,
+	)
+	var i FaucetSubscription
+	err := row.Scan(
+		&i.KeyHash,
+		&i.Principal,
+		&i.CallbackUrl,
+		&i.EventType,
+		&i.Arguments,
+		&i.RepoID,
+		&i.SecretEnc,
+		&i.Cursor,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.ExpiresAt,
+		&i.ScannedThrough,
+		&i.LastDeliveryAt,
+		&i.LastError,
+		&i.FailedSince,
+		&i.PreviousSecretEnc,
+		&i.PreviousSecretUntil,
+		&i.GapThrough,
+		&i.GapLeaseUntil,
+		pq.Array(&i.EventTypes),
+		&i.TargetKind,
+		&i.OwnerID,
+		&i.Position,
+		&i.LostThrough,
+		&i.LostAfter,
+		&i.GapAttempts,
+	)
+	return i, err
+}
+
 const deleteSubscription = `-- name: DeleteSubscription :execrows
 DELETE FROM faucet_subscriptions WHERE key_hash = $1 AND principal = $2
 `
@@ -364,6 +422,17 @@ func (q *Queries) LockSubscriptions(ctx context.Context, principal string) error
 	return err
 }
 
+const memberSyncTime = `-- name: MemberSyncTime :one
+SELECT clock_timestamp()::timestamptz
+`
+
+func (q *Queries) MemberSyncTime(ctx context.Context) (time.Time, error) {
+	row := q.db.QueryRowContext(ctx, memberSyncTime)
+	var column_1 time.Time
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const pollLine = `-- name: PollLine :many
 WITH line AS (
   SELECT
@@ -391,13 +460,15 @@ WITH line AS (
     AND (cardinality($7::text[]) = 0 OR e.type = ANY($7::text[]))
     AND ($8::text = '' OR e.head_sha = $8::text)
     AND ($9::int = 0 OR $9::int = ANY(e.prs))
+    AND ($10::bigint = 0 OR faucet_matches_membership(
+      e.id, $10::bigint, $11::boolean, $12::boolean))
     AND NOT EXISTS (
-      SELECT 1 FROM jsonb_to_recordset($10::text::jsonb) AS f(field text, matches text[], types text[], ignore_case boolean)
+      SELECT 1 FROM jsonb_to_recordset($13::text::jsonb) AS f(field text, matches text[], types text[], ignore_case boolean)
       WHERE e.type = ANY(f.types)
         AND NOT COALESCE(CASE WHEN f.ignore_case THEN lower(e.data ->> f.field) ELSE e.data ->> f.field END = ANY(f.matches), false)
     )
   ORDER BY CASE $1::text WHEN 'repo' THEN e.repo_seq WHEN 'owner' THEN e.owner_seq ELSE e.id END
-  LIMIT $11
+  LIMIT $14
 )
 SELECT
   line.head,
@@ -410,17 +481,20 @@ ORDER BY page.id
 `
 
 type PollLineParams struct {
-	TargetKind string
-	RepoID     int64
-	OwnerID    int64
-	After      int64
-	Through    int64
-	RepoNames  []string
-	Types      []string
-	HeadSha    string
-	Pr         int32
-	Fields     string
-	RowLimit   int32
+	TargetKind   string
+	RepoID       int64
+	OwnerID      int64
+	After        int64
+	Through      int64
+	RepoNames    []string
+	Types        []string
+	HeadSha      string
+	Pr           int32
+	MemberOrgID  int64
+	MemberAuthor bool
+	MemberSender bool
+	Fields       string
+	RowLimit     int32
 }
 
 type PollLineRow struct {
@@ -461,6 +535,9 @@ func (q *Queries) PollLine(ctx context.Context, arg PollLineParams) ([]PollLineR
 		pq.Array(arg.Types),
 		arg.HeadSha,
 		arg.Pr,
+		arg.MemberOrgID,
+		arg.MemberAuthor,
+		arg.MemberSender,
 		arg.Fields,
 		arg.RowLimit,
 	)
@@ -545,6 +622,27 @@ func (q *Queries) RaisePurgeMark(ctx context.Context, through int64) (int64, err
 	return purged_through, err
 }
 
+const saveMembers = `-- name: SaveMembers :exec
+INSERT INTO faucet_org_members (org_id, checked_at, ids)
+SELECT $1::bigint, $2::timestamptz,
+       COALESCE(jsonb_object_agg(m.id, true), '{}'::jsonb)
+FROM unnest($3::bigint[]) AS m(id)
+ON CONFLICT (org_id) DO UPDATE
+SET checked_at = EXCLUDED.checked_at, ids = EXCLUDED.ids
+WHERE EXCLUDED.checked_at > faucet_org_members.checked_at
+`
+
+type SaveMembersParams struct {
+	OrgID     int64
+	CheckedAt time.Time
+	Ids       []int64
+}
+
+func (q *Queries) SaveMembers(ctx context.Context, arg SaveMembersParams) error {
+	_, err := q.db.ExecContext(ctx, saveMembers, arg.OrgID, arg.CheckedAt, pq.Array(arg.Ids))
+	return err
+}
+
 const scanEvents = `-- name: ScanEvents :many
 WITH mark AS (
   SELECT purged_through FROM faucet_purge_mark
@@ -564,13 +662,15 @@ WITH mark AS (
     AND (cardinality($7::text[]) = 0 OR e.type = ANY($7::text[]))
     AND ($8::text = '' OR e.head_sha = $8::text)
     AND ($9::int = 0 OR $9::int = ANY(e.prs))
+    AND ($10::bigint = 0 OR faucet_matches_membership(
+      e.id, $10::bigint, $11::boolean, $12::boolean))
     AND NOT EXISTS (
-      SELECT 1 FROM jsonb_to_recordset($10::text::jsonb) AS f(field text, matches text[], types text[], ignore_case boolean)
+      SELECT 1 FROM jsonb_to_recordset($13::text::jsonb) AS f(field text, matches text[], types text[], ignore_case boolean)
       WHERE e.type = ANY(f.types)
         AND NOT COALESCE(CASE WHEN f.ignore_case THEN lower(e.data ->> f.field) ELSE e.data ->> f.field END = ANY(f.matches), false)
     )
   ORDER BY e.id
-  LIMIT $11
+  LIMIT $14
 )
 SELECT
   head.max_id AS head,
@@ -583,17 +683,20 @@ ORDER BY page.id
 `
 
 type ScanEventsParams struct {
-	TargetKind string
-	RepoID     int64
-	OwnerID    int64
-	RepoNames  []string
-	AfterID    int64
-	Through    int64
-	Types      []string
-	HeadSha    string
-	Pr         int32
-	Fields     string
-	RowLimit   int32
+	TargetKind   string
+	RepoID       int64
+	OwnerID      int64
+	RepoNames    []string
+	AfterID      int64
+	Through      int64
+	Types        []string
+	HeadSha      string
+	Pr           int32
+	MemberOrgID  int64
+	MemberAuthor bool
+	MemberSender bool
+	Fields       string
+	RowLimit     int32
 }
 
 type ScanEventsRow struct {
@@ -629,6 +732,9 @@ func (q *Queries) ScanEvents(ctx context.Context, arg ScanEventsParams) ([]ScanE
 		pq.Array(arg.Types),
 		arg.HeadSha,
 		arg.Pr,
+		arg.MemberOrgID,
+		arg.MemberAuthor,
+		arg.MemberSender,
 		arg.Fields,
 		arg.RowLimit,
 	)

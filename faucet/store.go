@@ -90,6 +90,24 @@ type EventFilter struct {
 	PR int32
 	// Fields limits the result to events that pass every filter.
 	Fields []FieldFilter
+	// A nonzero Membership requires a private observation made at receipt.
+	Membership MembershipFilter
+}
+
+// MembershipFilter requires every selected role to have been a member of
+// OrgID at receipt. A missing or stale roster never matches. Never read a
+// membership decision from Event.Data or add it to the payload.
+type MembershipFilter struct {
+	OrgID  int64 `json:"org_id"`
+	Author bool  `json:"author,omitempty"`
+	Sender bool  `json:"sender,omitempty"`
+}
+
+func (m MembershipFilter) Validate() error {
+	if m.OrgID <= 0 || (!m.Author && !m.Sender) {
+		return xerrors.New("a membership filter needs an organization ID and an author or sender")
+	}
+	return nil
 }
 
 // Validate checks the fields of a filter.
@@ -99,8 +117,12 @@ func (f EventFilter) Validate() error {
 		return xerrors.Errorf("target: %w", f.Target.Validate())
 	case f.PR < 0:
 		return xerrors.New("pr must not be negative")
+	case slices.ContainsFunc(f.Fields, func(f FieldFilter) bool { return f.Field == "author_member_of" || f.Field == "sender_member_of" }):
+		return xerrors.New("membership is not a public field filter")
 	case slices.ContainsFunc(f.Fields, func(f FieldFilter) bool { return f.Field == "" }):
 		return xerrors.New("a field filter must name a field")
+	case f.Membership != (MembershipFilter{}):
+		return f.Membership.Validate()
 	}
 	return nil
 }
@@ -196,12 +218,11 @@ type Start struct {
 
 // FieldFilter narrows the events of some types by one member of their data.
 type FieldFilter struct {
-	// Field names a string or boolean member of the data, for example
+	// Field names a string, integer or boolean member of the data, for example
 	// "head_branch".
 	Field string
-	// Values are the texts that pass: a string member passes when its value is
-	// one of them, and a boolean member when "true" or "false" is. An event
-	// without the member does not pass.
+	// Values are the texts that pass: the string itself, a decimal integer or
+	// "true" or "false". An event without the member does not pass.
 	Values []string
 	// Types are the event types that the filter narrows. An event of another
 	// type passes it.
@@ -348,6 +369,13 @@ type Store interface {
 	// expired counts as absent and is replaced whole. When the principal
 	// already holds maxLive live subscriptions under other keys it returns
 	// ErrSubscriptionLimit and writes nothing. maxLive must be positive.
+	// A store that supports membership filters must check sub.MembershipRequirements
+	// at the write and return ErrMembershipAccess if either grant was revoked.
+	// If the target is no longer accessible or resolves to a different ID,
+	// atomically delete the live row matching sub.KeyHash, Principal and Target
+	// and its deliveries. Return that row with ErrMembershipAccess so the caller
+	// can send the termination notice. Return a zero Subscription on any other
+	// failure, including when no matching row was removed.
 	UpsertSubscription(ctx context.Context, sub Subscription, now time.Time, maxLive int) (Subscription, error)
 	// DeleteSubscription deletes the subscription with this key if it belongs
 	// to principal, live or not, and reports whether it did. Another

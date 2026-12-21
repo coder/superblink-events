@@ -53,7 +53,7 @@ A caller of `/github/mcp` proves who it is in one of three ways, each of which g
 
 Superblink Events takes no GitHub token as a bearer token. It answers one as it answers a request with no token, with a 401 whose challenge leads the client to Superblink Events' login server, and never sends it to GitHub (see [docs/upgrading.md](docs/upgrading.md#github-tokens-are-refused)).
 
-The one GitHub token that Superblink Events holds for itself, for redelivery, is optional.
+Redelivery and [organization membership filters](docs/events.md#membership-filters) are optional. Each uses separate GitHub credentials.
 
 Superblink Events also deletes events after a retention period, and it can ask GitHub to [redeliver webhooks that failed](docs/redelivery.md) while it was down.
 
@@ -93,6 +93,9 @@ Point an MCP client at `https://<your host>/github/mcp`. A coding agent connects
 | `FAUCET_WEBHOOK_CALLBACK_VERIFICATION` | no | How webhook mode checks callback URLs: `allowlist` (default) or `handshake`. |
 | `FAUCET_WEBHOOK_ALLOWED_ORIGINS` | in `allowlist` mode | Comma-separated `https://host[:port]` origins that may receive webhooks. Must be unset in `handshake` mode. |
 | `FAUCET_WEBHOOK_SEND_ON_INGEST` | no | `true` (default) or `false`. With `true` the GitHub webhook request sends the deliveries that it queued before it answers, at most 8, each started in the first second, so a subscriber does not wait for `/cron/deliver`. GitHub's answer then waits for those sends, up to 8 seconds after the request arrived. Set `false` to answer GitHub without that wait, or when `/cron/deliver` runs often enough to need no help. |
+| `FAUCET_MEMBERS_ORG` | for membership filters | Organization login and numeric ID as `login#accountID`. Requires `CRON_SECRET` and a [GitHub App](docs/deploy.md#membership-filters). |
+| `FAUCET_MEMBERS_APP_ID` | for membership filters | Numeric ID of the GitHub App that reads the organization's members. |
+| `FAUCET_MEMBERS_PRIVATE_KEY` | for membership filters | The membership App's PEM private key, base64 encoded. |
 | `FAUCET_HOOK_TOKEN` | for redelivery | GitHub token that lists and redelivers the hook's deliveries. |
 | `FAUCET_HOOK_ID` | for redelivery | Numeric ID of the GitHub webhook to watch for failed deliveries. |
 | `FAUCET_HOOK_ORG` | for an org hook | The organization that owns the hook. Set this or `FAUCET_HOOK_REPO`, not both. |
@@ -118,6 +121,7 @@ Superblink Events sends nothing on its own between requests. A scheduler calls t
 | --- | --- | --- |
 | `GET /cron/deliver` | every minute | Sends the due webhooks that the GitHub webhook request did not send before it answered: retries, the deliveries past its first 8 (in a burst of webhooks, many), the ones it had no time for, and every gap (see [docs/webhooks.md](docs/webhooks.md#latency)). With `FAUCET_WEBHOOK_SEND_ON_INGEST=false` it sends them all. |
 | `GET /cron/redeliver` | every 10 minutes | Asks GitHub to resend webhooks that Superblink Events failed to store. |
+| `GET /cron/members` | every 5 minutes | Refreshes the [membership roster](docs/deploy.md#membership-filters) for PR filters. |
 | `GET /cron/purge` | hourly | Deletes events past retention, expired subscriptions and leases, the raw payloads that nobody waits for, and the login server's expired tokens, login requests and dead sessions. |
 
 [`vercel.json`](vercel.json) sets these schedules for Vercel Cron.

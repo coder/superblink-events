@@ -23,9 +23,7 @@ type family struct {
 	// of the family has a head_sha and a sha filter could never match one.
 	noHeadSHA bool
 	noPRs     bool
-	// filters are the names of the field filters that the family offers. Each
-	// is a field of its data.
-	filters []string
+	filters   []string
 	// properties are the payload properties of the family's data, written as
 	// a JSON object.
 	properties string
@@ -55,6 +53,7 @@ type catalogEntry struct {
 	family      *family
 	// legacy is set for a name that is one stored type.
 	legacy        bool
+	filters       []string
 	inputSchema   json.RawMessage
 	payloadSchema json.RawMessage
 	input         *jsonschema.Resolved
@@ -164,7 +163,7 @@ var families = []*family{
 		author:      "author_login",
 		githubEvent: "pull_request",
 		description: "Pull requests: every action of GitHub's pull_request event, for example opened, synchronize, labeled or closed.",
-		filters:     []string{"base_branch", "head_branch", "author_association", "author_login"},
+		filters:     []string{"base_branch", "head_branch", "author_association"},
 		properties: `{
     "merged": {"type": "boolean"},
     "merge_commit_sha": {"type": ["string", "null"], "description": "The merge commit, in closed events only. When the pull request closed unmerged it is the test-merge commit of GitHub or null, so it does not mean the pull request merged. Read merged."},
@@ -249,9 +248,25 @@ var families = []*family{
 	},
 }
 
-// fieldFilter is a filter argument named after the data field that it
-// matches. An event passes it when its field is one of the listed values.
+func (f *family) identityFilters() []string {
+	filters := []string{"sender_login", "sender_id"}
+	if f.author != "" {
+		filters = append(filters, "author_login", "author_id", "author_member_of", "sender_member_of")
+	}
+	return filters
+}
+
+// Reviews, comments and threads have always stored their author's login as user_login.
+func (f *family) filterField(name string) string {
+	if name == "author_login" && f != nil {
+		return f.author
+	}
+	return name
+}
+
 type fieldFilter struct {
+	// A membership filter matches a private observation, never a payload field.
+	membership  bool
 	name        string
 	description string
 	// requireFalse names a boolean data field that must be false for an event
@@ -269,6 +284,14 @@ type fieldFilter struct {
 }
 
 var fieldFilters = []fieldFilter{
+	{
+		name: "author_member_of", membership: true, pattern: orgLoginPattern, foldCase: true,
+		description: "Only PR events whose original author belonged to the repository's organization at the last sync before ingestion. Name the configured organization. Requires a separate service membership grant.",
+	},
+	{
+		name: "sender_member_of", membership: true, pattern: orgLoginPattern, foldCase: true,
+		description: "Only PR events whose sender belonged to the repository's organization at the last sync before ingestion. Name the configured organization. Requires a separate service membership grant.",
+	},
 	{name: "base_branch", description: "Only events whose base_branch, the branch that the pull request merges into, is one of these."},
 	{
 		name:         "head_branch",
@@ -282,13 +305,32 @@ var fieldFilters = []fieldFilter{
 		values:      authorAssociations,
 	},
 	{
-		name: "author_login",
-		description: "Only events whose author_login, the login of the account that opened the pull request as GitHub authenticated it, is one of these, compared without regard to case. " +
-			"It is not a commit author, whose name is git metadata that anyone can set. A bot's login ends in [bot]. An event stored without the field never matches.",
-		pattern:  loginPattern,
-		foldCase: true,
+		name:        "author_login",
+		description: "Only events whose original author has one of these logins, ignoring case. The author opened the pull request, wrote the review or comment, or started the thread. This is not a commit author. A bot's login ends in [bot].",
+		pattern:     loginPattern,
+		foldCase:    true,
+	},
+	{
+		name:        "author_id",
+		description: "Only events whose original author has one of these GitHub user IDs, written as positive decimal strings.",
+		pattern:     accountIDPattern,
+	},
+	{
+		name:        "sender_login",
+		description: "Only changes made by these GitHub accounts, ignoring case. The sender can differ from the author. A bot's login ends in [bot].",
+		pattern:     loginPattern,
+		foldCase:    true,
+	},
+	{
+		name:        "sender_id",
+		description: "Only changes made by accounts with one of these GitHub user IDs, written as positive decimal strings.",
+		pattern:     accountIDPattern,
 	},
 }
+
+const orgLoginPattern = `^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$`
+
+const accountIDPattern = `^[1-9][0-9]{0,18}$`
 
 // loginPattern is the form of a GitHub login: that of an owner, and the [bot]
 // that ends the login of an app's bot, in any case as the rest of a login is
@@ -315,21 +357,27 @@ func authorAssociationProperty(author string) map[string]any {
 	}
 }
 
-// fieldArguments are the field filters of the arguments, by the name of their
-// data field. A list means any of its values.
-type fieldArguments struct {
-	BaseBranch        []string `json:"base_branch,omitempty" jsonschema:"only events whose base_branch, the branch that a pull request merges into, is one of these"`
-	HeadBranch        []string `json:"head_branch,omitempty" jsonschema:"only events whose head_branch is one of these branches of the repository; a branch of a fork never matches"`
-	Conclusion        []string `json:"conclusion,omitempty" jsonschema:"only events whose conclusion is one of these, such as failure or timed_out"`
-	AuthorAssociation []string `json:"author_association,omitempty" jsonschema:"only events whose author_association, how GitHub relates the author to the repository, is one of these; a hint that cuts noise, not a permission check"`
-	AuthorLogin       []string `json:"author_login,omitempty" jsonschema:"only events whose author_login, the login of the account that opened the pull request as GitHub authenticated it, is one of these, compared without regard to case; not a commit author, whose name is git metadata that anyone can set; a bot's login ends in [bot]; an event stored without the field never matches"`
+type membershipArguments struct {
+	AuthorMemberOf []string `json:"author_member_of,omitempty"`
+	SenderMemberOf []string `json:"sender_member_of,omitempty"`
 }
 
-// lists are the lists of a by the name of their data field.
+type fieldArguments struct {
+	BaseBranch        []string `json:"base_branch,omitempty"`
+	HeadBranch        []string `json:"head_branch,omitempty"`
+	Conclusion        []string `json:"conclusion,omitempty"`
+	AuthorAssociation []string `json:"author_association,omitempty"`
+	AuthorLogin       []string `json:"author_login,omitempty"`
+	AuthorID          []string `json:"author_id,omitempty"`
+	SenderLogin       []string `json:"sender_login,omitempty"`
+	SenderID          []string `json:"sender_id,omitempty"`
+}
+
 func (a *fieldArguments) lists() map[string]*[]string {
 	return map[string]*[]string{
 		"base_branch": &a.BaseBranch, "head_branch": &a.HeadBranch, "conclusion": &a.Conclusion,
-		"author_association": &a.AuthorAssociation, "author_login": &a.AuthorLogin,
+		"author_association": &a.AuthorAssociation, "author_login": &a.AuthorLogin, "author_id": &a.AuthorID,
+		"sender_login": &a.SenderLogin, "sender_id": &a.SenderID,
 	}
 }
 
@@ -347,6 +395,9 @@ func (a fieldArguments) byName() map[string][]string {
 func (a fieldArguments) canonical() fieldArguments {
 	lists := a.lists()
 	for _, f := range fieldFilters {
+		if f.membership {
+			continue
+		}
 		values := *lists[f.name]
 		if f.foldCase {
 			values = lowerCase(values)
@@ -374,7 +425,14 @@ func (a fieldArguments) fieldFilters(typesOf func(name string) []string) []Field
 			continue
 		}
 		types := typesOf(f.name)
-		out = append(out, FieldFilter{Field: f.name, Values: values[f.name], Types: types, IgnoreCase: f.foldCase})
+		byField := map[string][]string{}
+		for _, t := range types {
+			field := storedTypes[t].family.filterField(f.name)
+			byField[field] = append(byField[field], t)
+		}
+		for _, field := range slices.Sorted(maps.Keys(byField)) {
+			out = append(out, FieldFilter{Field: field, Values: values[f.name], Types: byField[field], IgnoreCase: f.foldCase})
+		}
 		if f.requireFalse != "" {
 			out = append(out, FieldFilter{Field: f.requireFalse, Values: []string{"false"}, Types: types})
 		}
@@ -430,9 +488,12 @@ const maxListItems = 100
 // withinLimits reports whether every list of a holds at most maxListItems,
 // as the inputSchema holds a list argument to. A subscription stored before
 // the limit can hold more.
-func (a pollArguments) withinLimits() bool {
-	for _, list := range [][]string{a.Repos, a.Actions, a.BaseBranch, a.HeadBranch, a.Conclusion, a.AuthorAssociation, a.AuthorLogin} {
-		if len(list) > maxListItems {
+func (a eventArguments) withinLimits() bool {
+	if len(a.Repos) > maxListItems || len(a.Actions) > maxListItems {
+		return false
+	}
+	for _, list := range a.lists() {
+		if len(*list) > maxListItems {
 			return false
 		}
 	}
@@ -502,11 +563,6 @@ func targetProperties() map[string]any {
 	return map[string]any{"repo": repoArgument, "owner": ownerArgument, "all": allArgument, "repos": reposArgument}
 }
 
-// shaInputResolved is the arguments schema of an event type that has a sha. A
-// version before pr.comment_created lost its sha stored subscriptions with one,
-// and events/unsubscribe still reads that shape so they can be ended.
-var shaInputResolved = mustResolve(string(argumentsSchema(nil, nil, nil)))
-
 func init() {
 	byEvent := map[string]*family{}
 	for _, f := range families {
@@ -533,14 +589,19 @@ func init() {
 		if len(f.actions) == 0 {
 			panic(fmt.Sprintf("event family %s has no action in rules", f.name))
 		}
-		for _, name := range f.filters {
-			for _, field := range []string{name, lookupFieldFilter(name).requireFalse} {
+		entry := newFamilyEntry(f)
+		for _, name := range entry.filters {
+			filter := lookupFieldFilter(name)
+			if filter.membership {
+				continue
+			}
+			for _, field := range []string{f.filterField(name), filter.requireFalse} {
 				if field != "" && !hasProperty(f, field) {
 					panic(fmt.Sprintf("event family %s offers the filter %s, and its data has no %s", f.name, name, field))
 				}
 			}
 		}
-		catalog = append(catalog, newFamilyEntry(f))
+		catalog = append(catalog, entry)
 	}
 	for _, l := range legacyNames {
 		t, ok := storedTypes[l.name]
@@ -556,12 +617,14 @@ func init() {
 }
 
 func newFamilyEntry(f *family) *catalogEntry {
-	input := argumentsSchema(f, f.actions, f.filters)
+	filters := slices.Concat(f.filters, f.identityFilters())
+	input := argumentsSchema(f, f.actions, filters)
 	resolved := mustResolve(string(input))
 	return &catalogEntry{
 		name:          f.name,
 		description:   f.description,
 		family:        f,
+		filters:       filters,
 		inputSchema:   input,
 		payloadSchema: payloadSchemaOf(f, f.types, f.actions, []string{"prs", "event", "action"}, ""),
 		input:         resolved,
@@ -570,16 +633,24 @@ func newFamilyEntry(f *family) *catalogEntry {
 }
 
 func newLegacyEntry(l legacyName, t storedType) *catalogEntry {
-	input := argumentsSchema(t.family, nil, nil)
+	filters := t.family.identityFilters()
+	input := argumentsSchema(t.family, nil, filters)
+	resolved := mustResolve(string(input))
+	endInput := resolved
+	if t.family.noHeadSHA {
+		// Old pr.comment_created subscriptions could name a sha. They can still end.
+		endInput = mustResolve(string(argumentsSchema(nil, nil, filters)))
+	}
 	return &catalogEntry{
 		name:          l.name,
 		description:   l.description,
 		family:        t.family,
 		legacy:        true,
+		filters:       filters,
 		inputSchema:   input,
 		payloadSchema: payloadSchemaOf(t.family, []string{l.name}, []string{t.action}, append([]string{"prs"}, l.required...), l.frozenProperties),
-		input:         mustResolve(string(input)),
-		endInput:      shaInputResolved,
+		input:         resolved,
+		endInput:      endInput,
 	}
 }
 
@@ -631,14 +702,14 @@ func (e *catalogEntry) hasAction(action string) bool {
 }
 
 func (e *catalogEntry) offers(filter string) bool {
-	return !e.legacy && slices.Contains(e.family.filters, filter)
+	return slices.Contains(e.filters, filter)
 }
 
-func familiesOffering(filter string) []string {
+func namesOffering(filter string) []string {
 	var names []string
-	for _, f := range families {
-		if slices.Contains(f.filters, filter) {
-			names = append(names, f.name)
+	for _, e := range catalog {
+		if e.offers(filter) {
+			names = append(names, e.name)
 		}
 	}
 	return names
@@ -665,8 +736,7 @@ type EventName struct {
 	// Actions are the GitHub actions whose events the name matches. For a
 	// status they are its states.
 	Actions []string
-	// Filters are the field filters that the name offers. An exact type offers
-	// none.
+	// Filters are the field filters that the name offers.
 	Filters []string
 }
 
@@ -680,19 +750,30 @@ func EventNames() []EventName {
 			name.Actions = []string{storedTypes[e.name].action}
 		} else {
 			name.Actions = slices.Clone(e.family.actions)
-			name.Filters = slices.Clone(e.family.filters)
 		}
+		name.Filters = slices.Clone(e.filters)
 		names[i] = name
 	}
 	return names
 }
 
-type pollArguments struct {
+type eventArguments struct {
 	targetArguments
-	SHA     string   `json:"sha"`
-	PR      int32    `json:"pr"`
-	Actions []string `json:"actions"`
+	SHA     string   `json:"sha,omitempty"`
+	PR      int32    `json:"pr,omitempty"`
+	Actions []string `json:"actions,omitempty"`
 	fieldArguments
+}
+
+type pollArguments struct {
+	eventArguments
+	membershipArguments
+}
+
+// Stored arguments carry a bound organization ID, never a caller-supplied login.
+type storedArguments struct {
+	eventArguments
+	Membership *MembershipFilter `json:"membership,omitempty"`
 }
 
 func lookupFieldFilter(name string) fieldFilter {
@@ -709,7 +790,7 @@ func hasProperty(f *family, name string) bool {
 }
 
 // ownProperties are the payload properties of the family's data: those that
-// it writes and, when its data names an author, author_association.
+// it writes and, when its data names an author, author_id and author_association.
 func ownProperties(f *family) map[string]any {
 	var own map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(f.properties), &own); err != nil {
@@ -721,6 +802,7 @@ func ownProperties(f *family) map[string]any {
 	}
 	if f.author != "" {
 		properties["author_association"] = authorAssociationProperty(f.author)
+		properties["author_id"] = map[string]any{"type": "integer", "description": "The GitHub user ID of " + f.author + "."}
 	}
 	return properties
 }

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"slices"
+	"strings"
 	"time"
 
 	"golang.org/x/xerrors"
@@ -123,4 +124,30 @@ func (s Subscription) Validate(now time.Time) error {
 		return xerrors.New("key hash does not match the principal, callback URL, event type and arguments")
 	}
 	return nil
+}
+
+// MembershipRequirements names the service and the grants a store must
+// recheck. Repo or Owner is the original name to resolve again and compare
+// with Subscription.Target. Both are empty for the all target.
+type MembershipRequirements struct {
+	ClientID string
+	OrgID    int64
+	Repo     string
+	Owner    string
+}
+
+// MembershipRequirements returns the zero value for a subscription without a membership filter.
+func (s Subscription) MembershipRequirements() (MembershipRequirements, error) {
+	var args storedArguments
+	if err := json.Unmarshal(s.Arguments, &args); err != nil {
+		return MembershipRequirements{}, xerrors.Errorf("decode subscription arguments: %w", err)
+	}
+	if args.Membership == nil {
+		return MembershipRequirements{}, nil
+	}
+	id, ok := strings.CutPrefix(s.Principal, serviceLoginPrefix)
+	if !ok || id == "" || args.Membership.Validate() != nil || args.check() != nil {
+		return MembershipRequirements{}, ErrMembershipAccess
+	}
+	return MembershipRequirements{ClientID: id, OrgID: args.Membership.OrgID, Repo: args.Repo, Owner: args.Owner}, nil
 }

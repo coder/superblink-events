@@ -185,7 +185,6 @@ type eventsUnsubscribeResult struct {
 type subscribeRequest struct {
 	entry       *catalogEntry
 	arguments   pollArguments
-	canonical   json.RawMessage
 	callbackURL string
 	secret      subscriberSecret
 	cursor      *cursor
@@ -221,7 +220,12 @@ func (s *Service) subscribeMethod(ctx context.Context, _ *mcp.ServerSession, p *
 	if err != nil {
 		return nil, err
 	}
-	key := NewSubscriptionKeyHash(principal.Login, req.callbackURL, req.entry.name, req.canonical)
+	membership, err := s.bindMembership(principal, req.arguments.membershipArguments)
+	if err != nil {
+		return nil, accessError(err)
+	}
+	canonical := canonicalArguments(req.arguments.eventArguments, membership)
+	key := NewSubscriptionKeyHash(principal.Login, req.callbackURL, req.entry.name, canonical)
 	target, err := s.authorizeFreshTarget(ctx, logger, principal, "subscribe", req.arguments.targetArguments)
 	if err != nil {
 		if xerrors.Is(err, ErrNoAccess) {
@@ -253,7 +257,7 @@ func (s *Service) subscribeMethod(ctx context.Context, _ *mcp.ServerSession, p *
 		CallbackURL: req.callbackURL,
 		EventType:   req.entry.name,
 		EventTypes:  req.entry.types(req.arguments.Actions),
-		Arguments:   req.canonical,
+		Arguments:   canonical,
 		Target:      target,
 		SecretEnc:   sealed,
 		Cursor:      start.After,
@@ -264,6 +268,11 @@ func (s *Service) subscribeMethod(ctx context.Context, _ *mcp.ServerSession, p *
 		RotationGrace: min(rotationGrace, expiresAt.Sub(now)),
 	}, now, maxLiveSubscriptions)
 	switch {
+	case xerrors.Is(err, ErrMembershipAccess):
+		if row.KeyHash == key {
+			s.sendTerminated(ctx, logger, wh, row)
+		}
+		return nil, accessError(ErrMembershipAccess)
 	case xerrors.Is(err, ErrSubscriptionLimit):
 		logger.Info(ctx, "subscribe refused, limit reached", slog.F("login", principal.Login))
 		return nil, rpcError(codeResourceExhausted, "subscription limit reached",
@@ -320,7 +329,11 @@ func (s *Service) unsubscribeMethod(ctx context.Context, _ *mcp.ServerSession, p
 	if err != nil {
 		return nil, err
 	}
-	key := NewSubscriptionKeyHash(principal.Login, callbackURL, entry.name, canonicalArguments(args))
+	membership, err := s.bindMembership(principal, args.membershipArguments)
+	if err != nil {
+		return nil, accessError(err)
+	}
+	key := NewSubscriptionKeyHash(principal.Login, callbackURL, entry.name, canonicalArguments(args.eventArguments, membership))
 	return s.endSubscription(ctx, logger, principal, key)
 }
 
@@ -421,7 +434,7 @@ func parseSubscribe(p *subscriptionParams, allowInsecureLoopback bool) (subscrib
 	if err != nil {
 		return subscribeRequest{}, err
 	}
-	req := subscribeRequest{entry: entry, arguments: args, canonical: canonicalArguments(args), callbackURL: callbackURL, secret: secret}
+	req := subscribeRequest{entry: entry, arguments: args, callbackURL: callbackURL, secret: secret}
 	if req.ttl, err = parseTTL(p.fields.TTLMs); err != nil {
 		return subscribeRequest{}, err
 	}
@@ -513,14 +526,15 @@ func parseSubscriptionName(rawName, arguments json.RawMessage, input func(*catal
 // and so keep their key, and so do arguments that name a repository, from
 // before owner and all targets existed. repos is in lower case, which a store
 // that reads it compares.
-func canonicalArguments(args pollArguments) json.RawMessage {
-	return marshalRaw(struct {
-		targetArguments
-		SHA     string   `json:"sha,omitempty"`
-		PR      int32    `json:"pr,omitempty"`
-		Actions []string `json:"actions,omitempty"`
-		fieldArguments
-	}{args.normalized(), args.SHA, args.PR, sortedSet(args.Actions), args.canonical()})
+func canonicalArguments(args eventArguments, membership MembershipFilter) json.RawMessage {
+	args.targetArguments = args.normalized()
+	args.Actions = sortedSet(args.Actions)
+	args.fieldArguments = args.canonical()
+	stored := storedArguments{eventArguments: args}
+	if membership != (MembershipFilter{}) {
+		stored.Membership = &membership
+	}
+	return marshalRaw(stored)
 }
 
 type deliveryParams struct {

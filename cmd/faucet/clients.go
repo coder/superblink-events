@@ -48,6 +48,10 @@ repository of the user or organization that holds the login now, under any
 later login too, or all for every repository. org:<login>#<account ID> is
 taken only when that account holds the login now. The client keeps each org
 grant with the ID of its account, which create and list show.
+members:<account ID> permits membership filters for that organization. It
+grants no repository access. Include a separate repository grant.
+Removing any grant ends the client's membership subscriptions and deletes
+all deliveries queued for those subscriptions.
 update sets the scopes, the grants or both of a live client, and keeps the
 rest. On its next request, a token of the client takes the new grants and
 holds only the scopes that it was issued with and the client holds, so a new
@@ -167,7 +171,7 @@ func disableClient(ctx context.Context, id string, store clientStore, now time.T
 	if err != nil {
 		return xerrors.Errorf("%s is disabled, but its subscriptions could not be deleted, so run the command again: %w", c.ID, err)
 	}
-	_, err = fmt.Fprintf(stdout, "%s is disabled since %s, and Superblink Events deleted its %d subscriptions. Its tokens fail on their next request.\n",
+	_, err = fmt.Fprintf(stdout, "%s is disabled since %s, and Superblink Events deleted its membership subscriptions and %d other subscriptions. Its tokens fail on their next request.\n",
 		c.ID, c.DisabledAt.UTC().Format(time.RFC3339), deleted)
 	return err
 }
@@ -191,7 +195,7 @@ func createClient(ctx context.Context, args []string, store clientStore, publicU
 	resource := flags.String("resource", defaultResource, "the MCP endpoint that the client's tokens are for, such as https://superblink-events.example.com/github/mcp")
 	scopeList := flags.String("scope", strings.Join(scopeNames(faucet.AllScopes()), ","), "the scopes that the client's tokens can hold, comma separated")
 	var grants grantFlags
-	flags.Var(&grants, "grant", "what the client may read: repo:<owner>/<name>, org:<login>, org:<login>#<account ID> or all; repeat it for more")
+	flags.Var(&grants, "grant", "what the client may read: repo:<owner>/<name>, org:<login>, org:<login>#<account ID>, members:<account ID> or all; repeat it for more")
 	noSecret := flags.Bool("no-secret", false, "make a client with no secret, for workloads that its trust rules let act as it")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -257,10 +261,10 @@ func parseScopes(list string) ([]faucet.Scope, error) {
 // subscriptions unless -scope leaves out events:subscribe. RebindGrants binds
 // the grants, so an org grant that the client holds keeps its account.
 func updateClient(ctx context.Context, args []string, store clientStore, stdout, stderr io.Writer) error {
-	flags := commandFlags("update", updateUsage, stderr)
+	flags := commandFlags("update", updateUsage+"\nRemoving any grant ends membership subscriptions and deletes their queued deliveries.\nRemoving events:subscribe deletes all subscriptions and their queued deliveries.", stderr)
 	scopeList := flags.String("scope", "", "the scopes that the client's tokens can hold, comma separated, in place of the ones it holds")
 	var grants grantFlags
-	flags.Var(&grants, "grant", "what the client may read, in place of its grants: repo:<owner>/<name>, org:<login>, org:<login>#<account ID> or all; repeat it for more")
+	flags.Var(&grants, "grant", "what the client may read, in place of its grants: repo:<owner>/<name>, org:<login>, org:<login>#<account ID>, members:<account ID> or all; repeat it for more")
 	var id string
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		id, args = args[0], args[1:]
@@ -312,11 +316,11 @@ func updateClient(ctx context.Context, args []string, store clientStore, stdout,
 		if err != nil {
 			return xerrors.Errorf("%s holds no %s now, but its subscriptions could not be deleted, so run faucet clients update again: %w", id, faucet.ScopeEventsSubscribe, err)
 		}
-		if _, err := fmt.Fprintf(stdout, "It holds no %s, so Superblink Events deleted its %d subscriptions.\n", faucet.ScopeEventsSubscribe, deleted); err != nil {
+		if _, err := fmt.Fprintf(stdout, "It holds no %s, so Superblink Events deleted its membership subscriptions and %d other subscriptions.\n", faucet.ScopeEventsSubscribe, deleted); err != nil {
 			return err
 		}
 	}
-	_, err = fmt.Fprintln(stderr, "On its next request, a token of the client takes the new grants and holds only the scopes that it was issued with and the client holds: for a new scope, the service needs a new token. A subscription to a target that the new grants do not cover gets no renewal, and ends when it expires, within 10 minutes.")
+	_, err = fmt.Fprintln(stderr, "On its next request, a token of the client takes the new grants and holds only the scopes that it was issued with and the client holds: for a new scope, the service needs a new token. Removing any grant ends membership subscriptions and deletes their queued deliveries. Other subscriptions to targets that the new grants do not cover get no renewal and expire within 10 minutes.")
 	return err
 }
 

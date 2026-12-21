@@ -1,3 +1,15 @@
+-- name: MemberSyncTime :one
+SELECT clock_timestamp()::timestamptz;
+
+-- name: SaveMembers :exec
+INSERT INTO faucet_org_members (org_id, checked_at, ids)
+SELECT sqlc.arg(org_id)::bigint, sqlc.arg(checked_at)::timestamptz,
+       COALESCE(jsonb_object_agg(m.id, true), '{}'::jsonb)
+FROM unnest(sqlc.arg(ids)::bigint[]) AS m(id)
+ON CONFLICT (org_id) DO UPDATE
+SET checked_at = EXCLUDED.checked_at, ids = EXCLUDED.ids
+WHERE EXCLUDED.checked_at > faucet_org_members.checked_at;
+
 -- name: LockEvents :exec
 SELECT pg_advisory_xact_lock(sqlc.arg(key)::bigint);
 
@@ -50,6 +62,8 @@ WITH mark AS (
     AND (cardinality(sqlc.arg(types)::text[]) = 0 OR e.type = ANY(sqlc.arg(types)::text[]))
     AND (sqlc.arg(head_sha)::text = '' OR e.head_sha = sqlc.arg(head_sha)::text)
     AND (sqlc.arg(pr)::int = 0 OR sqlc.arg(pr)::int = ANY(e.prs))
+    AND (sqlc.arg(member_org_id)::bigint = 0 OR faucet_matches_membership(
+      e.id, sqlc.arg(member_org_id)::bigint, sqlc.arg(member_author)::boolean, sqlc.arg(member_sender)::boolean))
     AND NOT EXISTS (
       SELECT 1 FROM jsonb_to_recordset(sqlc.arg(fields)::text::jsonb) AS f(field text, matches text[], types text[], ignore_case boolean)
       WHERE e.type = ANY(f.types)
@@ -103,6 +117,8 @@ WITH line AS (
     AND (cardinality(sqlc.arg(types)::text[]) = 0 OR e.type = ANY(sqlc.arg(types)::text[]))
     AND (sqlc.arg(head_sha)::text = '' OR e.head_sha = sqlc.arg(head_sha)::text)
     AND (sqlc.arg(pr)::int = 0 OR sqlc.arg(pr)::int = ANY(e.prs))
+    AND (sqlc.arg(member_org_id)::bigint = 0 OR faucet_matches_membership(
+      e.id, sqlc.arg(member_org_id)::bigint, sqlc.arg(member_author)::boolean, sqlc.arg(member_sender)::boolean))
     AND NOT EXISTS (
       SELECT 1 FROM jsonb_to_recordset(sqlc.arg(fields)::text::jsonb) AS f(field text, matches text[], types text[], ignore_case boolean)
       WHERE e.type = ANY(f.types)
@@ -298,6 +314,13 @@ DELETE FROM faucet_subscriptions WHERE key_hash = sqlc.arg(key_hash) AND princip
 -- name: DeleteLiveSubscription :one
 DELETE FROM faucet_subscriptions
 WHERE key_hash = sqlc.arg(key_hash) AND principal = sqlc.arg(principal) AND expires_at > sqlc.arg(now)
+RETURNING *;
+
+-- name: DeleteRevokedSubscription :one
+-- The same name can already have been renewed for another repository or owner.
+DELETE FROM faucet_subscriptions
+WHERE key_hash = sqlc.arg(key_hash) AND principal = sqlc.arg(principal) AND expires_at > sqlc.arg(now)
+  AND target_kind = sqlc.arg(target_kind) AND repo_id = sqlc.arg(repo_id) AND owner_id = sqlc.arg(owner_id)
 RETURNING *;
 
 -- name: DeleteSubscriptionsOf :execrows

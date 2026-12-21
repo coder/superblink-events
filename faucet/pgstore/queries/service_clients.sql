@@ -25,3 +25,8 @@ SET grants = CASE WHEN @set_grants::boolean THEN @grants::text[] ELSE grants END
     scopes = CASE WHEN @set_scopes::boolean THEN @scopes::text[] ELSE scopes END
 WHERE client_id = @client_id AND disabled_at IS NULL
 RETURNING client_id, secret_hash, resource, grants, scopes, created_at, disabled_at;
+
+-- name: LockSubscriptionGrants :one
+SELECT grants FROM faucet_service_clients
+WHERE client_id = @client_id AND disabled_at IS NULL AND 'events:subscribe' = ANY(scopes)
+FOR SHARE;

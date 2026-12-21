@@ -93,6 +93,12 @@ func TestEveryListArgumentHoldsItsLimitAndRefusesOneMore(t *testing.T) {
 		{"", "conclusion", listLimit, numbered("value-")},
 		{"", "author_association", listLimit, cycling("MEMBER", "OWNER", "COLLABORATOR")},
 		{"", "author_login", listLimit, numbered("login-")},
+		{"", "author_id", listLimit, numbered("1")},
+		{"", "sender_login", listLimit, numbered("login-")},
+		{"", "sender_id", listLimit, numbered("1")},
+		{"pr.review_submitted", "author_id", listLimit, numbered("1")},
+		{"ci.runs", "sender_login", listLimit, numbered("login-")},
+		{"ci.run_completed", "sender_id", listLimit, numbered("1")},
 		{"pr.activity", "actions", listLimit, cycling("opened", "closed")},
 		{"pr.activity", "repos", listLimit, numbered("coder/repo-")},
 		{"pr.activity", "base_branch", listLimit, numbered("value-")},
@@ -121,7 +127,7 @@ func TestEveryListArgumentHoldsItsLimitAndRefusesOneMore(t *testing.T) {
 				w := newWaitHarness(t, asCaller(newServicePrincipal(t), orgGrants()))
 				matching, _, err := w.store.InsertEvent(w.ctx, faucet.Event{
 					Source: "github", DeliveryID: "run", Type: "ci.run_completed", RepoID: 77, OwnerID: ownerID, RepoName: "coder/repo-0",
-					Data: json.RawMessage(`{"conclusion":"value-0","head_branch":"value-0","from_fork":false}`),
+					Data: json.RawMessage(`{"conclusion":"value-0","head_branch":"value-0","from_fork":false,"sender_login":"Login-0","sender_id":10}`),
 				})
 				require.NoError(t, err)
 				wait := func(items []string) callOutcome {

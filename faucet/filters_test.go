@@ -24,6 +24,7 @@ var (
 	ciFailedOnMain   = []any{"actions", []string{"completed"}, "head_branch", []string{"main"}, "conclusion", []string{"failure", "timed_out"}}
 	prsIntoMain      = []any{"actions", []string{"opened", "reopened", "ready_for_review", "synchronize"}, "base_branch", []string{"main"}}
 	reviewsByMembers = []any{"author_association", []string{"MEMBER"}}
+	reviewAccounts   = []any{"sender_login", []string{"OCTO[BOT]"}, "sender_id", []string{"77", "78"}, "author_login", []string{"monalisa"}, "author_id", []string{"33"}}
 	prsByAuthors     = []any{"author_login", []string{"codertocat", "Dependabot[bot]"}}
 )
 
@@ -45,6 +46,9 @@ func openedBy(t *testing.T, login string) func(doc map[string]any) {
 // comment.
 func authoredAs(t *testing.T, event, association string) func(doc map[string]any) {
 	set := func(author map[string]any) {
+		if association == "MEMBER" {
+			author["user"] = map[string]any{"login": "MonaLisa", "id": 33}
+		}
 		if association == "" {
 			delete(author, "author_association")
 			return
@@ -154,6 +158,24 @@ func storeReviews(ctx context.Context, t *testing.T, store faucet.Store) matched
 	return matched{approved, dismissed}
 }
 
+func storeReviewAccounts(ctx context.Context, t *testing.T, store faucet.Store) matched {
+	t.Helper()
+	review := func(guid, sender string, senderID int, author string, authorID int) faucet.Event {
+		payload := mutate(t, "pull_request_review_submitted", func(doc map[string]any) {
+			doc["sender"] = map[string]any{"login": sender, "id": senderID}
+			member(t, doc, "review")["user"] = map[string]any{"login": author, "id": authorID}
+		})
+		return storePayload(ctx, t, store, "pull_request_review", payload, guid)
+	}
+	first := review("first", "octo[bot]", 77, "MonaLisa", 33)
+	review("other-sender", "octo", 77, "MonaLisa", 33)
+	review("other-sender-id", "octo[bot]", 79, "MonaLisa", 33)
+	review("other-author", "octo[bot]", 77, "Mona", 33)
+	review("other-author-id", "octo[bot]", 77, "MonaLisa", 34)
+	second := review("second", "octo[bot]", 78, "MonaLisa", 33)
+	return matched{first, second}
+}
+
 func TestPollWithFieldFiltersReturnsOnlyTheMatchingEventsPageByPage(t *testing.T) {
 	t.Parallel()
 
@@ -166,6 +188,8 @@ func TestPollWithFieldFiltersReturnsOnlyTheMatchingEventsPageByPage(t *testing.T
 		"pull requests into main": {"pr.activity", prsIntoMain, storePullRequests},
 		"reviews by members":      {"pr.reviews", reviewsByMembers, storeReviews},
 		"pull requests by author": {"pr.activity", prsByAuthors, storePullRequestsByAuthors},
+		"review accounts":         {"pr.reviews", reviewAccounts, storeReviewAccounts},
+		"exact review accounts":   {"pr.review_submitted", reviewAccounts, storeReviewAccounts},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -207,6 +231,8 @@ func TestASubscriptionWithFieldFiltersIsDeliveredOnlyTheMatchingEvents(t *testin
 		"pull requests into main": {"pr.activity", prsIntoMain, storePullRequests, "action"},
 		"reviews by members":      {"pr.reviews", reviewsByMembers, storeReviews, "state"},
 		"pull requests by author": {"pr.activity", prsByAuthors, storePullRequestsByAuthors, "author_login"},
+		"review accounts":         {"pr.reviews", reviewAccounts, storeReviewAccounts, "sender_id"},
+		"exact review accounts":   {"pr.review_submitted", reviewAccounts, storeReviewAccounts, "sender_id"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -333,13 +359,18 @@ func TestAFieldFilterThatTheNameDoesNotOfferIsInvalidParams(t *testing.T) {
 		"a head branch of check suites":                 {"ci.suites", repoArgs("head_branch", []string{"main"})},
 		"a conclusion of statuses, which have a state":  {"ci.statuses", repoArgs("conclusion", []string{"failure"})},
 		"a conclusion for pull requests":                {"pr.activity", repoArgs("conclusion", []string{"failure"})},
-		"a filter of a family with no filters":          {"ci.statuses", repoArgs("head_branch", []string{"main"})},
+		"a head branch of statuses":                     {"ci.statuses", repoArgs("head_branch", []string{"main"})},
 		"a head branch of reviews":                      {"pr.reviews", repoArgs("head_branch", []string{"main"})},
 		"an author association of CI runs":              {"ci.runs", repoArgs("author_association", []string{"MEMBER"})},
 		"an author association that GitHub never sends": {"pr.reviews", repoArgs("author_association", []string{"member"})},
 		"an author login of CI runs":                    {"ci.runs", repoArgs("author_login", []string{"Codertocat"})},
-		"an author login of reviews":                    {"pr.reviews", repoArgs("author_login", []string{"Codertocat"})},
-		"an author login of comments":                   {"pr.comments", repoArgs("author_login", []string{"Codertocat"})},
+		"an author ID of CI runs":                       {"ci.run_completed", repoArgs("author_id", []string{"4"})},
+		"a sender ID as a number":                       {"ci.runs", repoArgs("sender_id", []int{4})},
+		"a sender ID of zero":                           {"ci.runs", repoArgs("sender_id", []string{"0"})},
+		"a negative author ID":                          {"pr.reviews", repoArgs("author_id", []string{"-1"})},
+		"a decimal point":                               {"pr.reviews", repoArgs("author_id", []string{"1.0"})},
+		"a leading zero":                                {"pr.comments", repoArgs("sender_id", []string{"04"})},
+		"a sender login with spaces":                    {"pr.comments", repoArgs("sender_login", []string{"octo cat"})},
 		"a filter for an exact type":                    {"ci.run_completed", repoArgs("head_branch", []string{"main"})},
 		"no value":                                      {"ci.runs", repoArgs("head_branch", []string{})},
 		"a value that is not a list":                    {"ci.runs", repoArgs("head_branch", "main")},
@@ -370,7 +401,7 @@ type inputProperties struct {
 	} `json:"payloadSchema"`
 }
 
-func TestEventsListOffersEachFieldFilterOnlyWhereTheDataHasTheField(t *testing.T) {
+func TestEventsListSeparatesPublicFieldsAndPrivateMembershipFilters(t *testing.T) {
 	t.Parallel()
 
 	h := newEventsHarness(t)
@@ -383,25 +414,40 @@ func TestEventsListOffersEachFieldFilterOnlyWhereTheDataHasTheField(t *testing.T
 		"ci.jobs":            {"conclusion"},
 		"ci.checks":          {"conclusion"},
 		"ci.suites":          {"conclusion"},
-		"pr.activity":        {"author_association", "author_login", "base_branch", "head_branch"},
+		"pr.activity":        {"author_association", "base_branch", "head_branch"},
 		"pr.reviews":         {"author_association"},
 		"pr.comments":        {"author_association"},
 		"pr.review_comments": {"author_association"},
 		"pr.review_threads":  {"author_association"},
 	}
-	fieldFilters := []string{"author_association", "author_login", "base_branch", "conclusion", "head_branch"}
+	fieldFilters := []string{"author_member_of", "sender_member_of", "author_association", "author_login", "author_id", "sender_login", "sender_id", "base_branch", "conclusion", "head_branch"}
 	for _, e := range events {
+		want[e.Name] = append(want[e.Name], "sender_login", "sender_id")
+		if strings.HasPrefix(e.Name, "pr.") {
+			want[e.Name] = append(want[e.Name], "author_login", "author_id", "author_member_of", "sender_member_of")
+		}
 		var offered []string
 		for property := range e.InputSchema.Properties {
 			if slices.Contains(fieldFilters, property) {
 				offered = append(offered, property)
-				require.Contains(t, e.PayloadSchema.Properties, property, "%s offers %s, a field of its data", e.Name, property)
+				if property == "author_member_of" || property == "sender_member_of" {
+					require.NotContains(t, e.PayloadSchema.Properties, property)
+					require.NotEmpty(t, e.InputSchema.Properties[property].Items.Pattern)
+					continue
+				}
+				field := property
+				if property == "author_login" && e.Name != "pr.activity" && e.Name != "pr.closed" {
+					field = "user_login"
+				}
+				require.Contains(t, e.PayloadSchema.Properties, field, "%s offers %s, a field of its data", e.Name, property)
 				items := e.InputSchema.Properties[property].Items
 				require.Equal(t, "string", items.Type)
 				switch property {
 				case "author_association":
 					require.ElementsMatch(t, gitHubAuthorAssociations, items.Enum, "%s takes only the values that GitHub sends", e.Name)
-				case "author_login":
+				case "author_id", "sender_id":
+					require.NotEmpty(t, items.Pattern)
+				case "author_login", "sender_login":
 					require.Empty(t, items.Enum)
 					require.Equal(t, gitHubLogin, items.Pattern, "%s takes only what can be a GitHub login", e.Name)
 				default:
@@ -436,6 +482,8 @@ func TestWaitWithFieldFiltersReturnsOnlyTheMatchingEvents(t *testing.T) {
 		"pull requests into main": {"pr.activity", prsIntoMain, storePullRequests},
 		"reviews by members":      {"pr.reviews", reviewsByMembers, storeReviews},
 		"pull requests by author": {"pr.activity", prsByAuthors, storePullRequestsByAuthors},
+		"review accounts":         {"pr.reviews", reviewAccounts, storeReviewAccounts},
+		"exact review accounts":   {"pr.review_submitted", reviewAccounts, storeReviewAccounts},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -459,7 +507,7 @@ func TestWaitWithAFieldFilterLeavesTheNamesThatDoNotOfferItWhole(t *testing.T) {
 	require.Equal(t, []int64{failed.ID, opened.ID, closed.ID}, waitIDs(t, h, []string{"ci.runs", "pr.activity"}, "conclusion", []string{"failure"}),
 		"conclusion narrows ci.runs, and pr.activity, which has no conclusion, stays whole")
 	require.Equal(t, []int64{closed.ID}, waitIDs(t, h, []string{"pr.activity", "pr.closed"}, "base_branch", []string{"release"}),
-		"base_branch narrows pr.activity, and pr.closed, an exact type, offers no field filter and stays whole")
+		"base_branch narrows pr.activity, and pr.closed, an exact type, offers no base_branch and stays whole")
 	require.Equal(t, []int64{failed.ID}, waitIDs(t, h, []string{"ci.runs", "pr.activity"}, "conclusion", []string{"failure"}, "author_login", []string{"monalisa"}),
 		"author_login narrows pr.activity, whose pull requests Codertocat opened, and ci.runs, which has no author_login, stays whole")
 
@@ -468,10 +516,47 @@ func TestWaitWithAFieldFilterLeavesTheNamesThatDoNotOfferItWhole(t *testing.T) {
 		"a filter and only exact types": {"types", []string{"ci.run_completed"}, "head_branch", []string{"main"}},
 		"a filter of none of several":   {"types", []string{"pr.activity", "pr.reviews"}, "conclusion", []string{"failure"}},
 		"an author login of CI runs":    {"types", []string{"ci.runs"}, "author_login", []string{"codertocat"}},
-		"an author login of reviews":    {"types", []string{"pr.reviews", "pr.comments"}, "author_login", []string{"codertocat"}},
+		"an author ID of checks":        {"types", []string{"ci.checks", "ci.check_completed"}, "author_id", []string{"7"}},
 	} {
 		require.Contains(t, h.call(args(append([]any{"repo", testRepo, "cursor", "v2.0"}, filters...)...)).failure(t), "is a filter of none of the names in types", name)
 	}
+}
+
+func TestWaitMatchesTheSenderAcrossCIAndPRsAndTheAuthorOnlyOnPRs(t *testing.T) {
+	t.Parallel()
+
+	h := newWaitHarness(t)
+	run := storeDelivery(h.ctx, t, h.store, "workflow_run", "workflow_run_completed", "run")
+	pr := storeDelivery(h.ctx, t, h.store, "pull_request", "pull_request_closed", "closed")
+	review := storeDelivery(h.ctx, t, h.store, "pull_request_review", "pull_request_review_submitted", "review")
+	otherPR := storePayload(h.ctx, t, h.store, "pull_request", mutate(t, "pull_request_closed", openedBy(t, "monalisa")), "other-pr")
+	otherReview := storePayload(h.ctx, t, h.store, "pull_request_review", mutate(t, "pull_request_review_submitted", authoredAs(t, "pull_request_review", "MEMBER")), "other-review")
+
+	names := []string{"ci.runs", "ci.run_completed", "pr.activity", "pr.closed", "pr.review_submitted"}
+	require.Equal(t, []int64{run.ID}, waitIDs(t, h, names, "sender_id", []string{"15669918"}))
+	login := []string{"codertocat"}
+	require.Equal(t, []int64{run.ID, pr.ID, review.ID, otherPR.ID, otherReview.ID}, waitIDs(t, h, names, "author_login", login),
+		"an existing mixed wait leaves the exact pr.closed and pr.review_submitted names whole")
+	require.Equal(t, []int64{pr.ID, review.ID, otherReview.ID}, waitIDs(t, h, []string{"pr.activity", "pr.reviews"}, "author_login", login),
+		"the login limits PRs, not reviews, in a wait that previously accepted it")
+	require.Equal(t, []int64{review.ID}, waitIDs(t, h, []string{"pr.reviews"}, "author_login", login))
+	require.Equal(t, []int64{pr.ID, review.ID}, waitIDs(t, h, []string{"pr.closed", "pr.reviews"}, "author_login", login))
+	require.Equal(t, []int64{pr.ID, review.ID, otherPR.ID}, waitIDs(t, h, []string{"pr.activity", "pr.reviews"}, "author_id", []string{"21031067"}))
+}
+
+func TestAnOlderReviewStillMatchesByAuthorLoginButNotByMissingIDs(t *testing.T) {
+	t.Parallel()
+
+	h := newEventsHarness(t)
+	start := h.headCursor(repoArgs())
+	review := h.insert(repoID, "pr.review_submitted", "")
+	poll := func(field, value string) []string {
+		return h.poll(pollParams("pr.reviews", repoArgs(field, []string{value}), cursorOf(start))).eventIDs()
+	}
+	require.Equal(t, []string{review.DeliveryID}, poll("author_login", "Octocat"))
+	require.Empty(t, poll("author_id", "1"))
+	require.Empty(t, poll("sender_id", "1"))
+	require.Empty(t, poll("sender_login", "Octocat"))
 }
 
 func TestAConclusionFilterMatchesOnlyTheCIEventsThatEndedSo(t *testing.T) {
@@ -506,7 +591,7 @@ func TestAConclusionFilterMatchesOnlyTheCIEventsThatEndedSo(t *testing.T) {
 	}
 }
 
-func TestAnAuthorAssociationFilterMatchesTheAuthorOfEachFamily(t *testing.T) {
+func TestAuthorFiltersMatchTheAuthorOfEachFamily(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct{ family, event, fixture string }{
@@ -530,6 +615,8 @@ func TestAnAuthorAssociationFilterMatchesTheAuthorOfEachFamily(t *testing.T) {
 				return h.poll(pollParams(tc.family, repoArgs("author_association", values), cursorOf(start))).eventIDs()
 			}
 			require.Equal(t, []string{byAMember.DeliveryID}, association("MEMBER"))
+			accounts := repoArgs("author_login", []string{"monalisa"}, "author_id", []string{"33"}, "sender_login", []string{"codertocat"}, "sender_id", []string{"21031067"})
+			require.Equal(t, []string{byAMember.DeliveryID}, h.poll(pollParams(tc.family, accounts, cursorOf(start))).eventIDs())
 			require.Equal(t, []string{byAStranger.DeliveryID}, association("NONE"))
 			require.Equal(t, []string{byAMember.DeliveryID, byAStranger.DeliveryID}, association("NONE", "MEMBER"))
 			require.Empty(t, association("OWNER"), "the other accounts of the sample are owners, and none of them is the author")
@@ -636,6 +723,19 @@ func TestAnAuthorLoginFilterAndTheOtherFiltersMustAllMatch(t *testing.T) {
 	require.Equal(t, []string{openedIntoMain.DeliveryID}, poll("actions", []string{"opened"}, "base_branch", []string{"main"}))
 }
 
+func TestWaitRejectsInvalidAccountFiltersBeforeReading(t *testing.T) {
+	t.Parallel()
+
+	h := newWaitHarness(t)
+	for field, values := range map[string][]string{
+		"author_id": {"0"}, "sender_id": {"+1"}, "sender_login": {"x[bot]y"},
+	} {
+		failure := h.call(args("repo", testRepo, "types", []string{"pr.reviews"}, "cursor", "v2.0", field, values)).failure(t)
+		require.Contains(t, failure, field)
+	}
+	require.Empty(t, h.store.pollQueries())
+}
+
 func TestAnAuthorLoginFilterTakesOnlyWhatCanBeAGitHubLogin(t *testing.T) {
 	t.Parallel()
 
@@ -685,4 +785,48 @@ func TestAuthorLoginsThatDifferOnlyInCaseOrderOrRepeatsAddressTheSameSubscriptio
 	rows := h.rows()
 	require.Len(t, rows, 1, "unsubscribe reads the logins as subscribe does")
 	require.Equal(t, other.ID, rows[0].KeyHash.ID())
+}
+
+func TestEveryFamilyMatchesTheSenderIndependentlyOfTheAuthor(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ family, event, fixture string }{
+		{"ci.runs", "workflow_run", "workflow_run_completed"},
+		{"ci.jobs", "workflow_job", "workflow_job_completed"},
+		{"ci.checks", "check_run", "check_run_completed"},
+		{"ci.suites", "check_suite", "check_suite_completed"},
+		{"ci.statuses", "status", "status_success"},
+		{"pr.activity", "pull_request", "pull_request_opened"},
+		{"pr.reviews", "pull_request_review", "pull_request_review_submitted"},
+		{"pr.comments", "issue_comment", "issue_comment_created_on_pr"},
+		{"pr.review_comments", "pull_request_review_comment", "pull_request_review_comment_created"},
+		{"pr.review_threads", "pull_request_review_thread", "pull_request_review_thread_resolved"},
+	} {
+		t.Run(tc.family, func(t *testing.T) {
+			t.Parallel()
+			h := newEventsHarness(t)
+			start := h.headCursor(repoArgs())
+			for i, guid := range []string{"other-id", "matching-id"} {
+				body := mutate(t, tc.fixture, func(doc map[string]any) {
+					doc["sender"] = map[string]any{"login": "triage[bot]", "id": 9007199254740992 + int64(i)}
+				})
+				storePayload(h.ctx, t, h.store, tc.event, body, guid)
+			}
+			a := repoArgs("sender_login", []string{"Triage[BOT]"}, "sender_id", []string{"9007199254740993"})
+			require.Equal(t, []string{"matching-id"}, h.poll(pollParams(tc.family, a, cursorOf(start))).eventIDs())
+		})
+	}
+}
+
+func TestSenderListsAddressTheSameSubscriptionAfterCanonicalization(t *testing.T) {
+	t.Parallel()
+	h := newWebhookHarness(t)
+	secret := newSecret(t, 32)
+	subscribe := func(logins, ids []string) string {
+		a := repoArgs("sender_login", logins, "sender_id", ids)
+		return h.subscribe(&rawParams{Name: "ci.statuses", Arguments: raw(a), Delivery: deliveryTo(callbackURL, secret)}).ID
+	}
+	id := subscribe([]string{"MonaLisa", "triage[bot]"}, []string{"7", "8"})
+	require.Equal(t, id, subscribe([]string{"Triage[BOT]", "monalisa", "MONALISA"}, []string{"8", "7", "7"}))
+	require.Len(t, h.rows(), 1)
+	require.NotEqual(t, id, subscribe([]string{"MonaLisa", "triage[bot]"}, []string{"7"}))
 }

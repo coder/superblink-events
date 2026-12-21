@@ -24,6 +24,10 @@ type Deps struct {
 	// ServiceGrants decides which owners, or whether every repository, a
 	// service may read. Nil refuses every owner and all target.
 	ServiceGrants ServiceGrants
+	// MemberOrg enables private membership filters for this organization's
+	// PR events. The store must match membership by ID and enforce the
+	// service grant on subscription writes and revocation, as pgstore does.
+	MemberOrg Owner
 	// PrincipalFrom returns the caller the host application authenticated for
 	// this request. An error denies the request. It reads the context that
 	// go-sdk gives the handler. In stateful mode that is the context of the
@@ -118,6 +122,7 @@ type Service struct {
 	logger        slog.Logger
 	authorizer    Authorizer
 	grants        ServiceGrants
+	memberOrg     Owner
 	principalFrom func(context.Context) (Principal, error)
 	clock         quartz.Clock
 	webhook       *webhookState
@@ -138,6 +143,8 @@ func New(d Deps) (*Service, error) {
 		return nil, xerrors.Errorf("secret must be at least %d bytes", minSecretBytes)
 	case d.Authorizer == nil:
 		return nil, xerrors.New("authorizer is required")
+	case d.MemberOrg != (Owner{}) && d.MemberOrg.Validate() != nil:
+		return nil, xerrors.New("membership filters need an organization login and ID")
 	case d.PrincipalFrom == nil:
 		return nil, xerrors.New("principal source is required")
 	case d.Clock == nil:
@@ -165,6 +172,7 @@ func New(d Deps) (*Service, error) {
 		logger:        d.Logger,
 		authorizer:    d.Authorizer,
 		grants:        d.ServiceGrants,
+		memberOrg:     d.MemberOrg,
 		principalFrom: d.PrincipalFrom,
 		clock:         d.Clock,
 		recordRepos:   d.RecordRepositories,

@@ -13,6 +13,7 @@ import (
 	"cdr.dev/slog/v3"
 	"github.com/coder/quartz"
 	"github.com/coder/superblink-events/faucet"
+	"github.com/coder/superblink-events/faucet/membership"
 	"github.com/coder/superblink-events/faucet/oauth"
 	"github.com/coder/superblink-events/faucet/redelivery"
 )
@@ -31,6 +32,8 @@ type cronRoutes struct {
 	delivers bool
 	// redeliverer is nil when redelivery is off.
 	redeliverer *redelivery.Runner
+	members     *membership.Syncer
+	memberStore membership.Store
 	login       *oauth.Server
 	clock       quartz.Clock
 	logger      slog.Logger
@@ -40,6 +43,7 @@ func (c cronRoutes) mount(r chi.Router) {
 	r.Get("/cron/purge", c.guard(c.purge))
 	r.Get("/cron/deliver", c.guard(c.deliver))
 	r.Get("/cron/redeliver", c.guard(c.redeliver))
+	r.Get("/cron/members", c.guard(c.syncMembers))
 }
 
 // guard runs next only for the right secret. Both sides are hashed first, so
@@ -160,6 +164,23 @@ func (c cronRoutes) redeliver(w http.ResponseWriter, r *http.Request) {
 		Ranges    int    `json:"ranges"`
 		Error     string `json:"error,omitempty"`
 	}{res.Busy, res.Pages, res.Attempts, res.Tracked, res.Asked, res.Recovered, gaveUp{res.GaveUpLimit, res.GaveUpExpired}, res.Gaps, res.Pending, res.Ranges, failure})
+}
+
+func (c cronRoutes) syncMembers(w http.ResponseWriter, r *http.Request) {
+	if c.members == nil {
+		http.Error(w, "membership sync is not configured", http.StatusServiceUnavailable)
+		return
+	}
+	res, err := c.members.Sync(r.Context(), c.memberStore)
+	if err != nil {
+		c.logger.Error(r.Context(), "cron membership sync failed", slog.Error(err))
+		http.Error(w, "membership sync failed", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, struct {
+		CheckedAt time.Time `json:"checked_at"`
+		Members   int       `json:"members"`
+	}{res.CheckedAt, res.Members})
 }
 
 func writeJSON(w http.ResponseWriter, v any) { writeJSONStatus(w, http.StatusOK, v) }

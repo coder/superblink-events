@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 
 	"golang.org/x/xerrors"
@@ -20,6 +21,9 @@ var (
 	// the same answer for a repository that does not exist.
 	ErrNoAccess     = xerrors.New("repository not found or not accessible")
 	ErrInvalidToken = xerrors.New("GitHub rejected the token")
+	// ErrMembershipAccess does not distinguish a missing grant from an
+	// organization for which this server has no roster configured.
+	ErrMembershipAccess = xerrors.New("membership filters are not accessible for this organization")
 )
 
 // Scope is a permission that a principal holds. Each MCP method needs one.
@@ -158,10 +162,12 @@ func NewOAuthUser(login string, session OAuthSession, scopes []Scope) (Principal
 	return Principal{Login: login, kind: kindOAuthUser, scopes: set, session: session}, nil
 }
 
+const serviceLoginPrefix = "svc:"
+
 // ServiceLogin is the login of the service whose client ID is clientID:
 // "svc:" and the ID. A GitHub login cannot hold a colon, so it never equals a
 // person's.
-func ServiceLogin(clientID string) string { return "svc:" + clientID }
+func ServiceLogin(clientID string) string { return serviceLoginPrefix + clientID }
 
 // NewService returns a service client, whose login is ServiceLogin of its
 // client ID.
@@ -351,4 +357,29 @@ func (a TokenAuthorizer) get(ctx context.Context, token, path string, out any) (
 		return 0, xerrors.Errorf("decode GitHub response: %w", err)
 	}
 	return resp.StatusCode, nil
+}
+
+// CanFilterMembers is independent of repository access, including all.
+func (c ServiceClient) CanFilterMembers(orgID int64) bool {
+	return orgID > 0 && slices.Contains(c.Grants, "members:"+strconv.FormatInt(orgID, 10))
+}
+
+// Bind the requested login to the configured ID before building the
+// subscription key. A later owner of the login cannot inherit deliveries.
+func (s *Service) bindMembership(p Principal, a membershipArguments) (MembershipFilter, error) {
+	if len(a.AuthorMemberOf) == 0 && len(a.SenderMemberOf) == 0 {
+		return MembershipFilter{}, nil
+	}
+	client, service := p.ServiceClient()
+	if !service || !client.CanFilterMembers(s.memberOrg.ID) {
+		return MembershipFilter{}, ErrMembershipAccess
+	}
+	for _, list := range [][]string{a.AuthorMemberOf, a.SenderMemberOf} {
+		for _, login := range list {
+			if !strings.EqualFold(login, s.memberOrg.Login) {
+				return MembershipFilter{}, ErrMembershipAccess
+			}
+		}
+	}
+	return MembershipFilter{OrgID: s.memberOrg.ID, Author: len(a.AuthorMemberOf) > 0, Sender: len(a.SenderMemberOf) > 0}, nil
 }

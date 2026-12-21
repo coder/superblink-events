@@ -15,21 +15,25 @@ const fieldFilters: Record<string, string[]> = {
   'ci.jobs': ['conclusion'],
   'ci.checks': ['conclusion'],
   'ci.suites': ['conclusion'],
-  'pr.activity': ['author_association', 'author_login', 'base_branch', 'head_branch'],
+  'pr.activity': ['author_association', 'base_branch', 'head_branch'],
   'pr.reviews': ['author_association'],
   'pr.comments': ['author_association'],
   'pr.review_comments': ['author_association'],
   'pr.review_threads': ['author_association'],
 };
 // GITHUB_AUTHOR_ASSOCIATIONS are the values of author-association in GitHub's REST API description
-// (github/rest-api-description). The author_association filter takes these only, and the other filters any string.
+// (github/rest-api-description). The author_association filter takes these only.
 const GITHUB_AUTHOR_ASSOCIATIONS = ['COLLABORATOR', 'CONTRIBUTOR', 'FIRST_TIMER', 'FIRST_TIME_CONTRIBUTOR', 'MANNEQUIN', 'MEMBER', 'NONE', 'OWNER'];
-// GITHUB_LOGIN is the form of a GitHub login: that of an owner, and the [bot] that ends the login of an app's bot. The
-// author_login filter takes only it.
+// GITHUB_LOGIN is the form of a GitHub login: that of an owner, and the [bot] that ends the login of an app's bot.
 const GITHUB_LOGIN = '^[A-Za-z0-9][A-Za-z0-9_-]{0,38}(\\[[Bb][Oo][Tt]\\])?$';
 const FILTER_ITEMS: Record<string, object> = {
   author_association: { type: 'string', enum: GITHUB_AUTHOR_ASSOCIATIONS },
   author_login: { type: 'string', pattern: GITHUB_LOGIN },
+  sender_login: { type: 'string', pattern: GITHUB_LOGIN },
+  author_id: { type: 'string', pattern: '^[1-9][0-9]{0,18}$' },
+  sender_id: { type: 'string', pattern: '^[1-9][0-9]{0,18}$' },
+  author_member_of: { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$' },
+  sender_member_of: { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$' },
 };
 const WEBHOOK_UNSUPPORTED = {
   code: -32026,
@@ -94,14 +98,21 @@ describe('events list', () => {
       const properties = ['all', 'owner', 'pr', 'repo', 'repos', 'sha'].filter(
         (p) => (p !== 'sha' || hasHeadCommit) && (p !== 'pr' || !noPullRequest.includes(event.name)),
       );
-      const filters = fieldFilters[event.name] ?? [];
+      const filters = ['sender_login', 'sender_id', ...(fieldFilters[event.name] ?? [])];
+      if (event.name.startsWith('pr.')) filters.push('author_login', 'author_id', 'author_member_of', 'sender_member_of');
+      if (families.includes(event.name)) properties.push('actions');
       expect(Object.keys(event.inputSchema.properties).sort(), `${event.name} inputSchema properties`).toEqual(
-        (families.includes(event.name) ? ['actions', ...properties, ...filters] : properties).sort(),
+        [...properties, ...filters].sort(),
       );
-      expect(Object.keys(event.payloadSchema.properties), `${event.name} filters fields of its data`).toEqual(expect.arrayContaining(filters));
       for (const filter of filters) {
         const items = (event.inputSchema.properties[filter] as { items: { type: string; enum?: string[]; pattern?: string } }).items;
         expect(items, `${event.name} ${filter} items`).toEqual(FILTER_ITEMS[filter] ?? { type: 'string' });
+        if (filter.endsWith('_member_of')) {
+          expect(event.payloadSchema.properties).not.toHaveProperty(filter);
+          continue;
+        }
+        const field = filter === 'author_login' && !['pr.activity', 'pr.closed'].includes(event.name) ? 'user_login' : filter;
+        expect(event.payloadSchema.properties, `${event.name} filters ${field}`).toHaveProperty(field);
       }
       if (filters.includes('author_login')) {
         const { description } = event.inputSchema.properties.author_login as { description: string };

@@ -13,6 +13,7 @@ interface Polled {
 }
 
 interface Payload {
+  sender: { login: string; id: number };
   workflow_run: Record<string, unknown>;
   pull_request: { base: Record<string, unknown>; head: Record<string, unknown>; user: Record<string, unknown> };
   review: Record<string, unknown>;
@@ -260,9 +261,11 @@ describe('field filters', () => {
       ['ci.runs', { head_branch: [] }],
       ['ci.runs', { head_branch: 'main' }],
       ['ci.runs', { author_association: ['MEMBER'] }],
+      ['ci.runs', { sender_member_of: ['verify'] }],
       ['pr.reviews', { author_association: ['member'] }],
       ['ci.runs', { author_login: ['Codertocat'] }],
-      ['pr.reviews', { author_login: ['Codertocat'] }],
+      ['pr.reviews', { author_id: ['-1'] }],
+      ['ci.run_completed', { sender_id: ['0'] }],
       ['pr.activity', { author_login: ['-bad'] }],
       ['pr.activity', { author_login: ['a b'] }],
       ['pr.activity', { author_login: ['x[bot]y'] }],
@@ -273,6 +276,20 @@ describe('field filters', () => {
       expect(polledReply.error?.code, label).toBe(-32602);
       const subscribedReply = await subscribe(faucet, subscribeParams(repoId, marker, { name, arguments: { repo, ...args } }));
       expect(subscribedReply.error?.code, label).toBe(-32602);
+    }
+    expect(await faucet.subscriptions(marker)).toEqual([]);
+  });
+
+  test('repository access alone does not permit private membership filters', async ({ faucet }) => {
+    const repoId = newRepoId();
+    const marker = newMarker();
+    const repo = repoOf(repoId);
+    for (const field of ['author_member_of', 'sender_member_of']) {
+      const args = { repo, [field]: ['verify'] };
+      expect((await poll(faucet, 'pr.activity', args, { cursor: 'v2.0' })).error?.code).toBe(-32024);
+      const params = subscribeParams(repoId, marker, { name: 'pr.activity', arguments: args });
+      expect((await subscribe(faucet, params)).error?.code).toBe(-32024);
+      expect((await faucet.waitForEvents({ ...args, types: ['pr.activity'], timeout_s: 1 })).isError).toBe(true);
     }
     expect(await faucet.subscriptions(marker)).toEqual([]);
   });
@@ -340,9 +357,22 @@ describe('field filters', () => {
     const notALogin = await faucet.waitForEvents({ repo, types: ['pr.activity'], author_login: ['x[bot]y'], cursor: idle.cursor, timeout_s: 1 });
     expect(notALogin.isError).toBe(true);
     expect(notALogin.text).toContain('author_login');
-    const ofReviews = await faucet.waitForEvents({ repo, types: ['pr.reviews'], author_login: ['Codertocat'], cursor: idle.cursor, timeout_s: 1 });
-    expect(ofReviews.isError, 'a review names its author user_login').toBe(true);
-    expect(ofReviews.text).toContain('author_login is a filter of none of the names in types, only of pr.activity');
+  });
+
+  test('a dismissal names the reviewer as author and the account that dismissed it as sender', async ({ faucet }) => {
+    const repoId = newRepoId();
+    const repo = repoOf(repoId);
+    const start = await polled(faucet, 'pr.reviews', { repo });
+    const dismissed = review('pull_request_review_dismissed', repoId, 'MEMBER');
+    dismissed.sender = { login: 'MonaLisa', id: 42 };
+    await store(faucet, 'pull_request_review', dismissed);
+    await store(faucet, 'pull_request_review', review('pull_request_review_dismissed', repoId, 'MEMBER'));
+    const result = await faucet.waitForEvents({
+      repo, types: ['pr.reviews'], cursor: start.cursor, timeout_s: 5,
+      sender_login: ['monalisa'], sender_id: ['42'], author_login: ['codertocat'], author_id: ['21031067'],
+    });
+    expect(result.isError, result.text).toBe(false);
+    expect(result.events?.map((e) => [e.data.user_login, e.data.sender_login])).toEqual([['Codertocat', 'MonaLisa']]);
   });
 
   test('author logins that differ only in case, order or repeats address the same subscription', async ({ faucet }) => {

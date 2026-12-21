@@ -315,3 +315,21 @@ func TestRebindGrantsKeepsTheAccountsThatTheClientHolds(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"org:coder#7"}, got, "the login names the account that the client holds")
 }
+
+func TestMembershipGrantDoesNotGrantRepositoryAccess(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	for _, grant := range []string{"members:coder", "members:0", "members:-1", "members:+7", "members:07", "members:9223372036854775808"} {
+		_, err := oauth.BindGrants(ctx, fakeRepos{}, []string{grant})
+		require.Error(t, err, grant)
+	}
+	_, access, p := newServiceAccessWith(t, "members:7")
+	client, ok := p.ServiceClient()
+	require.True(t, ok)
+	require.Equal(t, []string{"members:7"}, client.Grants)
+	_, err := access.RepoID(ctx, p, "coder/faucet")
+	require.ErrorIs(t, err, faucet.ErrNoAccess)
+	_, err = access.OwnerIDFresh(ctx, p, "coder")
+	require.ErrorIs(t, err, faucet.ErrNoAccess)
+	require.ErrorIs(t, access.CoversAll(ctx, p), faucet.ErrNoAccess)
+}

@@ -140,6 +140,6 @@ func TestBindGrantsNamesTheAccountThatHoldsTheLoginNow(t *testing.T) {
 	require.ErrorContains(t, err, "org:coder#8 names account 8, and Superblink Events' latest delivery gives coder to account 7")
 	for _, grant := range []string{"org:coder#07", "org:coder#", "org:#7", "org:coder/faucet", "repo:coder", "everything"} {
 		_, err = oauth.BindGrants(ctx, owners, []string{grant})
-		require.ErrorContains(t, err, "is not repo:<owner>/<name>, org:<login>, org:<login>#<account ID> or all", grant)
+		require.ErrorContains(t, err, "is not repo:<owner>/<name>, org:<login>, org:<login>#<account ID>, members:<account ID> or all", grant)
 	}
 }

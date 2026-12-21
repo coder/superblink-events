@@ -45,6 +45,7 @@ type waitInput struct {
 	Cursor   *string  `json:"cursor,omitempty" jsonschema:"return events after this cursor, the string that an earlier result or events/poll returned"`
 	TimeoutS *int     `json:"timeout_s,omitempty" jsonschema:"seconds to wait for an event, from 1 to 50, default 45"`
 	fieldArguments
+	membershipArguments
 }
 
 type waitEvent struct {
@@ -92,8 +93,8 @@ func (s *Service) Register(srv *mcp.Server) {
 			"call again with that cursor and the same target and filters to keep waiting. When truncated is true, a retention purge deleted events after " +
 			"the cursor you passed, so some may be missing. Event names: " + strings.Join(catalogNames(), ", ") + ". " +
 			"A family such as pr.activity covers every action of one GitHub event. Each event's type is its exact type, such as pr.closed. " +
-			"actions and the field filters narrow only the families in types that offer them, and leave the other names whole; " +
-			"a filter that no name in types offers is an error. The field filters are named after the data field they match: " + fieldFiltersOffered() + ".",
+			"actions and the field filters narrow only the names in types that offer them, and leave the other names whole; " +
+			"a filter that no name in types offers is an error. Membership filters require only PR names. Field filters: " + fieldFiltersOffered() + ".",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, Title: "Wait for GitHub events"},
 	}, s.waitForEvents)
 	s.registerEvents(srv)
@@ -122,7 +123,18 @@ func waitInputSchema() *jsonschema.Schema {
 		}
 	}
 	for _, f := range fieldFilters {
-		items := schema.Properties[f.name].Items
+		property := schema.Properties[f.name]
+		property.Description = f.description
+		if f.name == "author_login" {
+			property.Description += " When types includes pr.activity, author_login narrows only pr.activity for compatibility. Use author_id to narrow every PR name together."
+		}
+		// A wait historically accepted an empty list for the original filters.
+		switch f.name {
+		case "base_branch", "head_branch", "conclusion", "author_association", "author_login":
+		default:
+			property.MinItems = jsonschema.Ptr(1)
+		}
+		items := property.Items
 		for _, value := range f.values {
 			items.Enum = append(items.Enum, value)
 		}
@@ -159,9 +171,17 @@ func (in waitInput) parse() (waitRequest, error) {
 		types = append(types, entryTypes[i]...)
 	}
 	values := in.byName()
+	values["author_member_of"] = in.AuthorMemberOf
+	values["sender_member_of"] = in.SenderMemberOf
 	for _, f := range fieldFilters {
-		if len(values[f.name]) > 0 && !slices.ContainsFunc(entries, func(e *catalogEntry) bool { return e.offers(f.name) }) {
-			return waitRequest{}, xerrors.Errorf("%s is a filter of none of the names in types, only of %s", f.name, strings.Join(familiesOffering(f.name), ", "))
+		if len(values[f.name]) == 0 {
+			continue
+		}
+		if f.membership && slices.ContainsFunc(entries, func(e *catalogEntry) bool { return !e.offers(f.name) }) {
+			return waitRequest{}, xerrors.Errorf("%s requires only pull request names in types", f.name)
+		}
+		if !slices.ContainsFunc(entries, func(e *catalogEntry) bool { return e.offers(f.name) }) {
+			return waitRequest{}, xerrors.Errorf("%s is a filter of none of the names in types, only of %s", f.name, strings.Join(namesOffering(f.name), ", "))
 		}
 	}
 	if in.SHA != "" && !shaPattern.MatchString(in.SHA) {
@@ -210,13 +230,17 @@ func (in waitInput) parse() (waitRequest, error) {
 }
 
 func (s *Service) waitForEvents(ctx context.Context, _ *mcp.CallToolRequest, in waitInput) (*mcp.CallToolResult, waitOutput, error) {
+	logger := s.logger.With(in.logField())
+
+	p, err := s.principal(ctx, logger, "wait", ScopeEventsRead)
+	if err != nil {
+		return nil, waitOutput{}, err
+	}
 	req, err := in.parse()
 	if err != nil {
 		return nil, waitOutput{}, err
 	}
-	logger := s.logger.With(in.logField())
-
-	p, err := s.principal(ctx, logger, "wait", ScopeEventsRead)
+	req.query.Membership, err = s.bindMembership(p, in.membershipArguments)
 	if err != nil {
 		return nil, waitOutput{}, err
 	}
@@ -408,9 +432,12 @@ func (s *Service) poll(ctx context.Context, req waitRequest) (PollPage, bool, er
 // the names in types that offer it, less those that another name matches
 // whole, such as pr.closed beside pr.activity.
 func narrowedTypes(filter string, entries []*catalogEntry, entryTypes [][]string) []string {
+	// Before other PR names offered author_login, every valid wait with
+	// that filter named pr.activity and left the other names whole.
+	activityOnly := filter == "author_login" && slices.ContainsFunc(entries, func(e *catalogEntry) bool { return e.name == "pr.activity" })
 	var narrowed, whole []string
 	for i, entry := range entries {
-		if entry.offers(filter) {
+		if entry.offers(filter) && (!activityOnly || entry.name == "pr.activity") {
 			narrowed = append(narrowed, entryTypes[i]...)
 		} else {
 			whole = append(whole, entryTypes[i]...)
@@ -422,7 +449,7 @@ func narrowedTypes(filter string, entries []*catalogEntry, entryTypes [][]string
 func fieldFiltersOffered() string {
 	described := make([]string, len(fieldFilters))
 	for i, f := range fieldFilters {
-		described[i] = f.name + " (" + strings.Join(familiesOffering(f.name), ", ") + ")"
+		described[i] = f.name + " (" + strings.Join(namesOffering(f.name), ", ") + ")"
 	}
 	return strings.Join(described, ", ")
 }

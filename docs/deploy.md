@@ -10,7 +10,7 @@ Superblink Events is one Go binary plus Postgres 13 or newer. This repository de
 
 ## Vercel
 
-[`vercel.json`](../vercel.json) deploys `cmd/faucet` as a Vercel Go service with a 90 second request limit (a wait lasts up to 50 seconds), and schedules the three cron routes. The every-minute `/cron/deliver` needs the Pro plan. The GitHub webhook request sends most webhook deliveries itself before it answers, and lasts as long as those sends, up to 8 seconds; `/cron/deliver` sends the retries and what that request left (see [webhooks.md](webhooks.md#latency)). Vercel runs crons on production deployments only, and sends `Authorization: Bearer $CRON_SECRET`.
+[`vercel.json`](../vercel.json) deploys `cmd/faucet` as a Vercel Go service with a 90 second request limit (a wait lasts up to 50 seconds), and schedules the cron routes. The every-minute `/cron/deliver` needs the Pro plan. The GitHub webhook request sends most webhook deliveries itself before it answers, and lasts as long as those sends, up to 8 seconds; `/cron/deliver` sends the retries and what that request left (see [webhooks.md](webhooks.md#latency)). Vercel runs crons on production deployments only, and sends `Authorization: Bearer $CRON_SECRET`.
 
 ### Previews are off, on purpose
 
@@ -74,9 +74,25 @@ Vercel counts each region apart, so traffic spread over regions can pass a limit
 
 Every caller logs in at Superblink Events' public URL, so the server refuses to start without one. With `FAUCET_PUBLIC_URL` unset, a production deployment takes `https://` and `VERCEL_PROJECT_PRODUCTION_URL`, which Vercel sets to the shortest custom domain of the project's production deployment, or its `vercel.app` domain, and logs the URL once at start. A preview or a development deployment never derives the URL, because a preview must not take the issuer of production, so it exits at start without `FAUCET_PUBLIC_URL`, and so does a process without `VERCEL`. **Set `FAUCET_PUBLIC_URL` to pin the URL.** Without it, adding a custom domain shorter than the current one changes the URL at the next deploy. Superblink Events' issuer and its endpoint's URL change with it, so every browser session and access token ends, and every service client made for the old URL gets `invalid_client` until an operator makes a new one.
 
+## Membership filters
+
+The optional [PR membership filters](events.md#membership-filters) cover one organization per deployment. Complete the [upgrade](upgrading.md#to-sender-and-author-filters) on all instances first.
+
+1. Create a separate GitHub App with **Organization permissions, Members, Read-only**. Leave webhooks off. Install it only on the organization whose membership you need. The ordinary GitHub webhook does not change.
+2. Set `FAUCET_MEMBERS_ORG` to the login and numeric organization ID joined by `#`, for example `coder#7` if the ID is `7`. Check the ID against GitHub. On a rename, update the login and keep the ID.
+3. Set `FAUCET_MEMBERS_APP_ID` to the numeric App ID. Set `FAUCET_MEMBERS_PRIVATE_KEY` to the base64 encoding of the App's PEM private key. Set `CRON_SECRET` if it is not set.
+4. Schedule `GET /cron/members` every 5 minutes. Vercel uses the schedule in `vercel.json`. Run it successfully once before relying on the filters. Monitor failures and the time of the last successful sync. A failed sync leaves the last complete roster intact. After 15 minutes without a fresh roster, new events stop matching membership filters.
+5. Give only the services that need it a [membership grant](service-accounts.md#grants). To turn the feature off, remove those grants before removing the settings. This stops queued membership deliveries too. If you remove the settings first, the server can no longer resolve the organization for `events/unsubscribe`. Remove the grants to stop those subscriptions. Removing the settings alone does not revoke a grant or erase the last roster.
+
+The sync must finish within the cron deadline of 25 seconds. It reads at most 100 pages of 100 accounts and requires a final short page. An organization with 10,000 members or more exceeds that limit. Changes during pagination can affect the list. A repeated ID fails the sync rather than replacing the roster with a partial one.
+
+Before relying on the filter, use a service with the grant to check one new PR by a known private member and one by an outside collaborator. Only the member's PR should match `author_member_of`. A successful request alone does not prove that the App can see private members.
+
+To rotate the App key, generate a second key, replace the setting, redeploy and check the sync before revoking the old key.
+
 ## Scheduled routes
 
-Each `/cron/*` route answers 200 with a JSON object, and the result type in the table documents each field. A failed `/cron/redeliver` run answers 500 with the same object, holding what the run did, and an `error` that names nothing; the log has the cause. A failed `/cron/deliver` or `/cron/purge` answers 500 with a line of text and no object. When `/cron/deliver` can't read one subscription's events, it skips that subscription and still sends the others' webhooks before it answers 500. A run reads each subscription's events in ranges of 50000 event IDs and keeps its place after each range, and the reads of one principal's subscriptions get 1 second of the run. A run whose reads ran out of their second answers 200 with `incomplete` set, and the next run goes on from where each read stopped. A failure of the raw event store fails neither: the route does its typed work, answers 200 and counts the failure in `raw_failures`, and the log has the cause. A route whose feature is off answers 503.
+Each `/cron/*` route answers 200 with a JSON object, and the result type in the table documents each field. A failed `/cron/redeliver` run answers 500 with the same object, holding what the run did, and an `error` that names nothing; the log has the cause. A failed `/cron/members`, `/cron/deliver` or `/cron/purge` answers 500 with a line of text and no object. When `/cron/deliver` can't read one subscription's events, it skips that subscription and still sends the others' webhooks before it answers 500. A run reads each subscription's events in ranges of 50000 event IDs and keeps its place after each range, and the reads of one principal's subscriptions get 1 second of the run. A run whose reads ran out of their second answers 200 with `incomplete` set, and the next run goes on from where each read stopped. A failure of the raw event store fails neither: the route does its typed work, answers 200 and counts the failure in `raw_failures`, and the log has the cause. A route whose feature is off answers 503.
 
 <!-- BEGIN generated:cron-replies -->
 | Route | Reply fields | Documented on |
@@ -84,6 +100,7 @@ Each `/cron/*` route answers 200 with a JSON object, and the result type in the 
 | `GET /cron/purge` | `deleted`, `purged_through`, `expired_subscriptions`, `ended_deliveries`, `raw_events_cleared`, `raw_events_deleted`, `expired_leases`, `raw_failures`, `expired_access_tokens`, `expired_auth_requests`, `ended_sessions`, `unused_connections`, `unused_access_checks` | `faucet.PurgeResult`, `oauth.PurgeResult` |
 | `GET /cron/deliver` | `enqueued`, `gaps`, `gaps_sent`, `gaps_failed`, `gaps_lapsed`, `claimed`, `sent`, `delivered`, `retried`, `gave_up`, `superseded`, `previous_secrets_cleared`, `incomplete`, `raw_failures` | `faucet.DeliverResult` |
 | `GET /cron/redeliver` | `busy`, `pages`, `attempts`, `tracked`, `asked`, `recovered`, `gave_up.limit`, `gave_up.expired`, `gaps`, `pending`, `ranges`, `error` | `redelivery.Result` |
+| `GET /cron/members` | `checked_at`, `members` | `membership.Result` |
 <!-- END generated:cron-replies -->
 
 ## Runbooks

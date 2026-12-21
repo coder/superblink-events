@@ -46,6 +46,31 @@ func endedBy(ctx context.Context, err error) error {
 	return fmt.Errorf("%w: %w", ctx.Err(), err)
 }
 
+// MemberSyncTime uses the same clock as received_at so host clock skew
+// cannot make an otherwise fresh roster appear to be from the future.
+func (s *Store) MemberSyncTime(ctx context.Context) (time.Time, error) {
+	at, err := s.q.MemberSyncTime(ctx)
+	return at, endedBy(ctx, err)
+}
+
+// SaveMembers publishes the whole roster of an organization. A refresh
+// checked no later than the one already stored leaves it in place.
+func (s *Store) SaveMembers(ctx context.Context, orgID int64, checkedAt time.Time, ids []int64) (err error) {
+	defer func() { err = endedBy(ctx, err) }()
+	if orgID <= 0 {
+		return xerrors.New("organization ID must be positive")
+	}
+	for _, id := range ids {
+		if id <= 0 {
+			return xerrors.New("member ID must be positive")
+		}
+	}
+	if err := s.q.SaveMembers(ctx, database.SaveMembersParams{OrgID: orgID, CheckedAt: checkedAt, Ids: ids}); err != nil {
+		return xerrors.Errorf("save members: %w", err)
+	}
+	return nil
+}
+
 // InsertEvent stores ev in one transaction that holds eventsLockKey until it
 // commits. Sequence values are therefore handed out and committed in the same
 // order, so a reader that sees ID n has seen every lower ID that will commit.
@@ -133,17 +158,20 @@ func (s *Store) PollEvents(ctx context.Context, q faucet.PollQuery) (_ faucet.Po
 		through = math.MaxInt64
 	}
 	rows, err := s.q.PollLine(ctx, database.PollLineParams{
-		TargetKind: f.kind,
-		RepoID:     f.repoID,
-		OwnerID:    f.ownerID,
-		After:      int64(q.After),
-		Through:    int64(through),
-		RepoNames:  f.repoNames,
-		Types:      f.types,
-		HeadSha:    f.headSHA,
-		Pr:         f.pr,
-		Fields:     f.fields,
-		RowLimit:   q.Limit,
+		TargetKind:   f.kind,
+		RepoID:       f.repoID,
+		OwnerID:      f.ownerID,
+		After:        int64(q.After),
+		Through:      int64(through),
+		RepoNames:    f.repoNames,
+		Types:        f.types,
+		HeadSha:      f.headSHA,
+		Pr:           f.pr,
+		Fields:       f.fields,
+		MemberOrgID:  f.membership.OrgID,
+		MemberAuthor: f.membership.Author,
+		MemberSender: f.membership.Sender,
+		RowLimit:     q.Limit,
 	})
 	if err != nil {
 		return faucet.PollPage{}, xerrors.Errorf("poll events: %w", err)
@@ -182,17 +210,20 @@ func (s *Store) ScanEvents(ctx context.Context, q faucet.ScanQuery) (_ faucet.Sc
 		through = math.MaxInt64
 	}
 	rows, err := s.q.ScanEvents(ctx, database.ScanEventsParams{
-		TargetKind: f.kind,
-		RepoID:     f.repoID,
-		OwnerID:    f.ownerID,
-		RepoNames:  f.repoNames,
-		AfterID:    q.After,
-		Types:      f.types,
-		HeadSha:    f.headSHA,
-		Pr:         f.pr,
-		Fields:     f.fields,
-		RowLimit:   q.Limit,
-		Through:    through,
+		TargetKind:   f.kind,
+		RepoID:       f.repoID,
+		OwnerID:      f.ownerID,
+		RepoNames:    f.repoNames,
+		AfterID:      q.After,
+		Types:        f.types,
+		HeadSha:      f.headSHA,
+		Pr:           f.pr,
+		Fields:       f.fields,
+		MemberOrgID:  f.membership.OrgID,
+		MemberAuthor: f.membership.Author,
+		MemberSender: f.membership.Sender,
+		RowLimit:     q.Limit,
+		Through:      through,
 	})
 	if err != nil {
 		return faucet.ScanPage{}, xerrors.Errorf("scan events: %w", err)
@@ -222,6 +253,7 @@ type readFilter struct {
 	headSHA         string
 	pr              int32
 	fields          string
+	membership      faucet.MembershipFilter
 }
 
 func filterParams(f faucet.EventFilter) (readFilter, error) {
@@ -234,10 +266,11 @@ func filterParams(f faucet.EventFilter) (readFilter, error) {
 		return readFilter{}, xerrors.Errorf("encode field filters: %w", err)
 	}
 	return readFilter{
-		kind:      string(f.Target.Kind()),
-		repoID:    f.Target.RepoID(),
-		ownerID:   f.Target.OwnerID(),
-		repoNames: nonNil(f.RepoNames),
+		membership: f.Membership,
+		kind:       string(f.Target.Kind()),
+		repoID:     f.Target.RepoID(),
+		ownerID:    f.Target.OwnerID(),
+		repoNames:  nonNil(f.RepoNames),
 		// lib/pq sends a nil slice as NULL, which makes the type filter match nothing.
 		types:   nonNil(f.Types),
 		headSHA: f.HeadSHA,
@@ -353,6 +386,14 @@ func (s *Store) upsertSubscriptionChecked(ctx context.Context, sub faucet.Subscr
 
 	if err := q.LockSubscriptions(ctx, sub.Principal); err != nil {
 		return faucet.Subscription{}, xerrors.Errorf("lock subscriptions: %w", err)
+	}
+	// Revocation locks the client before deleting subscriptions. Take
+	// the locks in that order even if an expired row needs cleaning up.
+	if err := s.checkMembershipGrants(ctx, q, sub); err != nil {
+		if xerrors.Is(err, faucet.ErrNoAccess) {
+			return endRevokedMembership(ctx, tx, q, sub, now)
+		}
+		return faucet.Subscription{}, err
 	}
 	if err := q.DeleteExpiredSubscriptionsOf(ctx, database.DeleteExpiredSubscriptionsOfParams{Principal: sub.Principal, Now: now}); err != nil {
 		return faucet.Subscription{}, xerrors.Errorf("delete expired subscriptions: %w", err)
