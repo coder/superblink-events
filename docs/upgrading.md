@@ -2,6 +2,10 @@
 
 The server applies every schema change at start (on Vercel, in production only, see [deploy.md](deploy.md#previews-are-off-on-purpose)). This page lists what else an upgrade asks of you.
 
+## To sender and author filters
+
+Wait until every instance runs the new build before using the new [account filters](events.md#field-filters). An older instance can send a subscription events that its filters exclude, or skip reviews and comments whose author it cannot match. End those subscriptions before rolling back. The change needs no migration. A store of your own must match integer fields by their decimal text.
+
 ## To a gap that waits for its endpoint (migration `000022_gap_attempts`)
 
 This came in [#99](https://github.com/coder/superblink-events/pull/99). Settings and routes do not change. A gap used to get one send and end whatever the answer, so an endpoint that was down when a delivery gave up never learned of the loss, and the `cursor` of the next event passed the lost one. Now a gap stays owed until the endpoint takes it, for as many sends as a delivery's attempts, and then the subscription lapses (see [webhooks.md](webhooks.md#control-messages)).

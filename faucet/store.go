@@ -196,12 +196,11 @@ type Start struct {
 
 // FieldFilter narrows the events of some types by one member of their data.
 type FieldFilter struct {
-	// Field names a string or boolean member of the data, for example
+	// Field names a string, integer or boolean member of the data, for example
 	// "head_branch".
 	Field string
-	// Values are the texts that pass: a string member passes when its value is
-	// one of them, and a boolean member when "true" or "false" is. An event
-	// without the member does not pass.
+	// Values are the texts that pass: the string itself, a decimal integer or
+	// "true" or "false". An event without the member does not pass.
 	Values []string
 	// Types are the event types that the filter narrows. An event of another
 	// type passes it.

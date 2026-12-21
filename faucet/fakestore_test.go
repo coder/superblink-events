@@ -445,7 +445,9 @@ func passes(e faucet.Event, f faucet.FieldFilter) bool {
 		return true
 	}
 	var data map[string]any
-	if json.Unmarshal(e.Data, &data) != nil {
+	decoder := json.NewDecoder(bytes.NewReader(e.Data))
+	decoder.UseNumber()
+	if decoder.Decode(&data) != nil {
 		return false
 	}
 	switch v := data[f.Field].(type) {
@@ -454,6 +456,8 @@ func passes(e faucet.Event, f faucet.FieldFilter) bool {
 			v = strings.ToLower(v)
 		}
 		return slices.Contains(f.Values, v)
+	case json.Number:
+		return slices.Contains(f.Values, v.String())
 	case bool:
 		return slices.Contains(f.Values, strconv.FormatBool(v))
 	}

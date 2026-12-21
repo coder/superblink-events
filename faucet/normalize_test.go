@@ -33,6 +33,7 @@ func helloWorldPR(state string, merged bool, extras map[string]any) string {
 		"head_branch":        "changes",
 		"from_fork":          false,
 		"author_login":       "Codertocat",
+		"author_id":          21031067,
 		"author_association": "OWNER",
 		"sender_login":       "Codertocat",
 		"sender_id":          21031067,
@@ -178,7 +179,7 @@ func TestNormalize(t *testing.T) {
 			wantRepo: 186853002,
 			wantPRs:  []int32{2},
 			wantSHA:  "ec26c3e57ca3a959ca5aad62de7213c562f8c821",
-			wantData: `{"review_id":237895671,"state":"approved","user_login":"Codertocat","author_association":"OWNER","html_url":"https://github.com/Codertocat/Hello-World/pull/2#pullrequestreview-237895671","sender_login":"Codertocat","sender_id":21031067}`,
+			wantData: `{"review_id":237895671,"state":"approved","user_login":"Codertocat","author_id":21031067,"author_association":"OWNER","html_url":"https://github.com/Codertocat/Hello-World/pull/2#pullrequestreview-237895671","sender_login":"Codertocat","sender_id":21031067}`,
 		},
 		{
 			name:     "ReviewDismissed",
@@ -188,7 +189,7 @@ func TestNormalize(t *testing.T) {
 			wantRepo: 186853002,
 			wantPRs:  []int32{2},
 			wantSHA:  "ec26c3e57ca3a959ca5aad62de7213c562f8c821",
-			wantData: `{"review_id":237895671,"state":"dismissed","user_login":"Codertocat","author_association":"OWNER","html_url":"https://github.com/Codertocat/Hello-World/pull/2#pullrequestreview-237895671","sender_login":"Codertocat","sender_id":21031067}`,
+			wantData: `{"review_id":237895671,"state":"dismissed","user_login":"Codertocat","author_id":21031067,"author_association":"OWNER","html_url":"https://github.com/Codertocat/Hello-World/pull/2#pullrequestreview-237895671","sender_login":"Codertocat","sender_id":21031067}`,
 		},
 		{
 			name:     "PullRequestClosedUnmerged",
@@ -281,7 +282,7 @@ func TestNormalize(t *testing.T) {
 			wantRepo: 186853002,
 			wantPRs:  []int32{1},
 			wantSHA:  "",
-			wantData: `{"comment_id":492700400,"user_login":"Codertocat","author_association":"OWNER","html_url":"https://github.com/Codertocat/Hello-World/issues/1#issuecomment-492700400","sender_login":"Codertocat","sender_id":21031067}`,
+			wantData: `{"comment_id":492700400,"user_login":"Codertocat","author_id":21031067,"author_association":"OWNER","html_url":"https://github.com/Codertocat/Hello-World/issues/1#issuecomment-492700400","sender_login":"Codertocat","sender_id":21031067}`,
 		},
 		{
 			name:     "CommentDeletedOnPullRequest",
@@ -291,7 +292,7 @@ func TestNormalize(t *testing.T) {
 			wantRepo: 186853002,
 			wantPRs:  []int32{1},
 			wantSHA:  "",
-			wantData: `{"comment_id":492700400,"user_login":"Codertocat","author_association":"OWNER","html_url":"https://github.com/Codertocat/Hello-World/issues/1#issuecomment-492700400","sender_login":"Codertocat","sender_id":21031067}`,
+			wantData: `{"comment_id":492700400,"user_login":"Codertocat","author_id":21031067,"author_association":"OWNER","html_url":"https://github.com/Codertocat/Hello-World/issues/1#issuecomment-492700400","sender_login":"Codertocat","sender_id":21031067}`,
 		},
 		{
 			name:     "ReviewCommentCreated",
@@ -301,7 +302,7 @@ func TestNormalize(t *testing.T) {
 			wantRepo: 186853002,
 			wantPRs:  []int32{2},
 			wantSHA:  "ec26c3e57ca3a959ca5aad62de7213c562f8c821",
-			wantData: `{"comment_id":284312630,"review_id":237895671,"user_login":"Codertocat","author_association":"OWNER","html_url":"https://github.com/Codertocat/Hello-World/pull/2#discussion_r284312630","sender_login":"Codertocat","sender_id":21031067}`,
+			wantData: `{"comment_id":284312630,"review_id":237895671,"user_login":"Codertocat","author_id":21031067,"author_association":"OWNER","html_url":"https://github.com/Codertocat/Hello-World/pull/2#discussion_r284312630","sender_login":"Codertocat","sender_id":21031067}`,
 		},
 		{
 			name:     "ReviewThreadResolved",
@@ -311,7 +312,7 @@ func TestNormalize(t *testing.T) {
 			wantRepo: 186853002,
 			wantPRs:  []int32{2},
 			wantSHA:  "ec26c3e57ca3a959ca5aad62de7213c562f8c821",
-			wantData: `{"thread_node_id":"PRRT_kwDOFd42Pc4rQOUv","comment_ids":[284312630],"user_login":"Codertocat","author_association":"OWNER","html_url":"https://github.com/Codertocat/Hello-World/pull/2#discussion_r284312630","sender_login":"Codertocat","sender_id":21031067}`,
+			wantData: `{"thread_node_id":"PRRT_kwDOFd42Pc4rQOUv","comment_ids":[284312630],"user_login":"Codertocat","author_id":21031067,"author_association":"OWNER","html_url":"https://github.com/Codertocat/Hello-World/pull/2#discussion_r284312630","sender_login":"Codertocat","sender_id":21031067}`,
 		},
 	}
 	for _, tt := range tests {

@@ -13,6 +13,7 @@ interface Polled {
 }
 
 interface Payload {
+  sender: { login: string; id: number };
   workflow_run: Record<string, unknown>;
   pull_request: { base: Record<string, unknown>; head: Record<string, unknown>; user: Record<string, unknown> };
   review: Record<string, unknown>;
@@ -262,7 +263,8 @@ describe('field filters', () => {
       ['ci.runs', { author_association: ['MEMBER'] }],
       ['pr.reviews', { author_association: ['member'] }],
       ['ci.runs', { author_login: ['Codertocat'] }],
-      ['pr.reviews', { author_login: ['Codertocat'] }],
+      ['pr.reviews', { author_id: ['-1'] }],
+      ['ci.run_completed', { sender_id: ['0'] }],
       ['pr.activity', { author_login: ['-bad'] }],
       ['pr.activity', { author_login: ['a b'] }],
       ['pr.activity', { author_login: ['x[bot]y'] }],
@@ -340,9 +342,22 @@ describe('field filters', () => {
     const notALogin = await faucet.waitForEvents({ repo, types: ['pr.activity'], author_login: ['x[bot]y'], cursor: idle.cursor, timeout_s: 1 });
     expect(notALogin.isError).toBe(true);
     expect(notALogin.text).toContain('author_login');
-    const ofReviews = await faucet.waitForEvents({ repo, types: ['pr.reviews'], author_login: ['Codertocat'], cursor: idle.cursor, timeout_s: 1 });
-    expect(ofReviews.isError, 'a review names its author user_login').toBe(true);
-    expect(ofReviews.text).toContain('author_login is a filter of none of the names in types, only of pr.activity');
+  });
+
+  test('a dismissal names the reviewer as author and the account that dismissed it as sender', async ({ faucet }) => {
+    const repoId = newRepoId();
+    const repo = repoOf(repoId);
+    const start = await polled(faucet, 'pr.reviews', { repo });
+    const dismissed = review('pull_request_review_dismissed', repoId, 'MEMBER');
+    dismissed.sender = { login: 'MonaLisa', id: 42 };
+    await store(faucet, 'pull_request_review', dismissed);
+    await store(faucet, 'pull_request_review', review('pull_request_review_dismissed', repoId, 'MEMBER'));
+    const result = await faucet.waitForEvents({
+      repo, types: ['pr.reviews'], cursor: start.cursor, timeout_s: 5,
+      sender_login: ['monalisa'], sender_id: ['42'], author_login: ['codertocat'], author_id: ['21031067'],
+    });
+    expect(result.isError, result.text).toBe(false);
+    expect(result.events?.map((e) => [e.data.user_login, e.data.sender_login])).toEqual([['Codertocat', 'MonaLisa']]);
   });
 
   test('author logins that differ only in case, order or repeats address the same subscription', async ({ faucet }) => {

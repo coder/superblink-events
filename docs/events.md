@@ -12,16 +12,16 @@ flowchart LR
 <!-- BEGIN generated:event-actions -->
 | Family | Actions | Filters |
 | --- | --- | --- |
-| `ci.runs` | `completed`, `in_progress`, `requested` | `head_branch`, `conclusion` |
-| `ci.jobs` | `completed`, `in_progress`, `queued`, `waiting` | `conclusion` |
-| `ci.checks` | `completed`, `created` | `conclusion` |
-| `ci.suites` | `completed` | `conclusion` |
-| `ci.statuses` | `error`, `failure`, `pending`, `success` | none |
-| `pr.activity` | `assigned`, `auto_merge_disabled`, `auto_merge_enabled`, `closed`, `converted_to_draft`, `demilestoned`, `dequeued`, `edited`, `enqueued`, `labeled`, `locked`, `milestoned`, `opened`, `ready_for_review`, `reopened`, `review_request_removed`, `review_requested`, `synchronize`, `unassigned`, `unlabeled`, `unlocked` | `base_branch`, `head_branch`, `author_association`, `author_login` |
-| `pr.reviews` | `dismissed`, `edited`, `submitted` | `author_association` |
-| `pr.comments` | `created`, `deleted`, `edited` | `author_association` |
-| `pr.review_comments` | `created`, `deleted`, `edited` | `author_association` |
-| `pr.review_threads` | `resolved`, `unresolved` | `author_association` |
+| `ci.runs` | `completed`, `in_progress`, `requested` | `head_branch`, `conclusion`, `sender_login`, `sender_id` |
+| `ci.jobs` | `completed`, `in_progress`, `queued`, `waiting` | `conclusion`, `sender_login`, `sender_id` |
+| `ci.checks` | `completed`, `created` | `conclusion`, `sender_login`, `sender_id` |
+| `ci.suites` | `completed` | `conclusion`, `sender_login`, `sender_id` |
+| `ci.statuses` | `error`, `failure`, `pending`, `success` | `sender_login`, `sender_id` |
+| `pr.activity` | `assigned`, `auto_merge_disabled`, `auto_merge_enabled`, `closed`, `converted_to_draft`, `demilestoned`, `dequeued`, `edited`, `enqueued`, `labeled`, `locked`, `milestoned`, `opened`, `ready_for_review`, `reopened`, `review_request_removed`, `review_requested`, `synchronize`, `unassigned`, `unlabeled`, `unlocked` | `base_branch`, `head_branch`, `author_association`, `sender_login`, `sender_id`, `author_login`, `author_id` |
+| `pr.reviews` | `dismissed`, `edited`, `submitted` | `author_association`, `sender_login`, `sender_id`, `author_login`, `author_id` |
+| `pr.comments` | `created`, `deleted`, `edited` | `author_association`, `sender_login`, `sender_id`, `author_login`, `author_id` |
+| `pr.review_comments` | `created`, `deleted`, `edited` | `author_association`, `sender_login`, `sender_id`, `author_login`, `author_id` |
+| `pr.review_threads` | `resolved`, `unresolved` | `author_association`, `sender_login`, `sender_id`, `author_login`, `author_id` |
 <!-- END generated:event-actions -->
 
 ## Families and exact types
@@ -64,14 +64,16 @@ Every `events/poll`, `events/subscribe` and `events/unsubscribe` request over HT
 
 ## Field filters
 
-A family also takes filters named after a field of its data, so an agent wakes only for what it asked. The table above lists which family offers which. Each takes a list of strings, and an event passes when its field is one of them. Different filters, and `actions`, must all match.
+The table above lists the filters each family takes. An exact type takes its family's sender and author login and ID filters, but no other field filters. Each filter takes a list of strings. An event passes when its field matches any one of them. Different filters and `actions` must all match. When a wait names several types, a filter narrows only the names that offer it. For example, `author_login` leaves CI events in the same wait unfiltered.
 
 - "CI failed on main" is `ci.runs` with `actions: ["completed"]`, `head_branch: ["main"]` and `conclusion: ["failure", "timed_out"]`.
 - "Pull requests into main to review" is `pr.activity` with `actions: ["opened", "reopened", "ready_for_review", "synchronize"]` and `base_branch: ["main"]`.
 - A field that is null passes no value, so a `conclusion` filter matches no run, job or check that has not completed.
 - `head_branch` never matches a branch of a fork, because a fork's `main` is not this repository's. It matches only events whose `from_fork` is false, so an event stored before `from_fork` existed matches none.
 - `author_association` cuts the noise of accounts with no tie to the repository, such as `"NONE"`, and grants nothing: GitHub's value is a hint, not a permission (see [security](security.md#a-review-or-a-comment-grants-nothing)). A member of the organization whose membership is private can show as `"CONTRIBUTOR"`, so a `"MEMBER"` filter can miss them. It takes only GitHub's values, in capitals as GitHub sends them, and an event stored before the field existed matches none.
-- `author_login` matches the login of the account that opened the pull request. GitHub authenticated that account, so the login is not a commit author, whose name is git metadata that anyone can set. It matches without regard to case, so `codertocat` matches `Codertocat`. The login of an app's bot ends in `[bot]`, such as `dependabot[bot]`. A value that cannot be a GitHub login is refused, and an event stored without the field matches none. Like `author_association`, it grants nothing (see [security](security.md#a-review-or-a-comment-grants-nothing)).
+- `sender_login` and `sender_id` match the GitHub account that made the change. For example, `pr.reviews` with `actions: ["dismissed"]` and `sender_id: ["42"]` matches reviews that account 42 dismissed, whoever wrote them.
+- `author_login` and `author_id` match the account that opened the pull request for `pr.activity`, wrote the review or comment, or started the review thread. On a dismissal, that means the reviewer. The login comes from `author_login` on pull requests and `user_login` on reviews, comments and threads. Neither is a commit author.
+- Logins ignore case. Include the `[bot]` suffix for an app's bot, as in `dependabot[bot]`. Prefer IDs when an account can change its login. An event stored without a field never matches a filter on it. Older events without `author_id` still match by login. Neither sender nor author [grants permission](security.md#a-review-or-a-comment-grants-nothing).
 - The store applies the filters before it cuts a page, so `maxEvents`, `hasMore`, the cursor and the 100 deliveries that a subscription may hold count only the events that match. It reads the `data` of the rows that the target and the cursor select, with no index of its own, and one read looks at no more than 50000 events of the target. A poll that stopped there before the newest event says `hasMore`, also when it found nothing, and its cursor goes on from there. A wait reads on through the windows without sleeping.
 
 ## What an event carries

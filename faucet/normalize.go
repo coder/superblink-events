@@ -458,12 +458,12 @@ type reviewPayload struct {
 }
 
 func review(p reviewPayload) (fields, bool) {
-	return p.PullRequest.fields(withAuthorAssociation(withSender(map[string]any{
+	return p.PullRequest.fields(withAuthor(withSender(map[string]any{
 		"review_id":  p.Review.ID,
 		"state":      p.Review.State,
 		"user_login": p.Review.User.Login,
 		"html_url":   p.Review.HTMLURL,
-	}, p.Sender), p.Review.AuthorAssociation)), true
+	}, p.Sender), p.Review.User, p.Review.AuthorAssociation)), true
 }
 
 type pullRequestPayload struct {
@@ -514,7 +514,7 @@ type pullRequestExtra func(p pullRequestPayload, data map[string]any)
 func pullRequest(extras ...pullRequestExtra) func(pullRequestPayload) (fields, bool) {
 	return func(p pullRequestPayload) (fields, bool) {
 		pr := p.PullRequest
-		data := withAuthorAssociation(withSender(map[string]any{
+		data := withAuthor(withSender(map[string]any{
 			"html_url":     pr.HTMLURL,
 			"title":        pr.Title,
 			"state":        pr.State,
@@ -524,7 +524,7 @@ func pullRequest(extras ...pullRequestExtra) func(pullRequestPayload) (fields, b
 			"head_branch":  pr.Head.Ref,
 			"from_fork":    pr.Head.Repo == nil || pr.Head.Repo.ID != p.Repository.ID,
 			"author_login": pr.User.Login,
-		}, p.Sender), pr.AuthorAssociation)
+		}, p.Sender), pr.User, pr.AuthorAssociation)
 		for _, extra := range extras {
 			extra(p, data)
 		}
@@ -573,10 +573,10 @@ func withSender(data map[string]any, sender user) map[string]any {
 	return data
 }
 
-// withAuthorAssociation adds how GitHub relates the author to the repository.
-// A payload without one leaves the field out, as an event stored before the
-// field existed has it, instead of an empty value that GitHub never sends.
-func withAuthorAssociation(data map[string]any, association string) map[string]any {
+func withAuthor(data map[string]any, author user, association string) map[string]any {
+	if author.ID > 0 {
+		data["author_id"] = author.ID
+	}
 	if association != "" {
 		data["author_association"] = association
 	}
@@ -604,11 +604,11 @@ func issueComment(p issueCommentPayload) (fields, bool) {
 	}
 	return fields{
 		prs: []int32{p.Issue.Number},
-		data: withAuthorAssociation(withSender(map[string]any{
+		data: withAuthor(withSender(map[string]any{
 			"comment_id": p.Comment.ID,
 			"user_login": p.Comment.User.Login,
 			"html_url":   p.Comment.HTMLURL,
-		}, p.Sender), p.Comment.AuthorAssociation),
+		}, p.Sender), p.Comment.User, p.Comment.AuthorAssociation),
 	}, true
 }
 
@@ -625,12 +625,12 @@ type reviewCommentPayload struct {
 }
 
 func reviewComment(p reviewCommentPayload) (fields, bool) {
-	return p.PullRequest.fields(withAuthorAssociation(withSender(map[string]any{
+	return p.PullRequest.fields(withAuthor(withSender(map[string]any{
 		"comment_id": p.Comment.ID,
 		"review_id":  p.Comment.ReviewID,
 		"user_login": p.Comment.User.Login,
 		"html_url":   p.Comment.HTMLURL,
-	}, p.Sender), p.Comment.AuthorAssociation)), true
+	}, p.Sender), p.Comment.User, p.Comment.AuthorAssociation)), true
 }
 
 type reviewThreadPayload struct {
@@ -664,7 +664,7 @@ func reviewThread(p reviewThreadPayload) (fields, bool) {
 		if c.InReplyToID == nil {
 			data["user_login"] = c.User.Login
 			data["html_url"] = c.HTMLURL
-			withAuthorAssociation(data, c.AuthorAssociation)
+			withAuthor(data, c.User, c.AuthorAssociation)
 			break
 		}
 	}

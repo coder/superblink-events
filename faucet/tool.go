@@ -92,8 +92,8 @@ func (s *Service) Register(srv *mcp.Server) {
 			"call again with that cursor and the same target and filters to keep waiting. When truncated is true, a retention purge deleted events after " +
 			"the cursor you passed, so some may be missing. Event names: " + strings.Join(catalogNames(), ", ") + ". " +
 			"A family such as pr.activity covers every action of one GitHub event. Each event's type is its exact type, such as pr.closed. " +
-			"actions and the field filters narrow only the families in types that offer them, and leave the other names whole; " +
-			"a filter that no name in types offers is an error. The field filters are named after the data field they match: " + fieldFiltersOffered() + ".",
+			"actions and the field filters narrow only the names in types that offer them, and leave the other names whole; " +
+			"a filter that no name in types offers is an error. Field filters: " + fieldFiltersOffered() + ".",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, Title: "Wait for GitHub events"},
 	}, s.waitForEvents)
 	s.registerEvents(srv)
@@ -122,7 +122,15 @@ func waitInputSchema() *jsonschema.Schema {
 		}
 	}
 	for _, f := range fieldFilters {
-		items := schema.Properties[f.name].Items
+		property := schema.Properties[f.name]
+		property.Description = f.description
+		// A wait historically accepted an empty list for the original filters.
+		switch f.name {
+		case "base_branch", "head_branch", "conclusion", "author_association", "author_login":
+		default:
+			property.MinItems = jsonschema.Ptr(1)
+		}
+		items := property.Items
 		for _, value := range f.values {
 			items.Enum = append(items.Enum, value)
 		}
@@ -161,7 +169,7 @@ func (in waitInput) parse() (waitRequest, error) {
 	values := in.byName()
 	for _, f := range fieldFilters {
 		if len(values[f.name]) > 0 && !slices.ContainsFunc(entries, func(e *catalogEntry) bool { return e.offers(f.name) }) {
-			return waitRequest{}, xerrors.Errorf("%s is a filter of none of the names in types, only of %s", f.name, strings.Join(familiesOffering(f.name), ", "))
+			return waitRequest{}, xerrors.Errorf("%s is a filter of none of the names in types, only of %s", f.name, strings.Join(namesOffering(f.name), ", "))
 		}
 	}
 	if in.SHA != "" && !shaPattern.MatchString(in.SHA) {
@@ -422,7 +430,7 @@ func narrowedTypes(filter string, entries []*catalogEntry, entryTypes [][]string
 func fieldFiltersOffered() string {
 	described := make([]string, len(fieldFilters))
 	for i, f := range fieldFilters {
-		described[i] = f.name + " (" + strings.Join(familiesOffering(f.name), ", ") + ")"
+		described[i] = f.name + " (" + strings.Join(namesOffering(f.name), ", ") + ")"
 	}
 	return strings.Join(described, ", ")
 }
