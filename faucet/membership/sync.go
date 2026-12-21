@@ -124,7 +124,7 @@ func (s *Syncer) members(ctx context.Context, token string) ([]int64, error) {
 		if err != nil {
 			return nil, xerrors.Errorf("list GitHub organization members: %w", err)
 		}
-		linked, err := s.lastPage(header, page, len(members) == 0)
+		linked, err := s.lastPage(header, page, len(members))
 		if err != nil {
 			return nil, err
 		}
@@ -150,7 +150,13 @@ var pageLink = regexp.MustCompile(`^<([^>]+)>\s*;\s*rel="(next|last|first|prev)"
 
 // lastPage uses Link only to tell how many pages GitHub promised. All requests
 // use the configured base and consecutive page numbers, never a URL from Link.
-func (s *Syncer) lastPage(header http.Header, page int, empty bool) (int, error) {
+func (s *Syncer) lastPage(header http.Header, page, count int) (int, error) {
+	// Probing past a full final page can return an empty page with a
+	// last link back to the page we just read.
+	earliest := page
+	if count == 0 && page > 1 {
+		earliest--
+	}
 	last := 0
 	for _, line := range header.Values("Link") {
 		for part := range strings.SplitSeq(line, ",") {
@@ -166,12 +172,7 @@ func (s *Syncer) lastPage(header http.Header, page int, empty bool) (int, error)
 				return 0, xerrors.New("GitHub returned a pagination link outside the API base")
 			}
 			n, err := strconv.Atoi(u.Query().Get("page"))
-			// Probing past a full final page can return an empty page
-			// with a last link back to the page we just read.
-			if empty && page > 1 && m[2] == "last" && n == page-1 && err == nil {
-				continue
-			}
-			if err != nil || n < page || n > maxPages || m[2] == "next" && n != page+1 {
+			if err != nil || n < earliest || n > maxPages || m[2] == "next" && n != page+1 {
 				return 0, xerrors.New("GitHub returned an invalid member page number")
 			}
 			last = max(last, n)
