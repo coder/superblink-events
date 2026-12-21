@@ -5,6 +5,7 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/json"
 	"encoding/pem"
 	"io"
 	"net/http"
@@ -12,10 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/require"
-
-	"github.com/coder/superblink-events/faucet"
 )
 
 func TestMembersConfigurationFailsClosed(t *testing.T) {
@@ -65,48 +63,75 @@ func TestMembersCronPublishesOnlyACompleteRoster(t *testing.T) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
 	encoded := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
-	getenv, store := newClientsDatabase(t)
-	settings := map[string]string{envSecret: testSecret, envPublicURL: testOrigin, envAPIURL: github.URL, envCronSecret: testCronSecret, envMembersOrg: "coder#7", envMembersAppID: "31", envMembersKey: base64.StdEncoding.EncodeToString(encoded)}
-	cfg, err := loadConfig(func(k string) string {
-		if v, ok := settings[k]; ok {
-			return v
-		}
-		return getenv(k)
-	})
+	settings := map[string]string{
+		envDatabaseURL: "postgres://localhost/faucet", envSecret: testSecret, envPublicURL: testOrigin,
+		envAPIURL: github.URL, envCronSecret: loginCronSecret, envMembersOrg: "coder#7",
+		envMembersAppID: "31", envMembersKey: base64.StdEncoding.EncodeToString(encoded),
+	}
+	cfg, err := loadConfig(func(k string) string { return settings[k] })
 	require.NoError(t, err)
-	require.Equal(t, faucet.Owner{ID: 7, Login: "coder"}, cfg.memberOrg)
-	cron := cronRoutes{secret: []byte(cfg.cronSecret), members: cfg.members, memberStore: store}
-	call := func(enabled, auth bool, want int) {
+	srv := newLoginServer(t, func(c *loginConfig) {
+		c.githubAPI, c.members, c.memberOrg = cfg.githubAPI, cfg.members, cfg.memberOrg
+	})
+	ctx := t.Context()
+	syncMembers := func(auth bool, want int) {
 		t.Helper()
-		r := chi.NewRouter()
-		c := cron
-		if !enabled {
-			c.members = nil
-		}
-		c.mount(r)
-		request := httptest.NewRequest(http.MethodGet, "/cron/members", nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/cron/members", nil)
+		require.NoError(t, err)
 		if auth {
-			request.Header.Set("Authorization", "Bearer "+testCronSecret)
+			req.Header.Set("Authorization", "Bearer "+cfg.cronSecret)
 		}
-		rr := httptest.NewRecorder()
-		r.ServeHTTP(rr, request)
-		require.Equal(t, want, rr.Code)
-		require.NotContains(t, rr.Body.String(), "private response")
+		resp, err := srv.Client().Do(req)
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		require.Equal(t, want, resp.StatusCode)
+		require.NotContains(t, string(body), "private response")
 		if want == http.StatusOK {
-			require.Contains(t, rr.Body.String(), `"members":1`)
+			require.Contains(t, string(body), `"members":1`)
 		}
 	}
-	call(true, false, http.StatusUnauthorized)
-	call(false, true, http.StatusServiceUnavailable)
-	call(true, true, http.StatusOK)
+	syncMembers(false, http.StatusUnauthorized)
+	syncMembers(true, http.StatusOK)
 	fail.Store(true)
-	call(true, true, http.StatusInternalServerError)
-	ctx := t.Context()
-	_, _, err = store.InsertEvent(ctx, faucet.Event{Source: "github", DeliveryID: "one", RepoID: 42, OwnerID: 7, Type: "pr.opened", Data: []byte(`{"sender_id":9}`)})
+	syncMembers(true, http.StatusInternalServerError)
+
+	// The failed refresh must leave the complete roster in effect. GitHub
+	// reports the same association for the private member and the outsider.
+	for id, login := range map[int64]string{8: "outsider", 9: "private-member"} {
+		var payload map[string]any
+		require.NoError(t, json.Unmarshal(recordedPayload(t, "pull_request_opened"), &payload))
+		payload["repository"] = map[string]any{
+			"id": 42, "name": "project", "full_name": "coder/project",
+			"owner": map[string]any{"id": 7, "login": "coder", "type": "Organization"},
+		}
+		pr := payload["pull_request"].(map[string]any)
+		pr["author_association"] = "CONTRIBUTOR"
+		pr["user"] = map[string]any{"id": id, "login": login}
+		body, err := json.Marshal(payload)
+		require.NoError(t, err)
+		srv.post(t, "pull_request", login, body)
+	}
+	secret := srv.client(t, "watcher", "/github/mcp", bothScopes, "repo:coder/project", "members:7")
+	session, err := srv.connectService(ctx, t, "/github/mcp", "watcher", secret)
 	require.NoError(t, err)
-	page, err := store.PollEvents(ctx, faucet.PollQuery{EventFilter: faucet.EventFilter{Target: faucet.RepoTarget(42), Fields: []faucet.FieldFilter{{Field: "sender_member_of", Values: []string{"7"}, Types: []string{"pr.opened"}}}}, Limit: 1})
+	res, err := call(ctx, session, "coder/project", map[string]any{
+		"types": []string{"pr.activity"}, "author_member_of": []string{"coder"}, "timeout_s": 1,
+	})
 	require.NoError(t, err)
-	require.Len(t, page.Events, 1)
+	require.False(t, res.IsError, toolText(t, res))
+	var out struct {
+		Events []struct {
+			Data map[string]any `json:"data"`
+		} `json:"events"`
+	}
+	raw, err := json.Marshal(res.StructuredContent)
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(raw, &out))
+	require.Len(t, out.Events, 1)
+	require.EqualValues(t, 9, out.Events[0].Data["author_id"])
+	require.NotContains(t, out.Events[0].Data, "author_member_of")
 }
 
 func TestMembershipGrantCanBeAddedAndRemovedWithoutChangingRepositoryAccess(t *testing.T) {

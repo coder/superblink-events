@@ -30,6 +30,7 @@ import (
 	"cdr.dev/slog/v3/sloggers/sloghuman"
 	"github.com/coder/quartz"
 	"github.com/coder/superblink-events/faucet"
+	"github.com/coder/superblink-events/faucet/membership"
 	"github.com/coder/superblink-events/faucet/oauth"
 	"github.com/coder/superblink-events/faucet/pgstore"
 	"github.com/coder/superblink-events/internal/pgtest"
@@ -47,7 +48,9 @@ type loginServer struct {
 
 // loginConfig is what newLoginServer changes from its defaults.
 type loginConfig struct {
-	webhook *faucet.WebhookDeps
+	webhook   *faucet.WebhookDeps
+	members   *membership.Syncer
+	memberOrg faucet.Owner
 	// logins wraps the store that the login server reads.
 	logins func(*pgstore.Store) loginStore
 	// rawEvents are the events that the server offers raw, push without it.
@@ -115,9 +118,13 @@ func newLoginServer(t *testing.T, configure ...func(*loginConfig)) *loginServer 
 	require.NoError(t, err)
 	svc, _, err := newServices(config{
 		secret: testSecret, publicURL: publicURL, webhook: cfg.webhook, rawEvents: cfg.rawEvents, githubAPI: githubAPI,
+		memberOrg: cfg.memberOrg,
 	}, store, checks, clock, logger)
 	require.NoError(t, err)
-	cron := cronRoutes{secret: []byte(loginCronSecret), svc: svc, retention: 24 * time.Hour, login: login, clock: clock, logger: logger}
+	cron := cronRoutes{
+		secret: []byte(loginCronSecret), svc: svc, retention: 24 * time.Hour, login: login, clock: clock, logger: logger,
+		members: cfg.members, memberStore: store,
+	}
 	srv.Config.Handler = newRouter(svc, tokens, login, cron, logger)
 	srv.Start()
 	t.Cleanup(srv.Close)

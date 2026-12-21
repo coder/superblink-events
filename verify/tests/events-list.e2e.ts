@@ -32,6 +32,8 @@ const FILTER_ITEMS: Record<string, object> = {
   sender_login: { type: 'string', pattern: GITHUB_LOGIN },
   author_id: { type: 'string', pattern: '^[1-9][0-9]{0,18}$' },
   sender_id: { type: 'string', pattern: '^[1-9][0-9]{0,18}$' },
+  author_member_of: { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$' },
+  sender_member_of: { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$' },
 };
 const WEBHOOK_UNSUPPORTED = {
   code: -32026,
@@ -103,14 +105,14 @@ describe('events list', () => {
         [...properties, ...filters].sort(),
       );
       for (const filter of filters) {
+        const items = (event.inputSchema.properties[filter] as { items: { type: string; enum?: string[]; pattern?: string } }).items;
+        expect(items, `${event.name} ${filter} items`).toEqual(FILTER_ITEMS[filter] ?? { type: 'string' });
         if (filter.endsWith('_member_of')) {
           expect(event.payloadSchema.properties).not.toHaveProperty(filter);
           continue;
         }
         const field = filter === 'author_login' && !['pr.activity', 'pr.closed'].includes(event.name) ? 'user_login' : filter;
         expect(event.payloadSchema.properties, `${event.name} filters ${field}`).toHaveProperty(field);
-        const items = (event.inputSchema.properties[filter] as { items: { type: string; enum?: string[]; pattern?: string } }).items;
-        expect(items, `${event.name} ${filter} items`).toEqual(FILTER_ITEMS[filter] ?? { type: 'string' });
       }
       if (filters.includes('author_login')) {
         const { description } = event.inputSchema.properties.author_login as { description: string };
