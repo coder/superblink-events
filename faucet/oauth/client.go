@@ -19,6 +19,7 @@ const (
 	maxClientIDBytes = 64
 	repoGrantPrefix  = "repo:"
 	orgGrantPrefix   = "org:"
+	membersPrefix    = "members:"
 	allGrant         = "all"
 	// accountSeparator comes between the login and the account ID of a
 	// bound org grant. No GitHub login holds it.
@@ -41,7 +42,8 @@ type Client struct {
 	Resource string
 	// Grants name what the client may read: "repo:<owner>/<name>" one
 	// repository, "org:<login>#<account ID>" every repository of a user or
-	// organization, and "all" every repository. BindGrants turns the
+	// organization, and "all" every repository. "members:<account ID>" permits
+	// membership filters but grants no repository access. BindGrants turns the
 	// "org:<login>" that an operator writes into the second form.
 	Grants []string
 	// Scopes are the most that a token of the client can hold.
@@ -164,14 +166,16 @@ func ValidateClientID(id string) error {
 }
 
 // clientGrant is what one grant names: a repository, written owner/name,
-// every repository of an account, by its ID, or every repository. login is
+// every repository of an account, every repository, or permission to filter
+// by membership of an organization. login is
 // the account's login when the grant was set, which only says what an
 // operator granted.
 type clientGrant struct {
-	repo      string
-	login     string
-	accountID int64
-	all       bool
+	repo        string
+	login       string
+	accountID   int64
+	memberOrgID int64
+	all         bool
 }
 
 // String returns g as a client holds it.
@@ -179,6 +183,8 @@ func (g clientGrant) String() string {
 	switch {
 	case g.all:
 		return allGrant
+	case g.memberOrgID > 0:
+		return membersPrefix + strconv.FormatInt(g.memberOrgID, 10)
 	case g.namesAnAccount():
 		return orgGrantPrefix + g.login + accountSeparator + strconv.FormatInt(g.accountID, 10)
 	}
@@ -188,10 +194,16 @@ func (g clientGrant) String() string {
 // namesAnAccount reports whether g is an org grant.
 func (g clientGrant) namesAnAccount() bool { return g.accountID > 0 }
 
-// parseGrant reads a grant in one of its three forms as a client holds it.
+// parseGrant reads a grant as a client holds it.
 func parseGrant(g string) (clientGrant, error) {
 	if g == allGrant {
 		return clientGrant{all: true}, nil
+	}
+	if raw, ok := strings.CutPrefix(g, membersPrefix); ok {
+		id, err := strconv.ParseInt(raw, 10, 64)
+		if err == nil && id > 0 && strconv.FormatInt(id, 10) == raw {
+			return clientGrant{memberOrgID: id}, nil
+		}
 	}
 	if rest, ok := strings.CutPrefix(g, orgGrantPrefix); ok {
 		login, id, bound := strings.Cut(rest, accountSeparator)
@@ -208,7 +220,7 @@ func parseGrant(g string) (clientGrant, error) {
 			return clientGrant{repo: repo}, nil
 		}
 	}
-	return clientGrant{}, xerrors.Errorf("grant %q is not repo:<owner>/<name>, org:<login>#<account ID> or all", g)
+	return clientGrant{}, xerrors.Errorf("grant %q is not repo:<owner>/<name>, org:<login>#<account ID>, members:<account ID> or all", g)
 }
 
 // parseGrants reads the grants that a client holds. A store keeps only grants
@@ -324,7 +336,7 @@ func movesAHeldGrant(g, bound string, heldByLogin map[string][]clientGrant) erro
 }
 
 func errOperatorGrant(g string) error {
-	return xerrors.Errorf("grant %q is not repo:<owner>/<name>, org:<login>, org:<login>#<account ID> or all", g)
+	return xerrors.Errorf("grant %q is not repo:<owner>/<name>, org:<login>, org:<login>#<account ID>, members:<account ID> or all", g)
 }
 
 // newSecret returns prefix and 32 random bytes in base64url without padding.

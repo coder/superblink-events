@@ -58,10 +58,11 @@ A client holds one or more grants, which `faucet clients create` sets and `fauce
 | `repo:<owner>/<name>` | that repository | `repo` of it |
 | `org:<login>` | every repository of the user or organization that holds `<login>` when the grant is set, also one it makes later, under any later login | `owner` of the account by its current login, and `repo` of any of its repositories |
 | `all` | every repository and owner that Superblink Events receives deliveries from | every target, `all: true` included |
+| `members:<account ID>` | membership filters for one organization, including private members | none by itself. Add a repository grant. |
 
 `faucet clients create` and `faucet clients update` bind an `org:` grant to the account that holds the login then, and the client keeps it as `org:<login>#<account ID>`, which the command prints and `faucet clients list` shows. An operator can also write `org:<login>#<account ID>`, which the command takes only when that account holds the login now. The command refuses a login that no delivery has named, because Superblink Events cannot tell which account it is: make the client once GitHub has sent a delivery from the account or one of its repositories. `faucet clients update` keeps an `org:<login>#<account ID>` that the client holds as it is, with no lookup, so a grant copied from `faucet clients list` survives a rename of its account. It refuses an `org:<login>` that the client holds with another account than the one that holds the login now, and names both forms, so that no update moves a grant to another account unseen.
 
-A grant covers every event that Superblink Events offers of what it names, and that includes the [raw events](events.md#raw-events), whose data is GitHub's whole payload. Names and logins match ignoring case, as GitHub does.
+A repository grant covers every event that Superblink Events offers of what it names, and that includes the [raw events](events.md#raw-events), whose data is GitHub's whole payload. Names and logins match ignoring case, as GitHub does.
 
 Superblink Events learns IDs from the signed deliveries, stored or ignored, and asks GitHub only before a delivery changes a name that it holds (see [security.md](security.md#repository-names)):
 

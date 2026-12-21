@@ -48,6 +48,8 @@ repository of the user or organization that holds the login now, under any
 later login too, or all for every repository. org:<login>#<account ID> is
 taken only when that account holds the login now. The client keeps each org
 grant with the ID of its account, which create and list show.
+members:<account ID> permits membership filters for that organization. It
+grants no repository access. Include a separate repository grant.
 update sets the scopes, the grants or both of a live client, and keeps the
 rest. On its next request, a token of the client takes the new grants and
 holds only the scopes that it was issued with and the client holds, so a new
@@ -191,7 +193,7 @@ func createClient(ctx context.Context, args []string, store clientStore, publicU
 	resource := flags.String("resource", defaultResource, "the MCP endpoint that the client's tokens are for, such as https://superblink-events.example.com/github/mcp")
 	scopeList := flags.String("scope", strings.Join(scopeNames(faucet.AllScopes()), ","), "the scopes that the client's tokens can hold, comma separated")
 	var grants grantFlags
-	flags.Var(&grants, "grant", "what the client may read: repo:<owner>/<name>, org:<login>, org:<login>#<account ID> or all; repeat it for more")
+	flags.Var(&grants, "grant", "what the client may read: repo:<owner>/<name>, org:<login>, org:<login>#<account ID>, members:<account ID> or all; repeat it for more")
 	noSecret := flags.Bool("no-secret", false, "make a client with no secret, for workloads that its trust rules let act as it")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -260,7 +262,7 @@ func updateClient(ctx context.Context, args []string, store clientStore, stdout,
 	flags := commandFlags("update", updateUsage, stderr)
 	scopeList := flags.String("scope", "", "the scopes that the client's tokens can hold, comma separated, in place of the ones it holds")
 	var grants grantFlags
-	flags.Var(&grants, "grant", "what the client may read, in place of its grants: repo:<owner>/<name>, org:<login>, org:<login>#<account ID> or all; repeat it for more")
+	flags.Var(&grants, "grant", "what the client may read, in place of its grants: repo:<owner>/<name>, org:<login>, org:<login>#<account ID>, members:<account ID> or all; repeat it for more")
 	var id string
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		id, args = args[0], args[1:]
