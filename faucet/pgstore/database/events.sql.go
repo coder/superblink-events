@@ -173,6 +173,64 @@ func (q *Queries) DeleteLiveSubscription(ctx context.Context, arg DeleteLiveSubs
 	return i, err
 }
 
+const deleteRevokedSubscription = `-- name: DeleteRevokedSubscription :one
+DELETE FROM faucet_subscriptions
+WHERE key_hash = $1 AND principal = $2 AND expires_at > $3
+  AND target_kind = $4 AND repo_id = $5 AND owner_id = $6
+RETURNING key_hash, principal, callback_url, event_type, arguments, repo_id, secret_enc, cursor, created_at, updated_at, expires_at, scanned_through, last_delivery_at, last_error, failed_since, previous_secret_enc, previous_secret_until, gap_through, gap_lease_until, event_types, target_kind, owner_id, position, lost_through, lost_after, gap_attempts
+`
+
+type DeleteRevokedSubscriptionParams struct {
+	KeyHash    []byte
+	Principal  string
+	Now        time.Time
+	TargetKind string
+	RepoID     int64
+	OwnerID    int64
+}
+
+// The same name can already have been renewed for another repository or owner.
+func (q *Queries) DeleteRevokedSubscription(ctx context.Context, arg DeleteRevokedSubscriptionParams) (FaucetSubscription, error) {
+	row := q.db.QueryRowContext(ctx, deleteRevokedSubscription,
+		arg.KeyHash,
+		arg.Principal,
+		arg.Now,
+		arg.TargetKind,
+		arg.RepoID,
+		arg.OwnerID,
+	)
+	var i FaucetSubscription
+	err := row.Scan(
+		&i.KeyHash,
+		&i.Principal,
+		&i.CallbackUrl,
+		&i.EventType,
+		&i.Arguments,
+		&i.RepoID,
+		&i.SecretEnc,
+		&i.Cursor,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.ExpiresAt,
+		&i.ScannedThrough,
+		&i.LastDeliveryAt,
+		&i.LastError,
+		&i.FailedSince,
+		&i.PreviousSecretEnc,
+		&i.PreviousSecretUntil,
+		&i.GapThrough,
+		&i.GapLeaseUntil,
+		pq.Array(&i.EventTypes),
+		&i.TargetKind,
+		&i.OwnerID,
+		&i.Position,
+		&i.LostThrough,
+		&i.LostAfter,
+		&i.GapAttempts,
+	)
+	return i, err
+}
+
 const deleteSubscription = `-- name: DeleteSubscription :execrows
 DELETE FROM faucet_subscriptions WHERE key_hash = $1 AND principal = $2
 `

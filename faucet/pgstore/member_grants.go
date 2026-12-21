@@ -3,8 +3,7 @@ package pgstore
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
-	"strings"
+	"time"
 
 	"golang.org/x/xerrors"
 
@@ -16,30 +15,19 @@ import (
 // Callback verification can outlast a grant change. Check the target again
 // with the locked grants, using the same name resolution as the HTTP server.
 func (s *Store) checkMembershipGrants(ctx context.Context, q *database.Queries, sub faucet.Subscription) error {
-	var args struct {
-		Membership *faucet.MembershipFilter `json:"membership"`
-		Repo       string                   `json:"repo"`
-		Owner      string                   `json:"owner"`
+	needed, err := sub.MembershipRequirements()
+	if err != nil || needed == (faucet.MembershipRequirements{}) {
+		return err
 	}
-	if err := json.Unmarshal(sub.Arguments, &args); err != nil {
-		return xerrors.Errorf("decode subscription arguments: %w", err)
-	}
-	if args.Membership == nil {
-		return nil
-	}
-	id, ok := strings.CutPrefix(sub.Principal, "svc:")
-	if !ok || args.Membership.Validate() != nil {
-		return faucet.ErrMembershipAccess
-	}
-	grants, err := q.LockSubscriptionGrants(ctx, id)
+	grants, err := q.LockSubscriptionGrants(ctx, needed.ClientID)
 	if xerrors.Is(err, sql.ErrNoRows) {
 		return faucet.ErrMembershipAccess
 	}
 	if err != nil {
 		return xerrors.Errorf("lock subscription grants: %w", err)
 	}
-	client := faucet.ServiceClient{ClientID: id, Grants: grants}
-	if !client.CanFilterMembers(args.Membership.OrgID) {
+	client := faucet.ServiceClient{ClientID: needed.ClientID, Grants: grants}
+	if !client.CanFilterMembers(needed.OrgID) {
 		return faucet.ErrMembershipAccess
 	}
 	principal, err := faucet.NewService(client, []faucet.Scope{faucet.ScopeEventsSubscribe})
@@ -52,24 +40,47 @@ func (s *Store) checkMembershipGrants(ctx context.Context, q *database.Queries, 
 		return err
 	}
 	var target faucet.Target
-	switch sub.Target.Kind() {
-	case faucet.TargetAll:
+	switch {
+	case needed.Repo != "":
+		var repoID int64
+		repoID, err = access.RepoID(ctx, principal, needed.Repo)
+		target = faucet.RepoTarget(repoID)
+	case needed.Owner != "":
+		var ownerID int64
+		ownerID, err = access.OwnerID(ctx, principal, needed.Owner)
+		target = faucet.OwnerTarget(ownerID)
+	default:
 		err = access.CoversAll(ctx, principal)
 		target = faucet.AllTarget()
-	case faucet.TargetOwner:
-		var ownerID int64
-		ownerID, err = access.OwnerID(ctx, principal, args.Owner)
-		target = faucet.OwnerTarget(ownerID)
-	case faucet.TargetRepo:
-		var repoID int64
-		repoID, err = access.RepoID(ctx, principal, args.Repo)
-		target = faucet.RepoTarget(repoID)
 	}
-	if err != nil && !xerrors.Is(err, faucet.ErrNoAccess) {
+	if err != nil {
 		return err
 	}
-	if err != nil || target != sub.Target {
-		return faucet.ErrMembershipAccess
+	if target != sub.Target {
+		return faucet.ErrNoAccess
 	}
 	return nil
+}
+
+// A rename can revoke the target without changing any client grant.
+// Only the transaction that removes the row may report it for notice.
+func endRevokedMembership(ctx context.Context, tx *sql.Tx, q *database.Queries, sub faucet.Subscription, now time.Time) (faucet.Subscription, error) {
+	row, err := q.DeleteRevokedSubscription(ctx, database.DeleteRevokedSubscriptionParams{
+		KeyHash: sub.KeyHash[:], Principal: sub.Principal, Now: now,
+		TargetKind: string(sub.Target.Kind()), RepoID: sub.Target.RepoID(), OwnerID: sub.Target.OwnerID(),
+	})
+	if xerrors.Is(err, sql.ErrNoRows) {
+		return faucet.Subscription{}, faucet.ErrMembershipAccess
+	}
+	if err != nil {
+		return faucet.Subscription{}, xerrors.Errorf("delete revoked subscription: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return faucet.Subscription{}, xerrors.Errorf("commit revocation: %w", err)
+	}
+	deleted, err := toSubscription(row)
+	if err != nil {
+		return faucet.Subscription{}, err
+	}
+	return deleted, faucet.ErrMembershipAccess
 }

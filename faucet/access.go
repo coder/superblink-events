@@ -162,10 +162,12 @@ func NewOAuthUser(login string, session OAuthSession, scopes []Scope) (Principal
 	return Principal{Login: login, kind: kindOAuthUser, scopes: set, session: session}, nil
 }
 
+const serviceLoginPrefix = "svc:"
+
 // ServiceLogin is the login of the service whose client ID is clientID:
 // "svc:" and the ID. A GitHub login cannot hold a colon, so it never equals a
 // person's.
-func ServiceLogin(clientID string) string { return "svc:" + clientID }
+func ServiceLogin(clientID string) string { return serviceLoginPrefix + clientID }
 
 // NewService returns a service client, whose login is ServiceLogin of its
 // client ID.

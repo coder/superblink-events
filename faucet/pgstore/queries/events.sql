@@ -316,6 +316,13 @@ DELETE FROM faucet_subscriptions
 WHERE key_hash = sqlc.arg(key_hash) AND principal = sqlc.arg(principal) AND expires_at > sqlc.arg(now)
 RETURNING *;
 
+-- name: DeleteRevokedSubscription :one
+-- The same name can already have been renewed for another repository or owner.
+DELETE FROM faucet_subscriptions
+WHERE key_hash = sqlc.arg(key_hash) AND principal = sqlc.arg(principal) AND expires_at > sqlc.arg(now)
+  AND target_kind = sqlc.arg(target_kind) AND repo_id = sqlc.arg(repo_id) AND owner_id = sqlc.arg(owner_id)
+RETURNING *;
+
 -- name: DeleteSubscriptionsOf :execrows
 DELETE FROM faucet_subscriptions WHERE principal = sqlc.arg(principal);
 

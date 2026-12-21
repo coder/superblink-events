@@ -390,6 +390,9 @@ func (s *Store) upsertSubscriptionChecked(ctx context.Context, sub faucet.Subscr
 	// Revocation locks the client before deleting subscriptions. Take
 	// the locks in that order even if an expired row needs cleaning up.
 	if err := s.checkMembershipGrants(ctx, q, sub); err != nil {
+		if xerrors.Is(err, faucet.ErrNoAccess) {
+			return endRevokedMembership(ctx, tx, q, sub, now)
+		}
 		return faucet.Subscription{}, err
 	}
 	if err := q.DeleteExpiredSubscriptionsOf(ctx, database.DeleteExpiredSubscriptionsOfParams{Principal: sub.Principal, Now: now}); err != nil {

@@ -369,8 +369,13 @@ type Store interface {
 	// expired counts as absent and is replaced whole. When the principal
 	// already holds maxLive live subscriptions under other keys it returns
 	// ErrSubscriptionLimit and writes nothing. maxLive must be positive.
-	// A store that supports membership filters must recheck membership and target
-	// grants at the write and return ErrMembershipAccess if either was revoked.
+	// A store that supports membership filters must check sub.MembershipRequirements
+	// at the write and return ErrMembershipAccess if either grant was revoked.
+	// If the target is no longer accessible or resolves to a different ID,
+	// atomically delete the live row matching sub.KeyHash, Principal and Target
+	// and its deliveries. Return that row with ErrMembershipAccess so the caller
+	// can send the termination notice. Return a zero Subscription on any other
+	// failure, including when no matching row was removed.
 	UpsertSubscription(ctx context.Context, sub Subscription, now time.Time, maxLive int) (Subscription, error)
 	// DeleteSubscription deletes the subscription with this key if it belongs
 	// to principal, live or not, and reports whether it did. Another

@@ -269,6 +269,9 @@ func (s *Service) subscribeMethod(ctx context.Context, _ *mcp.ServerSession, p *
 	}, now, maxLiveSubscriptions)
 	switch {
 	case xerrors.Is(err, ErrMembershipAccess):
+		if row.KeyHash == key {
+			s.sendTerminated(ctx, logger, wh, row)
+		}
 		return nil, accessError(ErrMembershipAccess)
 	case xerrors.Is(err, ErrSubscriptionLimit):
 		logger.Info(ctx, "subscribe refused, limit reached", slog.F("login", principal.Login))

@@ -131,26 +131,23 @@ func (wh *webhookState) post(ctx context.Context, callbackURL, subscriptionID st
 	return resp.StatusCode, ""
 }
 
-// endRevokedSubscription ends the subscription that a renewal of the same
-// principal, callback URL, event type and arguments names, after the access
-// check of that renewal said the principal can no longer read the repository.
-// The conditional delete is the send token: the one caller whose delete removes
-// the live row sends the terminated envelope, signed with the stored secret
-// and posted once, and any other caller finds no row and sends nothing. A
-// failure is logged and counted. The send does not follow the request's
-// cancellation, because the row is already gone and the envelope is the
-// subscription's only notice.
 func (s *Service) endRevokedSubscription(ctx context.Context, logger slog.Logger, wh *webhookState, principal Principal, key SubscriptionKeyHash) {
 	row, found, err := s.store.DeleteLiveSubscription(ctx, principal.Login, key, s.clock.Now())
 	if err != nil {
 		logger.Error(ctx, "end a subscription whose access was revoked", slog.Error(err))
 		return
 	}
-	if !found {
-		return
+	if found {
+		s.sendTerminated(ctx, logger, wh, row)
 	}
-	logger = logger.With(slog.F("subscription", key.ID()), slog.F("login", principal.Login))
-	_, failure := wh.sendEnvelope(context.WithoutCancel(ctx), s.clock.Now(), newEnvelopeID(envelopeTerminated), key, row.CallbackURL, row.sealedSecrets(),
+}
+
+// Only the caller that deleted the live row sends a notice. Use the stored
+// secret, not the renewal's, and ignore cancellation because the row is gone
+// and there will be no retry.
+func (s *Service) sendTerminated(ctx context.Context, logger slog.Logger, wh *webhookState, row Subscription) {
+	logger = logger.With(slog.F("subscription", row.KeyHash.ID()), slog.F("login", row.Principal))
+	_, failure := wh.sendEnvelope(context.WithoutCancel(ctx), s.clock.Now(), newEnvelopeID(envelopeTerminated), row.KeyHash, row.CallbackURL, row.sealedSecrets(),
 		terminatedEnvelope{Type: envelopeTerminated, Error: terminatedError{Code: codeForbidden, Message: "Forbidden", Data: map[string]string{"reason": "Access revoked"}}})
 	if failure == "" {
 		wh.terminated.sent.Add(1)

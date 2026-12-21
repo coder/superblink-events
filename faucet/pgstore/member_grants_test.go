@@ -146,8 +146,13 @@ func TestMembershipWriteRechecksTheResolvedTarget(t *testing.T) {
 	const repo = `{"repo":"coder/project","membership":{"org_id":7,"sender":true}}`
 	require.NoError(t, write(faucet.OwnerTarget(7), owner))
 	require.NoError(t, write(faucet.RepoTarget(42), repo))
+	// A stale renewal names the same subscription key but a different
+	// numeric target. Neither denial may end the new target's subscription.
 	require.ErrorIs(t, write(faucet.OwnerTarget(8), owner), faucet.ErrMembershipAccess)
 	require.ErrorIs(t, write(faucet.RepoTarget(43), repo), faucet.ErrMembershipAccess)
+	remaining, err := store.DeleteSubscriptionsOf(ctx, faucet.ServiceLogin(client.ID))
+	require.NoError(t, err)
+	require.EqualValues(t, 2, remaining)
 	_, err = store.UpdateClient(ctx, client.ID, oauth.ClientUpdate{Grants: []string{"repo:Coder/Project", "members:7"}})
 	require.NoError(t, err)
 	require.ErrorIs(t, write(faucet.OwnerTarget(7), owner), faucet.ErrMembershipAccess)
