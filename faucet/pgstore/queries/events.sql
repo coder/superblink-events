@@ -1,3 +1,6 @@
+-- name: MemberSyncTime :one
+SELECT clock_timestamp()::timestamptz;
+
 -- name: SaveMembers :exec
 INSERT INTO faucet_org_members (org_id, checked_at, ids)
 SELECT sqlc.arg(org_id)::bigint, sqlc.arg(checked_at)::timestamptz,

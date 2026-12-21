@@ -17,7 +17,6 @@ import (
 	"github.com/go-jose/go-jose/v4"
 	"golang.org/x/xerrors"
 
-	"github.com/coder/quartz"
 	"github.com/coder/superblink-events/faucet/internal/githubapi"
 )
 
@@ -28,7 +27,6 @@ type Config struct {
 	OrgID                 int64
 	PrivateKey            []byte `json:"-"`
 	Client                *http.Client
-	Clock                 quartz.Clock
 }
 
 // Format keeps the private key out of every fmt verb.
@@ -39,6 +37,8 @@ func (Config) Format(f fmt.State, _ rune) {
 // Store replaces an organization's members in one write. It must not let a
 // sync with an earlier checkedAt replace a newer one.
 type Store interface {
+	// MemberSyncTime reads the clock that timestamps incoming events.
+	MemberSyncTime(ctx context.Context) (time.Time, error)
 	SaveMembers(ctx context.Context, orgID int64, checkedAt time.Time, ids []int64) error
 }
 
@@ -49,7 +49,6 @@ type Syncer struct {
 	orgID        int64
 	signer       jose.Signer
 	client       *http.Client
-	clock        quartz.Clock
 }
 
 // New checks the App and organization settings without calling GitHub.
@@ -66,8 +65,6 @@ func New(c Config) (*Syncer, error) {
 		return nil, xerrors.New("invalid GitHub organization login")
 	case c.OrgID <= 0:
 		return nil, xerrors.New("GitHub organization ID must be positive")
-	case c.Clock == nil:
-		return nil, xerrors.New("membership needs a clock")
 	}
 	key := rsaKey(c.PrivateKey)
 	if key == nil || key.N.BitLen() < 2048 {
@@ -84,7 +81,7 @@ func New(c Config) (*Syncer, error) {
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &Syncer{
 		base: base, appID: c.AppID, login: c.Login, orgID: c.OrgID,
-		signer: signer, client: &client, clock: c.Clock,
+		signer: signer, client: &client,
 	}, nil
 }
 

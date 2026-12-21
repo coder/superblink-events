@@ -364,6 +364,17 @@ func (q *Queries) LockSubscriptions(ctx context.Context, principal string) error
 	return err
 }
 
+const memberSyncTime = `-- name: MemberSyncTime :one
+SELECT clock_timestamp()::timestamptz
+`
+
+func (q *Queries) MemberSyncTime(ctx context.Context) (time.Time, error) {
+	row := q.db.QueryRowContext(ctx, memberSyncTime)
+	var column_1 time.Time
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const pollLine = `-- name: PollLine :many
 WITH line AS (
   SELECT

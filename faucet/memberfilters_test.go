@@ -85,10 +85,14 @@ func TestPrivateMembershipMatchesAtIngestAcrossWaitPollAndDelivery(t *testing.T)
 		require.Equal(t, http.StatusOK, rr.Code)
 	}
 	send("no-snapshot", 11, 11)
-	require.NoError(t, store.SaveMembers(ctx, 7, time.Now().Add(-time.Minute), []int64{11}))
+	checked, err := store.MemberSyncTime(ctx)
+	require.NoError(t, err)
+	require.NoError(t, store.SaveMembers(ctx, 7, checked, []int64{11}))
 	send("member-author", 11, 22)
 	send("member-sender", 22, 11)
-	require.NoError(t, store.SaveMembers(ctx, 7, time.Now(), []int64{22}))
+	checked, err = store.MemberSyncTime(ctx)
+	require.NoError(t, err)
+	require.NoError(t, store.SaveMembers(ctx, 7, checked, []int64{22}))
 
 	poll := func(a ...any) pollOutcome { return d.poll(pollParams("pr.activity", repoArgs(a...), cursorOf("v2.0"))) }
 	byAuthor := poll("author_member_of", []string{"CODER"})

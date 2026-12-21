@@ -13,7 +13,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/coder/quartz"
 	"github.com/coder/superblink-events/faucet/membership"
 )
 
@@ -28,7 +27,6 @@ func config(t *testing.T) membership.Config {
 	return membership.Config{
 		BaseURL: "https://example.invalid", AppID: "13", Login: "coder", OrgID: 42,
 		PrivateKey: pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}),
-		Clock:      quartz.NewMock(t),
 	}
 }
 
@@ -60,7 +58,6 @@ func TestMembershipConfig(t *testing.T) {
 		"nondecimal app": func(c *membership.Config) { c.AppID = "hidden-config" },
 		"invalid login":  func(c *membership.Config) { c.Login = "../hidden-config" },
 		"zero org":       func(c *membership.Config) { c.OrgID = 0 },
-		"no clock":       func(c *membership.Config) { c.Clock = nil },
 		"invalid key":    func(c *membership.Config) { c.PrivateKey = []byte("hidden-config") },
 		"not RSA":        func(c *membership.Config) { c.PrivateKey = notRSA },
 		"extra key":      func(c *membership.Config) { c.PrivateKey = append(c.PrivateKey, c.PrivateKey...) },

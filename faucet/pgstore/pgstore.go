@@ -46,6 +46,13 @@ func endedBy(ctx context.Context, err error) error {
 	return fmt.Errorf("%w: %w", ctx.Err(), err)
 }
 
+// MemberSyncTime uses the same clock as received_at so host clock skew
+// cannot make an otherwise fresh roster appear to be from the future.
+func (s *Store) MemberSyncTime(ctx context.Context) (time.Time, error) {
+	at, err := s.q.MemberSyncTime(ctx)
+	return at, endedBy(ctx, err)
+}
+
 // SaveMembers publishes the whole roster of an organization. A refresh
 // checked no later than the one already stored leaves it in place.
 func (s *Store) SaveMembers(ctx context.Context, orgID int64, checkedAt time.Time, ids []int64) (err error) {

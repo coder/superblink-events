@@ -17,7 +17,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/coder/quartz"
 	"github.com/coder/superblink-events/faucet/membership"
 )
 
@@ -27,11 +26,17 @@ const (
 )
 
 type snapshot struct {
+	start     time.Time
+	timeErr   error
 	calls     int
 	orgID     int64
 	checkedAt time.Time
 	ids       []int64
 	err       error
+}
+
+func (s *snapshot) MemberSyncTime(context.Context) (time.Time, error) {
+	return s.start, s.timeErr
 }
 
 func (s *snapshot) SaveMembers(_ context.Context, orgID int64, checkedAt time.Time, ids []int64) error {
@@ -43,8 +48,6 @@ func (s *snapshot) SaveMembers(_ context.Context, orgID int64, checkedAt time.Ti
 func TestMembershipSyncSavesOnlyIDsAfterTheLastPage(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 6, 5, 10, 0, 0, 123, time.FixedZone("local", 3600))
-	clock := quartz.NewMock(t)
-	clock.Set(start)
 	key, err := testKey()
 	require.NoError(t, err)
 	checkApp := func(r *http.Request) {
@@ -66,7 +69,6 @@ func TestMembershipSyncSavesOnlyIDsAfterTheLastPage(t *testing.T) {
 		switch r.Method + " " + r.URL.Path {
 		case "GET /api/v3/orgs/coder/installation":
 			checkApp(r)
-			clock.Advance(time.Minute)
 			_, _ = io.WriteString(w, installation)
 		case "POST /api/v3/app/installations/37/access_tokens":
 			checkApp(r)
@@ -97,15 +99,15 @@ func TestMembershipSyncSavesOnlyIDsAfterTheLastPage(t *testing.T) {
 	}))
 	t.Cleanup(api.Close)
 	c := config(t)
-	c.BaseURL, c.Client, c.Clock = api.URL+"/api/v3/", api.Client(), clock
+	c.BaseURL, c.Client = api.URL+"/api/v3/", api.Client()
 	syncer, err := membership.New(c)
 	require.NoError(t, err)
-	var got snapshot
+	got := snapshot{start: start}
 	res, err := syncer.Sync(t.Context(), &got)
 	require.NoError(t, err)
 	require.Equal(t, membership.Result{CheckedAt: start.UTC(), Members: 2}, res)
 	require.EqualValues(t, 4, calls.Load())
-	require.Equal(t, snapshot{calls: 1, orgID: 42, checkedAt: start.UTC(), ids: []int64{801, 902}}, got)
+	require.Equal(t, snapshot{start: start, calls: 1, orgID: 42, checkedAt: start.UTC(), ids: []int64{801, 902}}, got)
 }
 
 type reply struct {
@@ -187,6 +189,7 @@ func TestMembershipNeverSavesAnIncompleteList(t *testing.T) {
 		"truncated last page":    {found, issued, first, {body: `[{"id":2}`}},
 		"rate limit mid-list":    {found, issued, first, {status: 429, body: "hidden-response"}},
 		"empty first with next":  {found, issued, {body: `[]`, link: first.link}},
+		"last before nonempty":   {found, issued, first, {body: `[{"id":802}]`, link: `<{api}/members?page=1>; rel="last"`}},
 		"announced page empty":   {found, issued, first, {body: `[]`}},
 		"malformed link":         {found, issued, {body: first.body, link: "hidden-response"}},
 		"off-base link":          {found, issued, {body: first.body, link: `<` + elsewhere.URL + `/members?page=2>; rel="next"`}},
@@ -224,6 +227,16 @@ func TestMembershipChecksPastAFullPageWithoutLinks(t *testing.T) {
 	require.EqualValues(t, 101, got.ids[100])
 }
 
+func TestMembershipProbesPastAnExactMultipleOfThePageSize(t *testing.T) {
+	t.Parallel()
+	var got snapshot
+	err := syncReplies(t, &got, reply{body: installation}, reply{status: 201, body: access},
+		reply{body: members(1, 100)},
+		reply{body: `[]`, link: `<{api}/orgs/coder/members?page=1>; rel="last"`})
+	require.NoError(t, err)
+	require.Len(t, got.ids, 100)
+}
+
 func TestMembershipBoundsAListWithNoLastPage(t *testing.T) {
 	t.Parallel()
 	replies := []reply{{body: installation}, {status: 201, body: access}}
@@ -232,6 +245,15 @@ func TestMembershipBoundsAListWithNoLastPage(t *testing.T) {
 	}
 	var got snapshot
 	require.Error(t, syncReplies(t, &got, replies...))
+	require.Zero(t, got.calls)
+}
+
+func TestMembershipNeedsTheEventClockBeforeItCallsGitHub(t *testing.T) {
+	t.Parallel()
+	got := snapshot{timeErr: errors.New("hidden-store-detail")}
+	err := syncReplies(t, &got)
+	require.ErrorContains(t, err, "sync time")
+	require.NotContains(t, err.Error(), "hidden-store-detail")
 	require.Zero(t, got.calls)
 }
 

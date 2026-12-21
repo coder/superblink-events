@@ -8,7 +8,6 @@ import (
 
 	"golang.org/x/xerrors"
 
-	"github.com/coder/quartz"
 	"github.com/coder/superblink-events/faucet"
 	"github.com/coder/superblink-events/faucet/membership"
 )
@@ -38,7 +37,7 @@ func loadMembersConfig(getenv func(string) string, cfg *config) error {
 	}
 	syncer, err := membership.New(membership.Config{
 		BaseURL: cfg.githubAPI, AppID: appID, Login: login, OrgID: id, PrivateKey: pem,
-		Client: &http.Client{Timeout: githubTimeout}, Clock: quartz.NewReal(),
+		Client: &http.Client{Timeout: githubTimeout},
 	})
 	if err != nil {
 		return xerrors.Errorf("%s, %s and %s: %w", envMembersOrg, envMembersAppID, envMembersKey, err)
