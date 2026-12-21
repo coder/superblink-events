@@ -66,6 +66,8 @@ Every `events/poll`, `events/subscribe` and `events/unsubscribe` request over HT
 
 The table above lists the filters each family takes. An exact type takes its family's sender and author filters, including membership but not `author_association`. Each filter takes a list of strings. An event passes when its field matches any one of them. Different filters and `actions` must all match. Except for membership filters, a filter in a wait narrows only the names that offer it. For example, `author_login` leaves CI events in the same wait unfiltered.
 
+A wait that includes `pr.activity` keeps the original `author_login` behavior. It filters only `pr.activity` and leaves every other name whole, including `pr.closed` if you also name it. Use `author_id` to filter all PR names together. Without `pr.activity`, `author_login` filters every PR name in the wait.
+
 - "CI failed on main" is `ci.runs` with `actions: ["completed"]`, `head_branch: ["main"]` and `conclusion: ["failure", "timed_out"]`.
 - "Pull requests into main to review" is `pr.activity` with `actions: ["opened", "reopened", "ready_for_review", "synchronize"]` and `base_branch: ["main"]`.
 - A field that is null passes no value, so a `conclusion` filter matches no run, job or check that has not completed.

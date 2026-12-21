@@ -6,6 +6,8 @@ The server applies every schema change at start (on Vercel, in production only, 
 
 Wait until every instance runs the new build before using the new [account filters](events.md#field-filters). An older instance can send a subscription events that its filters exclude, or skip reviews and comments whose author it cannot match. End those subscriptions before rolling back. A store of your own must match integer fields by their decimal text.
 
+Existing waits with `pr.activity` and `author_login` keep returning all the other names they request. For example, a wait that also names `pr.reviews` still gets reviews by anyone. To filter both by the same account, use `author_id`. To select different authors, run separate waits with independent cursors.
+
 Migrations 23 and 24 add a private roster, per-event membership observations and subscription grant enforcement. They leave existing events without membership observations. Membership filters require [additional configuration](deploy.md#membership-filters). If you embed the library, leave them off unless the store separates private observations from event data and enforces grant revocation on queued deliveries.
 
 Before a rollback, remove membership grants and end subscriptions that use new filters. The previous build can ignore unknown filters. Rolling back the migrations removes the subscription checks and permanently deletes the stored rosters and membership observations. It leaves the public event data intact.

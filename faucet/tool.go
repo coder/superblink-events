@@ -125,6 +125,9 @@ func waitInputSchema() *jsonschema.Schema {
 	for _, f := range fieldFilters {
 		property := schema.Properties[f.name]
 		property.Description = f.description
+		if f.name == "author_login" {
+			property.Description += " When types includes pr.activity, author_login narrows only pr.activity for compatibility. Use author_id to narrow every PR name together."
+		}
 		// A wait historically accepted an empty list for the original filters.
 		switch f.name {
 		case "base_branch", "head_branch", "conclusion", "author_association", "author_login":
@@ -429,9 +432,12 @@ func (s *Service) poll(ctx context.Context, req waitRequest) (PollPage, bool, er
 // the names in types that offer it, less those that another name matches
 // whole, such as pr.closed beside pr.activity.
 func narrowedTypes(filter string, entries []*catalogEntry, entryTypes [][]string) []string {
+	// Before other PR names offered author_login, every valid wait with
+	// that filter named pr.activity and left the other names whole.
+	activityOnly := filter == "author_login" && slices.ContainsFunc(entries, func(e *catalogEntry) bool { return e.name == "pr.activity" })
 	var narrowed, whole []string
 	for i, entry := range entries {
-		if entry.offers(filter) {
+		if entry.offers(filter) && (!activityOnly || entry.name == "pr.activity") {
 			narrowed = append(narrowed, entryTypes[i]...)
 		} else {
 			whole = append(whole, entryTypes[i]...)

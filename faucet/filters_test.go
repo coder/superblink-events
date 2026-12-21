@@ -529,12 +529,19 @@ func TestWaitMatchesTheSenderAcrossCIAndPRsAndTheAuthorOnlyOnPRs(t *testing.T) {
 	run := storeDelivery(h.ctx, t, h.store, "workflow_run", "workflow_run_completed", "run")
 	pr := storeDelivery(h.ctx, t, h.store, "pull_request", "pull_request_closed", "closed")
 	review := storeDelivery(h.ctx, t, h.store, "pull_request_review", "pull_request_review_submitted", "review")
-	storePayload(h.ctx, t, h.store, "pull_request", mutate(t, "pull_request_closed", openedBy(t, "monalisa")), "other-pr")
-	storePayload(h.ctx, t, h.store, "pull_request_review", mutate(t, "pull_request_review_submitted", authoredAs(t, "pull_request_review", "MEMBER")), "other-review")
+	otherPR := storePayload(h.ctx, t, h.store, "pull_request", mutate(t, "pull_request_closed", openedBy(t, "monalisa")), "other-pr")
+	otherReview := storePayload(h.ctx, t, h.store, "pull_request_review", mutate(t, "pull_request_review_submitted", authoredAs(t, "pull_request_review", "MEMBER")), "other-review")
 
 	names := []string{"ci.runs", "ci.run_completed", "pr.activity", "pr.closed", "pr.review_submitted"}
 	require.Equal(t, []int64{run.ID}, waitIDs(t, h, names, "sender_id", []string{"15669918"}))
-	require.Equal(t, []int64{run.ID, pr.ID, review.ID}, waitIDs(t, h, names, "author_login", []string{"codertocat"}))
+	login := []string{"codertocat"}
+	require.Equal(t, []int64{run.ID, pr.ID, review.ID, otherPR.ID, otherReview.ID}, waitIDs(t, h, names, "author_login", login),
+		"an existing mixed wait leaves the exact pr.closed and pr.review_submitted names whole")
+	require.Equal(t, []int64{pr.ID, review.ID, otherReview.ID}, waitIDs(t, h, []string{"pr.activity", "pr.reviews"}, "author_login", login),
+		"the login limits PRs, not reviews, in a wait that previously accepted it")
+	require.Equal(t, []int64{review.ID}, waitIDs(t, h, []string{"pr.reviews"}, "author_login", login))
+	require.Equal(t, []int64{pr.ID, review.ID}, waitIDs(t, h, []string{"pr.closed", "pr.reviews"}, "author_login", login))
+	require.Equal(t, []int64{pr.ID, review.ID, otherPR.ID}, waitIDs(t, h, []string{"pr.activity", "pr.reviews"}, "author_id", []string{"21031067"}))
 }
 
 func TestAnOlderReviewStillMatchesByAuthorLoginButNotByMissingIDs(t *testing.T) {
