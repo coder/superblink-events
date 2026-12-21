@@ -267,6 +267,8 @@ func (s *Service) subscribeMethod(ctx context.Context, _ *mcp.ServerSession, p *
 		RotationGrace: min(rotationGrace, expiresAt.Sub(now)),
 	}, now, maxLiveSubscriptions)
 	switch {
+	case xerrors.Is(err, ErrMembershipAccess):
+		return nil, accessError(ErrMembershipAccess)
 	case xerrors.Is(err, ErrSubscriptionLimit):
 		logger.Info(ctx, "subscribe refused, limit reached", slog.F("login", principal.Login))
 		return nil, rpcError(codeResourceExhausted, "subscription limit reached",

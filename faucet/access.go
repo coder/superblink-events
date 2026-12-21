@@ -21,6 +21,9 @@ var (
 	// the same answer for a repository that does not exist.
 	ErrNoAccess     = xerrors.New("repository not found or not accessible")
 	ErrInvalidToken = xerrors.New("GitHub rejected the token")
+	// ErrMembershipAccess does not distinguish a missing grant from an
+	// organization for which this server has no roster configured.
+	ErrMembershipAccess = xerrors.New("membership filters are not accessible for this organization")
 )
 
 // Scope is a permission that a principal holds. Each MCP method needs one.
@@ -364,7 +367,7 @@ func (s *Service) bindMembership(p Principal, a *fieldArguments) error {
 	client, service := p.ServiceClient()
 	id := strconv.FormatInt(s.memberOrg.ID, 10)
 	if !service || s.memberOrg.ID == 0 || !slices.Contains(client.Grants, "members:"+id) {
-		return ErrNoAccess
+		return ErrMembershipAccess
 	}
 	for _, list := range []*[]string{&a.AuthorMemberOf, &a.SenderMemberOf} {
 		if len(*list) == 0 {
@@ -372,7 +375,7 @@ func (s *Service) bindMembership(p Principal, a *fieldArguments) error {
 		}
 		for _, login := range *list {
 			if !strings.EqualFold(login, s.memberOrg.Login) {
-				return ErrNoAccess
+				return ErrMembershipAccess
 			}
 		}
 		*list = []string{id}

@@ -9,6 +9,7 @@ import (
 	"math"
 	"time"
 
+	"github.com/lib/pq"
 	"golang.org/x/xerrors"
 
 	"github.com/coder/superblink-events/faucet"
@@ -412,6 +413,10 @@ func (s *Store) upsertSubscriptionChecked(ctx context.Context, sub faucet.Subscr
 		PreviousSecretUntil: sql.NullTime{Time: now.Add(sub.RotationGrace), Valid: sub.RotationGrace > 0},
 	})
 	if err != nil {
+		var pqErr *pq.Error
+		if xerrors.As(err, &pqErr) && pqErr.Code == "42501" && pqErr.Constraint == "faucet_check_member_grant" {
+			return faucet.Subscription{}, faucet.ErrMembershipAccess
+		}
 		return faucet.Subscription{}, xerrors.Errorf("upsert subscription: %w", err)
 	}
 	if err := tx.Commit(); err != nil {

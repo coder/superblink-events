@@ -13,7 +13,8 @@ BEGIN
     AND (NOT NEW.arguments ? 'sender_member_of' OR NEW.arguments->'sender_member_of' = jsonb_build_array(org_id))
   FOR SHARE;
   IF NOT FOUND THEN
-    RAISE EXCEPTION 'no membership filter grant for subscription' USING ERRCODE = '42501';
+    RAISE EXCEPTION 'no membership filter grant for subscription'
+      USING ERRCODE = '42501', CONSTRAINT = 'faucet_check_member_grant';
   END IF;
   RETURN NEW;
 END;

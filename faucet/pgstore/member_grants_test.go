@@ -14,9 +14,20 @@ import (
 
 func TestMembershipRevocationEndsOnlyPrivateSubscriptions(t *testing.T) {
 	t.Parallel()
+	for _, revoke := range []string{"membership", "unrelated repository", "subscribe scope", "disable", "concurrent renewal"} {
+		t.Run(revoke, func(t *testing.T) {
+			t.Parallel()
+			testMembershipRevocation(t, revoke)
+		})
+	}
+}
+
+func testMembershipRevocation(t *testing.T, revoke string) {
+	t.Helper()
 	ctx, now := t.Context(), time.Now().UTC()
-	store := pgstore.New(newDatabase(t, pgtest.URL(t)))
-	client, err := oauth.NewSecretlessClient("ci", "https://example.org/github/mcp", faucet.AllScopes(), []string{"all", "members:7"}, now)
+	db := newDatabase(t, pgtest.URL(t))
+	store := pgstore.New(db)
+	client, err := oauth.NewSecretlessClient("ci", "https://example.org/github/mcp", faucet.AllScopes(), []string{"all", "members:7", "repo:other/project"}, now)
 	require.NoError(t, err)
 	require.NoError(t, store.InsertClient(ctx, client))
 
@@ -36,18 +47,48 @@ func TestMembershipRevocationEndsOnlyPrivateSubscriptions(t *testing.T) {
 		require.NoError(t, err)
 	}
 	_, err = store.UpsertSubscription(ctx, sub(`{"all":true,"sender_member_of":["8"]}`), now, 10)
-	require.Error(t, err)
+	require.ErrorIs(t, err, faucet.ErrMembershipAccess)
 	ok, err := store.EnqueueDeliveries(ctx, now, faucet.Enqueue{Key: private.KeyHash, NewScannedThrough: 1,
 		Deliveries: []faucet.NewDelivery{{EventID: 1, MessageID: "msg_example"}}})
 	require.NoError(t, err)
 	require.True(t, ok)
-	_, err = store.UpdateClient(ctx, client.ID, oauth.ClientUpdate{Grants: []string{"all"}})
+	switch revoke {
+	case "membership":
+		_, err = store.UpdateClient(ctx, client.ID, oauth.ClientUpdate{Grants: []string{"all"}})
+	case "unrelated repository":
+		_, err = store.UpdateClient(ctx, client.ID, oauth.ClientUpdate{Grants: []string{"all", "members:7"}})
+	case "subscribe scope":
+		_, err = store.UpdateClient(ctx, client.ID, oauth.ClientUpdate{Scopes: []faucet.Scope{faucet.ScopeEventsRead}})
+	case "disable":
+		_, err = store.DisableClient(ctx, client.ID, now)
+	case "concurrent renewal":
+		tx, beginErr := db.BeginTx(ctx, nil)
+		require.NoError(t, beginErr)
+		t.Cleanup(func() { _ = tx.Rollback() })
+		_, err = tx.ExecContext(ctx, `UPDATE faucet_service_clients SET grants = ARRAY['all'] WHERE client_id = $1`, client.ID)
+		require.NoError(t, err)
+		renewed := make(chan error, 1)
+		go func() {
+			_, err := store.UpsertSubscription(ctx, private, now, 10)
+			renewed <- err
+		}()
+		require.Eventually(t, func() bool {
+			var blocked bool
+			err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+				WHERE datname = current_database() AND wait_event_type = 'Lock')`).Scan(&blocked)
+			return err == nil && blocked
+		}, 10*time.Second, 20*time.Millisecond, "renewal never waited on the uncommitted revocation")
+		require.NoError(t, tx.Commit())
+		require.ErrorIs(t, <-renewed, faucet.ErrMembershipAccess)
+	}
 	require.NoError(t, err)
 	_, claimed, err := store.ClaimDelivery(ctx, now, time.Minute, nil)
 	require.NoError(t, err)
 	require.False(t, claimed)
-	_, err = store.UpsertSubscription(ctx, private, now, 10)
-	require.Error(t, err, "a subscription that passed the initial check before revocation cannot renew")
+	if revoke != "unrelated repository" {
+		_, err = store.UpsertSubscription(ctx, private, now, 10)
+		require.ErrorIs(t, err, faucet.ErrMembershipAccess)
+	}
 	ended, err := store.DeleteSubscription(ctx, private.Principal, private.KeyHash)
 	require.NoError(t, err)
 	require.False(t, ended)
