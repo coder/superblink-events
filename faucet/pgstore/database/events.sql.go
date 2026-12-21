@@ -394,7 +394,14 @@ WITH line AS (
     AND NOT EXISTS (
       SELECT 1 FROM jsonb_to_recordset($10::text::jsonb) AS f(field text, matches text[], types text[], ignore_case boolean)
       WHERE e.type = ANY(f.types)
-        AND NOT COALESCE(CASE WHEN f.ignore_case THEN lower(e.data ->> f.field) ELSE e.data ->> f.field END = ANY(f.matches), false)
+        AND NOT COALESCE(CASE
+          WHEN f.field = 'author_member_of' THEN
+            (SELECT m.org_id::text FROM faucet_event_membership m WHERE m.event_id = e.id AND m.author_member)
+          WHEN f.field = 'sender_member_of' THEN
+            (SELECT m.org_id::text FROM faucet_event_membership m WHERE m.event_id = e.id AND m.sender_member)
+          WHEN f.ignore_case THEN lower(e.data ->> f.field)
+          ELSE e.data ->> f.field
+        END = ANY(f.matches), false)
     )
   ORDER BY CASE $1::text WHEN 'repo' THEN e.repo_seq WHEN 'owner' THEN e.owner_seq ELSE e.id END
   LIMIT $11
@@ -545,6 +552,27 @@ func (q *Queries) RaisePurgeMark(ctx context.Context, through int64) (int64, err
 	return purged_through, err
 }
 
+const saveMembers = `-- name: SaveMembers :exec
+INSERT INTO faucet_org_members (org_id, checked_at, ids)
+SELECT $1::bigint, $2::timestamptz,
+       COALESCE(jsonb_object_agg(m.id, true), '{}'::jsonb)
+FROM unnest($3::bigint[]) AS m(id)
+ON CONFLICT (org_id) DO UPDATE
+SET checked_at = EXCLUDED.checked_at, ids = EXCLUDED.ids
+WHERE EXCLUDED.checked_at > faucet_org_members.checked_at
+`
+
+type SaveMembersParams struct {
+	OrgID     int64
+	CheckedAt time.Time
+	Ids       []int64
+}
+
+func (q *Queries) SaveMembers(ctx context.Context, arg SaveMembersParams) error {
+	_, err := q.db.ExecContext(ctx, saveMembers, arg.OrgID, arg.CheckedAt, pq.Array(arg.Ids))
+	return err
+}
+
 const scanEvents = `-- name: ScanEvents :many
 WITH mark AS (
   SELECT purged_through FROM faucet_purge_mark
@@ -567,7 +595,14 @@ WITH mark AS (
     AND NOT EXISTS (
       SELECT 1 FROM jsonb_to_recordset($10::text::jsonb) AS f(field text, matches text[], types text[], ignore_case boolean)
       WHERE e.type = ANY(f.types)
-        AND NOT COALESCE(CASE WHEN f.ignore_case THEN lower(e.data ->> f.field) ELSE e.data ->> f.field END = ANY(f.matches), false)
+        AND NOT COALESCE(CASE
+          WHEN f.field = 'author_member_of' THEN
+            (SELECT m.org_id::text FROM faucet_event_membership m WHERE m.event_id = e.id AND m.author_member)
+          WHEN f.field = 'sender_member_of' THEN
+            (SELECT m.org_id::text FROM faucet_event_membership m WHERE m.event_id = e.id AND m.sender_member)
+          WHEN f.ignore_case THEN lower(e.data ->> f.field)
+          ELSE e.data ->> f.field
+        END = ANY(f.matches), false)
     )
   ORDER BY e.id
   LIMIT $11

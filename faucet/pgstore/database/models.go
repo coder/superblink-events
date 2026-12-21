@@ -90,6 +90,20 @@ type FaucetEventLine struct {
 	PurgedThrough int64
 }
 
+type FaucetEventMembership struct {
+	EventID      int64
+	OrgID        int64
+	CheckedAt    time.Time
+	AuthorMember sql.NullBool
+	SenderMember sql.NullBool
+}
+
+type FaucetOrgMember struct {
+	OrgID     int64
+	CheckedAt time.Time
+	Ids       json.RawMessage
+}
+
 type FaucetOwner struct {
 	OwnerID       int64
 	Login         string

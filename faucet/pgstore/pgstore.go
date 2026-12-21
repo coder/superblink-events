@@ -46,6 +46,24 @@ func endedBy(ctx context.Context, err error) error {
 	return fmt.Errorf("%w: %w", ctx.Err(), err)
 }
 
+// SaveMembers publishes the whole roster of an organization. A refresh
+// checked no later than the one already stored leaves it in place.
+func (s *Store) SaveMembers(ctx context.Context, orgID int64, checkedAt time.Time, ids []int64) (err error) {
+	defer func() { err = endedBy(ctx, err) }()
+	if orgID <= 0 {
+		return xerrors.New("organization ID must be positive")
+	}
+	for _, id := range ids {
+		if id <= 0 {
+			return xerrors.New("member ID must be positive")
+		}
+	}
+	if err := s.q.SaveMembers(ctx, database.SaveMembersParams{OrgID: orgID, CheckedAt: checkedAt, Ids: ids}); err != nil {
+		return xerrors.Errorf("save members: %w", err)
+	}
+	return nil
+}
+
 // InsertEvent stores ev in one transaction that holds eventsLockKey until it
 // commits. Sequence values are therefore handed out and committed in the same
 // order, so a reader that sees ID n has seen every lower ID that will commit.
