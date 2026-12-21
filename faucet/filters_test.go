@@ -401,7 +401,7 @@ type inputProperties struct {
 	} `json:"payloadSchema"`
 }
 
-func TestEventsListOffersEachFieldFilterOnlyWhereTheDataHasTheField(t *testing.T) {
+func TestEventsListSeparatesPublicFieldsAndPrivateMembershipFilters(t *testing.T) {
 	t.Parallel()
 
 	h := newEventsHarness(t)
@@ -420,16 +420,21 @@ func TestEventsListOffersEachFieldFilterOnlyWhereTheDataHasTheField(t *testing.T
 		"pr.review_comments": {"author_association"},
 		"pr.review_threads":  {"author_association"},
 	}
-	fieldFilters := []string{"author_association", "author_login", "author_id", "sender_login", "sender_id", "base_branch", "conclusion", "head_branch"}
+	fieldFilters := []string{"author_member_of", "sender_member_of", "author_association", "author_login", "author_id", "sender_login", "sender_id", "base_branch", "conclusion", "head_branch"}
 	for _, e := range events {
 		want[e.Name] = append(want[e.Name], "sender_login", "sender_id")
 		if strings.HasPrefix(e.Name, "pr.") {
-			want[e.Name] = append(want[e.Name], "author_login", "author_id")
+			want[e.Name] = append(want[e.Name], "author_login", "author_id", "author_member_of", "sender_member_of")
 		}
 		var offered []string
 		for property := range e.InputSchema.Properties {
 			if slices.Contains(fieldFilters, property) {
 				offered = append(offered, property)
+				if property == "author_member_of" || property == "sender_member_of" {
+					require.NotContains(t, e.PayloadSchema.Properties, property)
+					require.NotEmpty(t, e.InputSchema.Properties[property].Items.Pattern)
+					continue
+				}
 				field := property
 				if property == "author_login" && e.Name != "pr.activity" && e.Name != "pr.closed" {
 					field = "user_login"

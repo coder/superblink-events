@@ -97,12 +97,16 @@ describe('events list', () => {
         (p) => (p !== 'sha' || hasHeadCommit) && (p !== 'pr' || !noPullRequest.includes(event.name)),
       );
       const filters = ['sender_login', 'sender_id', ...(fieldFilters[event.name] ?? [])];
-      if (event.name.startsWith('pr.')) filters.push('author_login', 'author_id');
+      if (event.name.startsWith('pr.')) filters.push('author_login', 'author_id', 'author_member_of', 'sender_member_of');
       if (families.includes(event.name)) properties.push('actions');
       expect(Object.keys(event.inputSchema.properties).sort(), `${event.name} inputSchema properties`).toEqual(
         [...properties, ...filters].sort(),
       );
       for (const filter of filters) {
+        if (filter.endsWith('_member_of')) {
+          expect(event.payloadSchema.properties).not.toHaveProperty(filter);
+          continue;
+        }
         const field = filter === 'author_login' && !['pr.activity', 'pr.closed'].includes(event.name) ? 'user_login' : filter;
         expect(event.payloadSchema.properties, `${event.name} filters ${field}`).toHaveProperty(field);
         const items = (event.inputSchema.properties[filter] as { items: { type: string; enum?: string[]; pattern?: string } }).items;

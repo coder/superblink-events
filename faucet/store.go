@@ -195,6 +195,10 @@ type Start struct {
 }
 
 // FieldFilter narrows the events of some types by one member of their data.
+// The exceptions are author_member_of and sender_member_of, which match
+// only a private positive observation at ingest, by decimal organization
+// ID. An unavailable or stale roster never matches. Never read these from
+// Data or add them to it.
 type FieldFilter struct {
 	// Field names a string, integer or boolean member of the data, for example
 	// "head_branch".

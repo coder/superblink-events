@@ -252,7 +252,7 @@ var families = []*family{
 func (f *family) identityFilters() []string {
 	filters := []string{"sender_login", "sender_id"}
 	if f.author != "" {
-		filters = append(filters, "author_login", "author_id")
+		filters = append(filters, "author_login", "author_id", "author_member_of", "sender_member_of")
 	}
 	return filters
 }
@@ -267,6 +267,8 @@ func (f *family) filterField(name string) string {
 
 // An event passes a fieldFilter when its field is one of the listed values.
 type fieldFilter struct {
+	// A membership filter matches a private observation, never a payload field.
+	membership  bool
 	name        string
 	description string
 	// requireFalse names a boolean data field that must be false for an event
@@ -284,6 +286,14 @@ type fieldFilter struct {
 }
 
 var fieldFilters = []fieldFilter{
+	{
+		name: "author_member_of", membership: true, pattern: orgLoginPattern, foldCase: true,
+		description: "Only PR events whose original author belonged to the repository's organization at the last sync before ingestion. Name the configured organization. Requires a separate service membership grant.",
+	},
+	{
+		name: "sender_member_of", membership: true, pattern: orgLoginPattern, foldCase: true,
+		description: "Only PR events whose sender belonged to the repository's organization at the last sync before ingestion. Name the configured organization. Requires a separate service membership grant.",
+	},
 	{name: "base_branch", description: "Only events whose base_branch, the branch that the pull request merges into, is one of these."},
 	{
 		name:         "head_branch",
@@ -320,6 +330,8 @@ var fieldFilters = []fieldFilter{
 	},
 }
 
+const orgLoginPattern = `^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$`
+
 const accountIDPattern = `^[1-9][0-9]{0,18}$`
 
 // loginPattern is the form of a GitHub login: that of an owner, and the [bot]
@@ -349,6 +361,8 @@ func authorAssociationProperty(author string) map[string]any {
 
 // A list in fieldArguments means any of its values.
 type fieldArguments struct {
+	AuthorMemberOf    []string `json:"author_member_of,omitempty"`
+	SenderMemberOf    []string `json:"sender_member_of,omitempty"`
 	BaseBranch        []string `json:"base_branch,omitempty"`
 	HeadBranch        []string `json:"head_branch,omitempty"`
 	Conclusion        []string `json:"conclusion,omitempty"`
@@ -361,6 +375,7 @@ type fieldArguments struct {
 
 func (a *fieldArguments) lists() map[string]*[]string {
 	return map[string]*[]string{
+		"author_member_of": &a.AuthorMemberOf, "sender_member_of": &a.SenderMemberOf,
 		"base_branch": &a.BaseBranch, "head_branch": &a.HeadBranch, "conclusion": &a.Conclusion,
 		"author_association": &a.AuthorAssociation, "author_login": &a.AuthorLogin, "author_id": &a.AuthorID,
 		"sender_login": &a.SenderLogin, "sender_id": &a.SenderID,
@@ -574,7 +589,11 @@ func init() {
 		}
 		entry := newFamilyEntry(f)
 		for _, name := range entry.filters {
-			for _, field := range []string{f.filterField(name), lookupFieldFilter(name).requireFalse} {
+			filter := lookupFieldFilter(name)
+			if filter.membership {
+				continue
+			}
+			for _, field := range []string{f.filterField(name), filter.requireFalse} {
 				if field != "" && !hasProperty(f, field) {
 					panic(fmt.Sprintf("event family %s offers the filter %s, and its data has no %s", f.name, name, field))
 				}

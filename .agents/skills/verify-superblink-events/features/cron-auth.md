@@ -1,6 +1,6 @@
 # Cron route
 
-Vercel Cron calls `GET /cron/purge`, `GET /cron/deliver` and `GET /cron/redeliver` with `Authorization: Bearer $CRON_SECRET`. The [purge](purge.md), the [webhook delivery](delivery.md) and the [redelivery](redeliver.md) are the three jobs. None takes an input.
+Vercel Cron calls `GET /cron/purge`, `GET /cron/deliver`, `GET /cron/members` and `GET /cron/redeliver` with `Authorization: Bearer $CRON_SECRET`. The [purge](purge.md), the [webhook delivery](delivery.md) and the [redelivery](redeliver.md) are the three jobs. None takes an input.
 
 ## Sub-features
 
@@ -8,6 +8,7 @@ Vercel Cron calls `GET /cron/purge`, `GET /cron/deliver` and `GET /cron/redelive
 - With it, a request without `Authorization: Bearer <secret>` is 401 with `WWW-Authenticate: Bearer` and the body `unauthorized`. One body covers every refusal: no header, a wrong secret (also one of the right length), the right secret in another scheme or with no scheme, one character short, or only in the query string. A refused request runs nothing and asks GitHub for nothing.
 - With the right secret, `/cron/deliver` answers 503 with the body `delivery is not configured` when webhook mode is off, and runs nothing. With webhook mode on, a refused request sends no webhook and queues none.
 - With the right secret but without the hook settings, `/cron/redeliver` answers 503 with `redelivery is not configured`.
+- Without the membership App, `/cron/members` answers 503 only after it checks the cron secret. The Go test in `cmd/faucet/members_internal_test.go` checks a sync with a stub GitHub API.
 - Only `GET` is routed. `POST`, `PUT` and `DELETE` with the right secret are 405 and run nothing.
 - The right secret runs the job and answers 200 with a JSON body. The secret is in no response and no log line.
 - The comparison hashes both sides with SHA-256 and compares the digests in constant time, so it does not leak the length or a prefix of the secret. A test cannot see timing, so this is pinned by the Go unit tests, not here.
@@ -15,7 +16,7 @@ Vercel Cron calls `GET /cron/purge`, `GET /cron/deliver` and `GET /cron/redelive
 
 ## How to get to it (user POV)
 
-An operator sets `CRON_SECRET` in Vercel (production only) and schedules the two routes (on Vercel, `crons` entries in `vercel.json`). Vercel Cron sends the secret on each call. Nobody else should be able to start a job.
+An operator sets `CRON_SECRET` in Vercel (production only) and schedules the cron routes (on Vercel, `crons` entries in `vercel.json`). Vercel Cron sends the secret on each call. Nobody else should be able to start a job.
 
 ## Driving it with e2e
 

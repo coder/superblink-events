@@ -37,6 +37,10 @@
       "schedule": "*/10 * * * *"
     },
     {
+      "path": "/cron/members",
+      "schedule": "*/5 * * * *"
+    },
+    {
       "path": "/cron/purge",
       "schedule": "0 * * * *"
     }

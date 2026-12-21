@@ -185,7 +185,6 @@ type eventsUnsubscribeResult struct {
 type subscribeRequest struct {
 	entry       *catalogEntry
 	arguments   pollArguments
-	canonical   json.RawMessage
 	callbackURL string
 	secret      subscriberSecret
 	cursor      *cursor
@@ -221,7 +220,11 @@ func (s *Service) subscribeMethod(ctx context.Context, _ *mcp.ServerSession, p *
 	if err != nil {
 		return nil, err
 	}
-	key := NewSubscriptionKeyHash(principal.Login, req.callbackURL, req.entry.name, req.canonical)
+	if err := s.bindMembership(principal, &req.arguments.fieldArguments); err != nil {
+		return nil, accessError(err)
+	}
+	canonical := canonicalArguments(req.arguments)
+	key := NewSubscriptionKeyHash(principal.Login, req.callbackURL, req.entry.name, canonical)
 	target, err := s.authorizeFreshTarget(ctx, logger, principal, "subscribe", req.arguments.targetArguments)
 	if err != nil {
 		if xerrors.Is(err, ErrNoAccess) {
@@ -253,7 +256,7 @@ func (s *Service) subscribeMethod(ctx context.Context, _ *mcp.ServerSession, p *
 		CallbackURL: req.callbackURL,
 		EventType:   req.entry.name,
 		EventTypes:  req.entry.types(req.arguments.Actions),
-		Arguments:   req.canonical,
+		Arguments:   canonical,
 		Target:      target,
 		SecretEnc:   sealed,
 		Cursor:      start.After,
@@ -319,6 +322,9 @@ func (s *Service) unsubscribeMethod(ctx context.Context, _ *mcp.ServerSession, p
 	principal, err := s.subscriber(ctx, logger, "unsubscribe")
 	if err != nil {
 		return nil, err
+	}
+	if err := s.bindMembership(principal, &args.fieldArguments); err != nil {
+		return nil, accessError(err)
 	}
 	key := NewSubscriptionKeyHash(principal.Login, callbackURL, entry.name, canonicalArguments(args))
 	return s.endSubscription(ctx, logger, principal, key)
@@ -421,7 +427,7 @@ func parseSubscribe(p *subscriptionParams, allowInsecureLoopback bool) (subscrib
 	if err != nil {
 		return subscribeRequest{}, err
 	}
-	req := subscribeRequest{entry: entry, arguments: args, canonical: canonicalArguments(args), callbackURL: callbackURL, secret: secret}
+	req := subscribeRequest{entry: entry, arguments: args, callbackURL: callbackURL, secret: secret}
 	if req.ttl, err = parseTTL(p.fields.TTLMs); err != nil {
 		return subscribeRequest{}, err
 	}

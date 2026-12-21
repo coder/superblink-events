@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 
 	"golang.org/x/xerrors"
@@ -351,4 +352,30 @@ func (a TokenAuthorizer) get(ctx context.Context, token, path string, out any) (
 		return 0, xerrors.Errorf("decode GitHub response: %w", err)
 	}
 	return resp.StatusCode, nil
+}
+
+// A match itself discloses membership. A repository grant, even all, never
+// suffices. Bind the filters to an ID before constructing a subscription
+// key so a later owner of the login cannot inherit its deliveries.
+func (s *Service) bindMembership(p Principal, a *fieldArguments) error {
+	if len(a.AuthorMemberOf) == 0 && len(a.SenderMemberOf) == 0 {
+		return nil
+	}
+	client, service := p.ServiceClient()
+	id := strconv.FormatInt(s.memberOrg.ID, 10)
+	if !service || s.memberOrg.ID == 0 || !slices.Contains(client.Grants, "members:"+id) {
+		return ErrNoAccess
+	}
+	for _, list := range []*[]string{&a.AuthorMemberOf, &a.SenderMemberOf} {
+		if len(*list) == 0 {
+			continue
+		}
+		for _, login := range *list {
+			if !strings.EqualFold(login, s.memberOrg.Login) {
+				return ErrNoAccess
+			}
+		}
+		*list = []string{id}
+	}
+	return nil
 }

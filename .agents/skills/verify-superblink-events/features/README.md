@@ -24,7 +24,7 @@ One file per user-facing behavior of the Superblink Events server at PR 8b, from
 | [Raw events](raw-events.md) | `POST /webhook/github` for an event with no typed rule, `events/poll` and `events/subscribe` with a `github.<event>` name, `GET /cron/deliver`, `GET /cron/purge` | `tests/raw-events.e2e.ts`, `tests/events-list.e2e.ts` | tested |
 | [Events unsubscribe](events-unsubscribe.md) | `POST /github/mcp`, `events/unsubscribe` | `tests/events-unsubscribe.e2e.ts` | tested |
 | [Webhook handshake](webhook-handshake.md) | `POST /github/mcp`, `events/subscribe` in `handshake` mode, and the request that Superblink Events sends to the callback URL | `tests/handshake.e2e.ts` | tested |
-| [Cron routes](cron-auth.md) | `GET /cron/purge`, `GET /cron/deliver`, `GET /cron/redeliver`, the secret check | `tests/cron-auth.e2e.ts` | tested |
+| [Cron routes](cron-auth.md) | `GET /cron/purge`, `GET /cron/deliver`, `GET /cron/redeliver`, `GET /cron/members`, the secret check | `tests/cron-auth.e2e.ts` | tested |
 | [Purge](purge.md) | `GET /cron/purge`, then `events/poll`, the wait tool and the subscriptions table | `tests/purge.e2e.ts` | tested |
 | [Control envelopes](envelopes.md) | `GET /cron/deliver` after a purge, and `events/subscribe` after a revoked renewal, then the signed `POST` of a `gap` or `terminated` body to the callback URL | `tests/envelopes.e2e.ts` | tested |
 | [Secret rotation](rotation.md) | `POST /github/mcp`, `events/subscribe` with a new secret, then `GET /cron/deliver` and the signed `POST` to the callback URL | `tests/rotation.e2e.ts` | tested |

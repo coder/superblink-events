@@ -140,6 +140,11 @@ describe('cron routes', () => {
     });
   }
 
+  test('the membership sync checks cron access before reporting that the App is not configured', async ({ cron }) => {
+    expect((await cron.cronJob('members', { send: () => ({}) })).status).toBe(401);
+    expect((await cron.cronJob('members')).status).toBe(503);
+  });
+
   test('a faucet with a cron secret and no hook settings answers /cron/redeliver 503 after it checks the secret', async ({ cron }) => {
     const wrong = await cron.cronJob('redeliver', { send: () => ({ authorization: `Bearer ${'0'.repeat(64)}` }) });
     const right = await cron.cronJob('redeliver');

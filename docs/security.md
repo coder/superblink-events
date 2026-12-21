@@ -36,6 +36,14 @@ On a public repository any GitHub account can review a pull request, `approved` 
 
 The `author_login` of a `pr.activity` event names the account that opened the pull request, as GitHub authenticated it, so git metadata cannot forge it as it can a commit author. It still grants nothing. Other accounts can push to the pull request's head branch: anyone with write access to the repository that holds the branch, and the maintainers of the base repository when the author allows edits from maintainers. So a `synchronize` event of a pull request that a trusted author opened can carry someone else's commits. Read `sender_login` to learn who made the change.
 
+On CI events the sender can be the integration that reported a result. A sender filter does not identify who wrote the code or who requested a workflow rerun. Neither a login nor a numeric ID grants permission.
+
+## Private organization membership
+
+A match can reveal a private membership even if the event carries no membership field. Only a service with a separate [membership grant](service-accounts.md#grants) can use [membership filters](events.md#membership-filters). The grant pins the numeric organization ID. A repository grant, including `all`, never implies it. A membership grant does not let a service read another repository.
+
+The optional membership App authenticates as the installation of that organization. Superblink Events checks the installation's account ID and login before it asks for a short-lived installation token. It requests only read access to members and never sends the token to a callback. Postgres keeps the latest roster as account IDs. It stores each event's membership observations and the roster time separately from the payload, until the event is purged. Protect database backups as private membership data.
+
 ## Principals and scopes
 
 A host that embeds Superblink Events tells it who calls. Its `PrincipalFrom` returns a `Principal` from `NewOAuthUser` (a user of a browser login), `NewService` (a service) or `NewPrincipal` (a GitHub user whose GitHub token `TokenAuthorizer` asks GitHub with, which holds every scope). The wait tool and `events/poll` need `events:read`, `events/subscribe` and `events/unsubscribe` need `events:subscribe`, and `events/list` needs none. A `Principal` built by hand, or one whose `Login` changed after a constructor built it, is no kind of caller: every method but `events/list` answers it `authentication required`.
@@ -107,8 +115,9 @@ A binary built with `-tags faucet_e2e` lets the guarded client reach loopback ov
 - **Subscriber secrets** are sealed with AES-256-GCM under `FAUCET_WEBHOOK_KEY`, and never returned or logged.
 - **The GitHub tokens of browser logins** are sealed with AES-256-GCM under `FAUCET_TOKEN_KEY`, and never returned or logged. Once no session and no login request names a user's pair, `/cron/purge` deletes it a day after its last update. A sealed token names its user and its field in the data that the seal covers, so a token copied to another row or field does not open. Superblink Events sends the access token only to `FAUCET_GITHUB_API_URL`, and the refresh token only to GitHub's token endpoint at `FAUCET_GITHUB_URL`, and follows no redirect. A token that does not open fails its user's checks and ends no session (see [rotating the key](browser-login.md#rotate-the-token-key)).
 - **`FAUCET_GITHUB_APP_CLIENT_SECRET`** goes only to GitHub's token endpoint, with a user's code or refresh token. Keep it in production only.
+- **`FAUCET_MEMBERS_PRIVATE_KEY`** can mint installation tokens for the membership App. Use a dedicated read-only App installed only on the intended organization. Keep the key in production only. The server never persists installation tokens.
 - **`CRON_SECRET`** guards the `/cron/*` routes. With it unset, they answer 503 and run nothing.
 - **Client secrets** of service clients are shown once, when an operator makes the client, and kept only as SHA-256 hashes.
 - **Superblink Events' own tokens** are kept only as SHA-256 hashes too: access tokens, refresh tokens, codes, and the cookie values and GitHub state of a login in progress. `/cron/purge` deletes each access token once it expires, and each session with its refresh tokens once the session ended or went unused for 180 days. A client revokes a token of its own at `POST /oauth/revoke` (RFC 7009): a refresh token ends its session.
-- **`FAUCET_HOOK_TOKEN`** is the only GitHub token that Superblink Events holds for itself. GitHub offers no grant narrower than one that can also edit or delete the hook, so give it to a machine user and keep it in production only. Superblink Events uses it for exactly two endpoints: listing a hook's deliveries and asking for a redelivery.
+- **`FAUCET_HOOK_TOKEN`** is for redelivery alone. GitHub offers no grant narrower than one that can also edit or delete the hook, so give it to a machine user and keep it in production only. Superblink Events uses it for exactly two endpoints: listing a hook's deliveries and asking for a redelivery.
 - Startup errors name a bad variable but never its value.

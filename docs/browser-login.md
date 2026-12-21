@@ -10,7 +10,7 @@ For this way in, Superblink Events keeps the user's GitHub App token. It seals t
    - **Callback URL:** the value of `FAUCET_PUBLIC_URL` followed by `/oauth/github/callback`.
    - **Expire user authorization tokens:** on. Superblink Events keeps no token that never expires. With this off, every login stops at a page that says "Superblink Events cannot keep this login", and the log names the setting.
    - **Repository permissions:** read-only. Metadata is enough, because Superblink Events asks GitHub only whether the user can read a repository.
-   - **Webhook:** off. Events still come from the hook of the [quick start](../README.md#quick-start). Superblink Events uses no installation token and no private key of the App.
+   - **Webhook:** off. Events still come from the hook of the [quick start](../README.md#quick-start). Browser login uses no installation token or private key. Use a separate App for [membership filters](deploy.md#membership-filters).
 2. Make a client secret for the App.
 3. Install the App on each organization or repository that users want events from. A GitHub App user token reaches only the repositories where the App is installed and that the user can read. A user gets no events from a repository without the App.
 4. Set the settings:

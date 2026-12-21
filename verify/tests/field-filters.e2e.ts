@@ -261,6 +261,7 @@ describe('field filters', () => {
       ['ci.runs', { head_branch: [] }],
       ['ci.runs', { head_branch: 'main' }],
       ['ci.runs', { author_association: ['MEMBER'] }],
+      ['ci.runs', { sender_member_of: ['verify'] }],
       ['pr.reviews', { author_association: ['member'] }],
       ['ci.runs', { author_login: ['Codertocat'] }],
       ['pr.reviews', { author_id: ['-1'] }],
@@ -275,6 +276,20 @@ describe('field filters', () => {
       expect(polledReply.error?.code, label).toBe(-32602);
       const subscribedReply = await subscribe(faucet, subscribeParams(repoId, marker, { name, arguments: { repo, ...args } }));
       expect(subscribedReply.error?.code, label).toBe(-32602);
+    }
+    expect(await faucet.subscriptions(marker)).toEqual([]);
+  });
+
+  test('repository access alone does not permit private membership filters', async ({ faucet }) => {
+    const repoId = newRepoId();
+    const marker = newMarker();
+    const repo = repoOf(repoId);
+    for (const field of ['author_member_of', 'sender_member_of']) {
+      const args = { repo, [field]: ['verify'] };
+      expect((await poll(faucet, 'pr.activity', args, { cursor: 'v2.0' })).error?.code).toBe(-32024);
+      const params = subscribeParams(repoId, marker, { name: 'pr.activity', arguments: args });
+      expect((await subscribe(faucet, params)).error?.code).toBe(-32024);
+      expect((await faucet.waitForEvents({ ...args, types: ['pr.activity'], timeout_s: 1 })).isError).toBe(true);
     }
     expect(await faucet.subscriptions(marker)).toEqual([]);
   });

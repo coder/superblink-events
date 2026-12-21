@@ -50,6 +50,8 @@ taken only when that account holds the login now. The client keeps each org
 grant with the ID of its account, which create and list show.
 members:<account ID> permits membership filters for that organization. It
 grants no repository access. Include a separate repository grant.
+Removing any grant ends the client's membership subscriptions and deletes
+all deliveries queued for those subscriptions.
 update sets the scopes, the grants or both of a live client, and keeps the
 rest. On its next request, a token of the client takes the new grants and
 holds only the scopes that it was issued with and the client holds, so a new
@@ -318,7 +320,7 @@ func updateClient(ctx context.Context, args []string, store clientStore, stdout,
 			return err
 		}
 	}
-	_, err = fmt.Fprintln(stderr, "On its next request, a token of the client takes the new grants and holds only the scopes that it was issued with and the client holds: for a new scope, the service needs a new token. A subscription to a target that the new grants do not cover gets no renewal, and ends when it expires, within 10 minutes.")
+	_, err = fmt.Fprintln(stderr, "On its next request, a token of the client takes the new grants and holds only the scopes that it was issued with and the client holds: for a new scope, the service needs a new token. Removing any grant ends membership subscriptions and deletes their queued deliveries. Other subscriptions to targets that the new grants do not cover get no renewal and expire within 10 minutes.")
 	return err
 }
 

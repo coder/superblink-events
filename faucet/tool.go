@@ -93,7 +93,7 @@ func (s *Service) Register(srv *mcp.Server) {
 			"the cursor you passed, so some may be missing. Event names: " + strings.Join(catalogNames(), ", ") + ". " +
 			"A family such as pr.activity covers every action of one GitHub event. Each event's type is its exact type, such as pr.closed. " +
 			"actions and the field filters narrow only the names in types that offer them, and leave the other names whole; " +
-			"a filter that no name in types offers is an error. Field filters: " + fieldFiltersOffered() + ".",
+			"a filter that no name in types offers is an error. Membership filters require only PR names. Field filters: " + fieldFiltersOffered() + ".",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, Title: "Wait for GitHub events"},
 	}, s.waitForEvents)
 	s.registerEvents(srv)
@@ -168,7 +168,13 @@ func (in waitInput) parse() (waitRequest, error) {
 	}
 	values := in.byName()
 	for _, f := range fieldFilters {
-		if len(values[f.name]) > 0 && !slices.ContainsFunc(entries, func(e *catalogEntry) bool { return e.offers(f.name) }) {
+		if len(values[f.name]) == 0 {
+			continue
+		}
+		if f.membership && slices.ContainsFunc(entries, func(e *catalogEntry) bool { return !e.offers(f.name) }) {
+			return waitRequest{}, xerrors.Errorf("%s requires only pull request names in types", f.name)
+		}
+		if !slices.ContainsFunc(entries, func(e *catalogEntry) bool { return e.offers(f.name) }) {
 			return waitRequest{}, xerrors.Errorf("%s is a filter of none of the names in types, only of %s", f.name, strings.Join(namesOffering(f.name), ", "))
 		}
 	}
@@ -218,13 +224,16 @@ func (in waitInput) parse() (waitRequest, error) {
 }
 
 func (s *Service) waitForEvents(ctx context.Context, _ *mcp.CallToolRequest, in waitInput) (*mcp.CallToolResult, waitOutput, error) {
-	req, err := in.parse()
-	if err != nil {
-		return nil, waitOutput{}, err
-	}
 	logger := s.logger.With(in.logField())
 
 	p, err := s.principal(ctx, logger, "wait", ScopeEventsRead)
+	if err != nil {
+		return nil, waitOutput{}, err
+	}
+	if err := s.bindMembership(p, &in.fieldArguments); err != nil {
+		return nil, waitOutput{}, err
+	}
+	req, err := in.parse()
 	if err != nil {
 		return nil, waitOutput{}, err
 	}

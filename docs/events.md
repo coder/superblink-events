@@ -17,11 +17,11 @@ flowchart LR
 | `ci.checks` | `completed`, `created` | `conclusion`, `sender_login`, `sender_id` |
 | `ci.suites` | `completed` | `conclusion`, `sender_login`, `sender_id` |
 | `ci.statuses` | `error`, `failure`, `pending`, `success` | `sender_login`, `sender_id` |
-| `pr.activity` | `assigned`, `auto_merge_disabled`, `auto_merge_enabled`, `closed`, `converted_to_draft`, `demilestoned`, `dequeued`, `edited`, `enqueued`, `labeled`, `locked`, `milestoned`, `opened`, `ready_for_review`, `reopened`, `review_request_removed`, `review_requested`, `synchronize`, `unassigned`, `unlabeled`, `unlocked` | `base_branch`, `head_branch`, `author_association`, `sender_login`, `sender_id`, `author_login`, `author_id` |
-| `pr.reviews` | `dismissed`, `edited`, `submitted` | `author_association`, `sender_login`, `sender_id`, `author_login`, `author_id` |
-| `pr.comments` | `created`, `deleted`, `edited` | `author_association`, `sender_login`, `sender_id`, `author_login`, `author_id` |
-| `pr.review_comments` | `created`, `deleted`, `edited` | `author_association`, `sender_login`, `sender_id`, `author_login`, `author_id` |
-| `pr.review_threads` | `resolved`, `unresolved` | `author_association`, `sender_login`, `sender_id`, `author_login`, `author_id` |
+| `pr.activity` | `assigned`, `auto_merge_disabled`, `auto_merge_enabled`, `closed`, `converted_to_draft`, `demilestoned`, `dequeued`, `edited`, `enqueued`, `labeled`, `locked`, `milestoned`, `opened`, `ready_for_review`, `reopened`, `review_request_removed`, `review_requested`, `synchronize`, `unassigned`, `unlabeled`, `unlocked` | `base_branch`, `head_branch`, `author_association`, `sender_login`, `sender_id`, `author_login`, `author_id`, `author_member_of`, `sender_member_of` |
+| `pr.reviews` | `dismissed`, `edited`, `submitted` | `author_association`, `sender_login`, `sender_id`, `author_login`, `author_id`, `author_member_of`, `sender_member_of` |
+| `pr.comments` | `created`, `deleted`, `edited` | `author_association`, `sender_login`, `sender_id`, `author_login`, `author_id`, `author_member_of`, `sender_member_of` |
+| `pr.review_comments` | `created`, `deleted`, `edited` | `author_association`, `sender_login`, `sender_id`, `author_login`, `author_id`, `author_member_of`, `sender_member_of` |
+| `pr.review_threads` | `resolved`, `unresolved` | `author_association`, `sender_login`, `sender_id`, `author_login`, `author_id`, `author_member_of`, `sender_member_of` |
 <!-- END generated:event-actions -->
 
 ## Families and exact types
@@ -64,7 +64,7 @@ Every `events/poll`, `events/subscribe` and `events/unsubscribe` request over HT
 
 ## Field filters
 
-The table above lists the filters each family takes. An exact type takes its family's sender and author login and ID filters, but no other field filters. Each filter takes a list of strings. An event passes when its field matches any one of them. Different filters and `actions` must all match. When a wait names several types, a filter narrows only the names that offer it. For example, `author_login` leaves CI events in the same wait unfiltered.
+The table above lists the filters each family takes. An exact type takes its family's sender and author filters, including membership but not `author_association`. Each filter takes a list of strings. An event passes when its field matches any one of them. Different filters and `actions` must all match. Except for membership filters, a filter in a wait narrows only the names that offer it. For example, `author_login` leaves CI events in the same wait unfiltered.
 
 - "CI failed on main" is `ci.runs` with `actions: ["completed"]`, `head_branch: ["main"]` and `conclusion: ["failure", "timed_out"]`.
 - "Pull requests into main to review" is `pr.activity` with `actions: ["opened", "reopened", "ready_for_review", "synchronize"]` and `base_branch: ["main"]`.
@@ -75,6 +75,18 @@ The table above lists the filters each family takes. An exact type takes its fam
 - `author_login` and `author_id` match the account that opened the pull request for `pr.activity`, wrote the review or comment, or started the review thread. On a dismissal, that means the reviewer. The login comes from `author_login` on pull requests and `user_login` on reviews, comments and threads. Neither is a commit author.
 - Logins ignore case. Include the `[bot]` suffix for an app's bot, as in `dependabot[bot]`. Prefer IDs when an account can change its login. An event stored without a field never matches a filter on it. Older events without `author_id` still match by login. Neither sender nor author [grants permission](security.md#a-review-or-a-comment-grants-nothing).
 - The store applies the filters before it cuts a page, so `maxEvents`, `hasMore`, the cursor and the 100 deliveries that a subscription may hold count only the events that match. It reads the `data` of the rows that the target and the cursor select, with no index of its own, and one read looks at no more than 50000 events of the target. A poll that stopped there before the newest event says `hasMore`, also when it found nothing, and its cursor goes on from there. A wait reads on through the windows without sleeping.
+
+## Membership filters
+
+A [service with a membership grant](service-accounts.md#grants) can filter PR events of the [configured organization](deploy.md#membership-filters), including its private members. For example, use `pr.activity` with:
+
+```json
+{"repo":"coder/coder","actions":["opened","ready_for_review"],"author_member_of":["coder"]}
+```
+
+Use `sender_member_of` instead to follow the account that made the change. For example, a member can push to someone else's PR. That `synchronize` matches `sender_member_of` even when it does not match `author_member_of`. For reviews and comments the author wrote the review or comment. For a thread the author started it. Both filters together require both accounts to be members. A wait with either filter accepts only PR names.
+
+Superblink Events compares numeric account IDs with the last complete roster available when it stores the event. Membership changes take effect at the next successful refresh. A delayed webhook uses the roster at receipt, not at the original action. Later refreshes never change replay results. An event with no roster, a roster over 15 minutes old, or no ID for the requested account cannot match. Superblink Events still stores that event for other readers. A later refresh does not backfill it or send a gap. A nonmatch does not prove someone is an outsider.
 
 ## What an event carries
 

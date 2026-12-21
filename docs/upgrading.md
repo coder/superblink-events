@@ -4,7 +4,11 @@ The server applies every schema change at start (on Vercel, in production only, 
 
 ## To sender and author filters
 
-Wait until every instance runs the new build before using the new [account filters](events.md#field-filters). An older instance can send a subscription events that its filters exclude, or skip reviews and comments whose author it cannot match. End those subscriptions before rolling back. The change needs no migration. A store of your own must match integer fields by their decimal text.
+Wait until every instance runs the new build before using the new [account filters](events.md#field-filters). An older instance can send a subscription events that its filters exclude, or skip reviews and comments whose author it cannot match. End those subscriptions before rolling back. A store of your own must match integer fields by their decimal text.
+
+Migrations 23 and 24 add a private roster, per-event membership observations and subscription grant enforcement. They leave existing events without membership observations. Membership filters require [additional configuration](deploy.md#membership-filters). If you embed the library, leave them off unless the store separates private observations from event data and enforces grant revocation on queued deliveries.
+
+Before a rollback, remove membership grants and end subscriptions that use new filters. The previous build can ignore unknown filters. Rolling back the migrations removes the subscription checks and permanently deletes the stored rosters and membership observations. It leaves the public event data intact.
 
 ## To a gap that waits for its endpoint (migration `000022_gap_attempts`)
 

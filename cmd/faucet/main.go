@@ -24,6 +24,7 @@ import (
 	"github.com/coder/quartz"
 	"github.com/coder/superblink-events/cmd/faucet/internal/dbconn"
 	"github.com/coder/superblink-events/faucet"
+	"github.com/coder/superblink-events/faucet/membership"
 	"github.com/coder/superblink-events/faucet/oauth"
 	"github.com/coder/superblink-events/faucet/pgstore"
 	"github.com/coder/superblink-events/faucet/redelivery"
@@ -110,6 +111,8 @@ type config struct {
 	retention  time.Duration
 	// hookAdmin is nil when redelivery is off.
 	hookAdmin redelivery.HookAdmin
+	members   *membership.Syncer
+	memberOrg faucet.Owner
 	webhook   *faucet.WebhookDeps
 	// publicURL is where faucet's login server lives.
 	publicURL *url.URL
@@ -154,6 +157,9 @@ func loadConfig(getenv func(string) string) (config, error) {
 		cfg.migrateURL, cfg.migrateVar = direct, envDatabaseURLUnpooled
 	}
 	if err := loadCronConfig(getenv, &cfg); err != nil {
+		return config{}, err
+	}
+	if err := loadMembersConfig(getenv, &cfg); err != nil {
 		return config{}, err
 	}
 	if err := loadWebhookConfig(getenv, &cfg); err != nil {
@@ -326,6 +332,7 @@ func run() error {
 		return err
 	}
 	cron := cronRoutes{
+		members: cfg.members, memberStore: store,
 		secret: []byte(cfg.cronSecret), svc: svc, retention: cfg.retention, delivers: cfg.webhook != nil, redeliverer: redeliverer, login: login,
 		clock: clock, logger: logger,
 	}
@@ -426,6 +433,7 @@ func newServices(cfg config, store *pgstore.Store, checks access, clock quartz.C
 		Logger:        logger,
 		Authorizer:    checks.authorizer,
 		ServiceGrants: checks.grants,
+		MemberOrg:     cfg.memberOrg,
 		PrincipalFrom: principalFrom,
 		Clock:         clock,
 		Webhook:       cfg.webhook,
