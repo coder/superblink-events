@@ -261,7 +261,7 @@ func parseScopes(list string) ([]faucet.Scope, error) {
 // subscriptions unless -scope leaves out events:subscribe. RebindGrants binds
 // the grants, so an org grant that the client holds keeps its account.
 func updateClient(ctx context.Context, args []string, store clientStore, stdout, stderr io.Writer) error {
-	flags := commandFlags("update", updateUsage, stderr)
+	flags := commandFlags("update", updateUsage+"\nRemoving any grant ends membership subscriptions and deletes their queued deliveries.\nRemoving events:subscribe deletes all subscriptions and their queued deliveries.", stderr)
 	scopeList := flags.String("scope", "", "the scopes that the client's tokens can hold, comma separated, in place of the ones it holds")
 	var grants grantFlags
 	flags.Var(&grants, "grant", "what the client may read, in place of its grants: repo:<owner>/<name>, org:<login>, org:<login>#<account ID>, members:<account ID> or all; repeat it for more")

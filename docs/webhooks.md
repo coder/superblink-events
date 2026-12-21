@@ -126,7 +126,7 @@ A delivery can also end with its subscription and no reason: `events/unsubscribe
 
 A subscription that holds 100 unsent deliveries reads no new events until some of them end.
 
-Superblink Events checks access only when the subscriber renews, so it sees revoked access **only at a renewal**. A subscription that is never renewed simply expires.
+Superblink Events rechecks target access at renewal, not before each delivery. Removing any service grant ends [membership subscriptions](#subscribe) immediately and drops their queued deliveries. Other subscriptions can continue until the next renewal or expiry.
 
 ## Control messages
 

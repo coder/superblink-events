@@ -585,6 +585,10 @@ func TestTheTrustCommandsPrintTheirUsageForHelp(t *testing.T) {
 		require.ErrorIs(t, err, flag.ErrHelp, c.args)
 		require.Empty(t, out, c.args)
 		require.Contains(t, notice, c.want, c.args)
+		if c.args[0] == "update" {
+			require.Contains(t, notice, "Removing any grant ends membership subscriptions and deletes their queued deliveries.")
+			require.Contains(t, notice, "Removing events:subscribe deletes all subscriptions and their queued deliveries.")
+		}
 		if c.args[0] == "trust" {
 			require.Contains(t, notice, "-jwks-file", "trust lists its flags")
 		}
