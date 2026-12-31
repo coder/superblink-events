@@ -11,13 +11,20 @@ import (
 	"golang.org/x/xerrors"
 )
 
-// Event is one stored GitHub webhook, already normalized.
+// Event is one stored GitHub webhook, already normalized, or one webhook of a
+// source, as its sender wrote it.
 type Event struct {
-	// ID is assigned by the store. It counts the events of every target, so it
-	// is the place of the event on the line of the all target only.
-	ID     int64
+	// ID is assigned by the store. It counts the events of every target and
+	// source, so no caller may see it.
+	ID int64
+	// Source is "github", or the name of the webhook source.
 	Source string
-	// DeliveryID is the X-GitHub-Delivery header. It is unique per event.
+	// SourceID is the ID of the webhook source, and 0 for a GitHub event. An
+	// event of a source names no repository and no owner.
+	SourceID int64
+	// DeliveryID is the X-GitHub-Delivery header, or the webhook-id header of
+	// a source's sender. It is unique among the events of GitHub and among
+	// those of each source.
 	DeliveryID string
 	// Type is the normalized event type, for example "ci.run_completed".
 	Type   string
@@ -35,9 +42,14 @@ type Event struct {
 	ReceivedAt time.Time
 	// RepoPosition and OwnerPosition are the event's places on the line of its
 	// repository and on the line of its owner, which it lacks (0) when
-	// OwnerID is 0. The store assigns them.
-	RepoPosition  Position
-	OwnerPosition Position
+	// OwnerID is 0. SourcePosition is the event's place on the line of its
+	// source, and AllPosition a GitHub event's place on the line of the all
+	// target. An event of a source has a SourcePosition and no other. The
+	// store assigns them.
+	RepoPosition   Position
+	OwnerPosition  Position
+	SourcePosition Position
+	AllPosition    Position
 }
 
 // Validate checks the fields a caller supplies to Store.InsertEvent.
@@ -55,10 +67,16 @@ func (e Event) Validate() error {
 		return xerrors.New("delivery ID is required")
 	case e.Type == "":
 		return xerrors.New("type is required")
-	case e.RepoID <= 0:
+	case e.SourceID < 0:
+		return xerrors.New("source ID must not be negative")
+	case e.SourceID > 0 && (e.RepoID != 0 || e.OwnerID != 0 || e.RepoName != "" || len(e.PRs) > 0 || e.HeadSHA != ""):
+		return xerrors.New("an event of a webhook source names no repository, owner, pull request or commit")
+	case e.SourceID == 0 && e.RepoID <= 0:
 		return xerrors.New("repo ID must be positive")
 	case e.OwnerID < 0:
 		return xerrors.New("owner ID must not be negative")
+	case e.SourceID == 0 && strings.HasPrefix(e.DeliveryID, sourceKeyPrefix):
+		return errReservedDeliveryID
 	case len(e.Data) == 0:
 		return xerrors.New("data is required")
 	case !json.Valid(e.Data):
@@ -310,11 +328,14 @@ func hasNUL(v any) bool {
 // seen every ID below n that will ever be visible. Without this, a poller that
 // advances its cursor to n can skip an event that commits late.
 type Store interface {
-	// InsertEvent stores ev once per DeliveryID. It returns the stored event and
-	// inserted=false when the DeliveryID already exists, in which case stored is
-	// the existing row and ev is discarded. A stored event gets the next
-	// position of its repository's line, and of its owner's when OwnerID is
-	// not 0: one above the head of the line.
+	// InsertEvent stores ev once per DeliveryID, of GitHub or of its source. It
+	// returns the stored event and inserted=false when the DeliveryID already
+	// exists there, in which case stored is the existing row and ev is
+	// discarded. A stored GitHub event gets the next position of its
+	// repository's line, and of its owner's when OwnerID is not 0: one above
+	// the head of the line. An event of a source gets the next position of its
+	// source's line, and changes no answer of any other line. It returns
+	// ErrUnknownSource, and stores nothing, when the source was removed.
 	InsertEvent(ctx context.Context, ev Event) (stored Event, inserted bool, err error)
 	// EventsAfter returns events with ID > afterID in ID order, at most limit rows.
 	// limit must be positive.
@@ -376,6 +397,11 @@ type Store interface {
 	// and its deliveries. Return that row with ErrMembershipAccess so the caller
 	// can send the termination notice. Return a zero Subscription on any other
 	// failure, including when no matching row was removed.
+	// A subscription of a source is written only while the source exists and,
+	// unless its principal is a service, while the principal is the login of
+	// one of its readers: otherwise the call writes nothing and returns
+	// ErrNoSourceAccess, so a subscribe that raced with RemoveSource or
+	// DenySourceReader leaves nothing behind.
 	UpsertSubscription(ctx context.Context, sub Subscription, now time.Time, maxLive int) (Subscription, error)
 	// DeleteSubscription deletes the subscription with this key if it belongs
 	// to principal, live or not, and reports whether it did. Another

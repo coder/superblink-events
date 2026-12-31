@@ -26,7 +26,7 @@ func (s *Store) ScanTargets(ctx context.Context, now time.Time, maxPending, limi
 		if err != nil {
 			return nil, err
 		}
-		target, err := toTarget(row.TargetKind, row.RepoID, row.OwnerID)
+		target, err := toTarget(row.TargetKind, row.RepoID, row.OwnerID, row.SourceID)
 		if err != nil {
 			return nil, err
 		}
@@ -108,7 +108,7 @@ func (s *Store) ClaimDelivery(ctx context.Context, now time.Time, lease time.Dur
 	if err != nil {
 		return faucet.DeliveryClaim{}, false, err
 	}
-	target, err := toTarget(row.TargetKind, row.RepoID, row.OwnerID)
+	target, err := toTarget(row.TargetKind, row.RepoID, row.OwnerID, row.SourceID)
 	if err != nil {
 		return faucet.DeliveryClaim{}, false, err
 	}
@@ -128,7 +128,8 @@ func (s *Store) ClaimDelivery(ctx context.Context, now time.Time, lease time.Dur
 		claim.Event = &faucet.Event{
 			ID:         row.StoredEventID.Int64,
 			Source:     row.Source.String,
-			DeliveryID: row.DeliveryID.String,
+			SourceID:   row.EventSourceID.Int64,
+			DeliveryID: deliveryID(row.DeliveryID.String, row.EventSourceID.Int64),
 			Type:       row.Type.String,
 			RepoID:     row.EventRepoID.Int64,
 			OwnerID:    row.EventOwnerID.Int64,
@@ -138,8 +139,10 @@ func (s *Store) ClaimDelivery(ctx context.Context, now time.Time, lease time.Dur
 			Data:       row.Data,
 			ReceivedAt: row.ReceivedAt.Time,
 
-			RepoPosition:  faucet.Position(row.RepoSeq.Int64),
-			OwnerPosition: faucet.Position(row.OwnerSeq.Int64),
+			RepoPosition:   faucet.Position(row.RepoSeq.Int64),
+			OwnerPosition:  faucet.Position(row.OwnerSeq.Int64),
+			SourcePosition: faucet.Position(row.SourceSeq.Int64),
+			AllPosition:    allPosition(row.StoredEventID.Int64, row.AllOffset.Int64, row.EventSourceID.Int64),
 		}
 	}
 	return claim, true, nil

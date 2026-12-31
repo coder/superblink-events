@@ -44,13 +44,13 @@ The arguments of the wait tool, `events/poll`, `events/subscribe` and `events/un
 
 With `owner` or `all`, `repos` (a list of `owner/name`) keeps the events of those repositories only. It matches the full name that each delivery carried, ignoring case, and with `owner` each entry must be a repository of that owner.
 
-An `owner` target reads only the typed events stored since Superblink Events added owner targets, because an older event does not record its owner. An `all` target reads every event.
+An `owner` target reads only the typed events stored since Superblink Events added owner targets, because an older event does not record its owner. An `all` target reads every GitHub event.
 
 Through an `owner` or `all` target, the `data` of a typed event also holds `repo_id` and `repo`, the full name that its delivery carried (an event stored before Superblink Events recorded names has `repo_id` only). A `repo` target's data is as before. The data of a raw event is GitHub's payload, whose `repository` already names it.
 
 ## Cursors
 
-A cursor is a place among the events of the target that the call names, written `v2.<n>`. Superblink Events numbers the events of each repository 1, 2, 3 in the order it stores them, and the events of each owner across its repositories; the events of `all` count every event. So a cursor, and every other number or flag that a reader gets (`hasMore`, `truncated`, a webhook's `cursor`, the `id` of a waited event), counts the events of its own target and says nothing about other repositories' events or about when they arrived. The `r1.` cursors of [raw events](#raw-events) are the exception: they number every repository's raw events together.
+A cursor is a place among the events of the target that the call names, written `v2.<n>`. Superblink Events numbers the events of each repository 1, 2, 3 in the order it stores them, and the events of each owner across its repositories; the events of `all` count every GitHub event. So a cursor, and every other number or flag that a reader gets (`hasMore`, `truncated`, a webhook's `cursor`, the `id` of a waited event), counts the events of its own target and says nothing about other repositories' events or about when they arrived. The `r1.` cursors of [raw events](#raw-events) are the exception: they number every repository's raw events together.
 
 - Superblink Events reads a cursor on the target that the call names, so pass it back with the same target. A cursor of another target, or one made by hand, is still only a place among this target's events.
 - A cursor above the target's newest event reads as the newest, so the next event is not skipped.

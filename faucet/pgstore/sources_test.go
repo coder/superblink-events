@@ -1,0 +1,184 @@
+package pgstore_test
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/coder/superblink-events/faucet"
+	"github.com/coder/superblink-events/faucet/pgstore"
+	"github.com/coder/superblink-events/faucet/storetest"
+	"github.com/coder/superblink-events/internal/pgtest"
+)
+
+// sourceStore writes the connection that a browser login leaves.
+type sourceStore struct {
+	*pgstore.Store
+	db *sql.DB
+}
+
+func (s sourceStore) Login(ctx context.Context, userID int64, login string) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO faucet_connections (id, provider, upstream_user_id, login, access_token_enc, refresh_token_enc, key_id, access_expires_at, refresh_expires_at, updated_at)
+VALUES ('github:' || $1::bigint, 'github', $1, $2, '\x01', '\x01', 'k', now(), now(), now())
+ON CONFLICT (id) DO UPDATE SET login = EXCLUDED.login`, userID, login)
+	return err
+}
+
+func TestSourceStore(t *testing.T) {
+	t.Parallel()
+	adminURL := pgtest.URL(t)
+	storetest.RunSources(t, func(t *testing.T) storetest.SourceStore {
+		db := newDatabase(t, adminURL)
+		return sourceStore{Store: pgstore.New(db), db: db}
+	})
+}
+
+// TestASubscribeThatWaitsForADenyIsRefused: the check of the reader reads the
+// readers as the deny left them, and not as they were when the subscribe
+// began to wait for it.
+func TestASubscribeThatWaitsForADenyIsRefused(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := newDatabase(t, pgtest.URL(t))
+	store := sourceStore{Store: pgstore.New(db), db: db}
+	now := time.Now().Truncate(time.Second)
+	src, err := store.AddSource(ctx, "notes", now)
+	require.NoError(t, err)
+	require.NoError(t, store.Login(ctx, 5, "octocat"))
+	require.NoError(t, store.AllowSourceReader(ctx, src.ID, faucet.SourceReader{UserID: 5, Login: "octocat", AddedAt: now}))
+
+	deny, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer func() { _ = deny.Rollback() }()
+	_, err = deny.ExecContext(ctx, `SELECT 1 FROM faucet_sources WHERE id = $1 FOR UPDATE`, src.ID)
+	require.NoError(t, err)
+
+	const callbackURL = "https://hooks.example.test/race"
+	arguments := json.RawMessage(`{}`)
+	refused := make(chan error, 1)
+	go func() {
+		_, err := store.UpsertSubscription(ctx, faucet.Subscription{
+			KeyHash: faucet.NewSubscriptionKeyHash("octocat", callbackURL, "notes", arguments), Principal: "octocat",
+			CallbackURL: callbackURL, EventType: "notes", EventTypes: []string{"notes"}, Arguments: arguments,
+			Target: faucet.SourceTarget(src.ID), SecretEnc: []byte{1}, ExpiresAt: now.Add(time.Hour),
+		}, now, 10)
+		refused <- err
+	}()
+	require.Eventually(t, func() bool {
+		var waiting bool
+		err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%FOR SHARE%')`).Scan(&waiting)
+		return err == nil && waiting
+	}, 10*time.Second, 5*time.Millisecond, "the subscribe waits for the lock of the source")
+	_, err = deny.ExecContext(ctx, `DELETE FROM faucet_source_readers WHERE source_id = $1`, src.ID)
+	require.NoError(t, err)
+	require.NoError(t, deny.Commit())
+	require.ErrorIs(t, <-refused, faucet.ErrNoSourceAccess)
+}
+
+// TestTheSourcesMigrationKeepsTheCursorsOfAll: a cursor of the all target
+// from before the migration names the same place after it, also once sources
+// have sent events, and the build before keeps inserting and purging during a
+// rolling deploy.
+func TestTheSourcesMigrationKeepsTheCursorsOfAll(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := newDatabase(t, pgtest.URL(t))
+	store := pgstore.New(db)
+	runMigrationFile(t, db, "000025_webhook_sources.down.sql")
+	_, err := db.ExecContext(ctx, `SELECT setval('faucet_events_id_seq', 100)`)
+	require.NoError(t, err)
+	insertAsBefore := func(delivery string) int64 {
+		t.Helper()
+		_, err := db.ExecContext(ctx, insertBeforeLines, delivery, 42, 7)
+		require.NoError(t, err)
+		var id int64
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT id FROM faucet_events WHERE delivery_id = $1`, delivery).Scan(&id))
+		return id
+	}
+	insertAsBefore("a")
+	cursor := insertAsBefore("b")
+	last := insertAsBefore("c")
+	_, err = db.ExecContext(ctx, `UPDATE faucet_purge_mark SET purged_through = 100`)
+	require.NoError(t, err)
+	runMigrationFile(t, db, "000025_webhook_sources.up.sql")
+
+	all := func(after int64) faucet.PollPage {
+		t.Helper()
+		page, err := store.PollEvents(ctx, faucet.PollQuery{EventFilter: faucet.EventFilter{Target: faucet.AllTarget()}, After: faucet.Position(after), Limit: 10})
+		require.NoError(t, err)
+		return page
+	}
+	ids := func(page faucet.PollPage) []string {
+		got := []string{}
+		for _, ev := range page.Events {
+			got = append(got, ev.DeliveryID)
+		}
+		return got
+	}
+	page := all(cursor)
+	require.Equal(t, []string{"c"}, ids(page))
+	require.EqualValues(t, last, page.Next)
+	require.EqualValues(t, 100, page.PurgedThrough, "the mark of all is the one of before")
+
+	src, err := store.AddSource(ctx, "notes", time.Now())
+	require.NoError(t, err)
+	for _, id := range []string{"m1", "m2", "m2"} {
+		_, _, err := store.InsertEvent(ctx, faucet.Event{Source: src.Name, SourceID: src.ID, DeliveryID: id, Type: "notes", Data: json.RawMessage(`{}`)})
+		require.NoError(t, err)
+	}
+	require.EqualValues(t, last, all(cursor).Next, "the events of a source move no cursor of all")
+	insertAsBefore("d")
+	page = all(cursor)
+	require.Equal(t, []string{"c", "d"}, ids(page))
+	require.EqualValues(t, last+1, page.Next, "an event that the build before inserts gets the next place")
+
+	_, err = db.ExecContext(ctx, purgeBeforeLines, time.Now().Add(time.Hour))
+	require.NoError(t, err)
+	page = all(cursor)
+	require.EqualValues(t, last+1, page.PurgedThrough, "a purge by the build before raises the mark of all")
+	require.EqualValues(t, last+1, page.Next)
+}
+
+// TestTheSourcesMigrationGoesDownWithSourcesInUse: the down migration takes
+// what the build before cannot read and leaves the rest.
+func TestTheSourcesMigrationGoesDownWithSourcesInUse(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := newDatabase(t, pgtest.URL(t))
+	store := pgstore.New(db)
+	now := time.Now().Truncate(time.Second)
+	src, err := store.AddSource(ctx, "notes", now)
+	require.NoError(t, err)
+	for _, ev := range []faucet.Event{
+		{Source: src.Name, SourceID: src.ID, DeliveryID: "m1", Type: "notes", Data: json.RawMessage(`{}`)},
+		{Source: "github", DeliveryID: "g1", Type: "ci.run_completed", RepoID: 42, OwnerID: 7, Data: json.RawMessage(`{}`)},
+	} {
+		_, _, err := store.InsertEvent(ctx, ev)
+		require.NoError(t, err)
+	}
+	for name, target := range map[string]faucet.Target{"source": faucet.SourceTarget(src.ID), "all": faucet.AllTarget()} {
+		callbackURL, arguments := "https://hooks.example.test/"+name, json.RawMessage(`{}`)
+		_, err := store.UpsertSubscription(ctx, faucet.Subscription{
+			KeyHash: faucet.NewSubscriptionKeyHash("svc:ci", callbackURL, "x", arguments), Principal: "svc:ci",
+			CallbackURL: callbackURL, EventType: "x", EventTypes: []string{"x"}, Arguments: arguments,
+			Target: target, SecretEnc: []byte{1}, ExpiresAt: now.Add(time.Hour),
+		}, now, 10)
+		require.NoError(t, err)
+	}
+	_, err = db.ExecContext(ctx, `INSERT INTO faucet_service_clients (client_id, resource, grants, scopes, created_at)
+VALUES ('ci', 'https://faucet.example.com/github/mcp', '{repo:coder/faucet,source:notes#1,all}', '{events:read}', now())`)
+	require.NoError(t, err)
+
+	runMigrationFile(t, db, "000025_webhook_sources.down.sql")
+	var events, subscriptions, grants string
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT (SELECT string_agg(delivery_id, ',') FROM faucet_events),
+  (SELECT string_agg(target_kind, ',') FROM faucet_subscriptions), (SELECT array_to_string(grants, ',') FROM faucet_service_clients)`).Scan(&events, &subscriptions, &grants))
+	require.Equal(t, "g1", events)
+	require.Equal(t, "all", subscriptions)
+	require.Equal(t, "repo:coder/faucet,all", grants)
+	runMigrationFile(t, db, "000025_webhook_sources.up.sql")
+}

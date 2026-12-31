@@ -58,6 +58,18 @@ type Repositories interface {
 	OwnerByLogin(ctx context.Context, login string) (faucet.Owner, error)
 }
 
+// Sources finds the webhook sources that an operator added. faucet.SourceStore
+// does.
+type Sources interface {
+	SourceByName(ctx context.Context, name string) (faucet.Source, error)
+}
+
+// GrantNames finds what the grants that an operator writes name.
+type GrantNames interface {
+	Repositories
+	Sources
+}
+
 // ServiceAccess is the faucet.Authorizer and the faucet.ServiceGrants of
 // services. A grant names a repository, an account or every repository, and a
 // grant of an account covers its repositories by the account's ID. Names

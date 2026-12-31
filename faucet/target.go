@@ -18,19 +18,23 @@ const (
 	// TargetOwner is every repository of one owner, a user or an
 	// organization, by GitHub account ID.
 	TargetOwner TargetKind = "owner"
-	// TargetAll is every repository and owner that faucet hears from.
+	// TargetSource is one webhook source, by the ID that the store gave it.
+	TargetSource TargetKind = "source"
+	// TargetAll is every repository and owner that faucet hears from. It
+	// covers no webhook source.
 	TargetAll TargetKind = "all"
 )
 
 // Target is what a subscription, a poll or a lease reads. Build one with
-// RepoTarget, OwnerTarget or AllTarget, or with ParseTarget from what a store
-// holds. A repo target has a positive repository ID and no owner ID, an owner
-// target a positive owner ID and no repository ID, and an all target neither.
-// The zero Target is invalid.
+// RepoTarget, OwnerTarget, SourceTarget or AllTarget, or with ParseTarget from
+// what a store holds. A repo, an owner and a source target each have the
+// positive ID of their kind and no other ID, and an all target has none. The
+// zero Target is invalid.
 type Target struct {
-	kind    TargetKind
-	repoID  int64
-	ownerID int64
+	kind     TargetKind
+	repoID   int64
+	ownerID  int64
+	sourceID int64
 }
 
 // RepoTarget is the target of one repository.
@@ -39,13 +43,16 @@ func RepoTarget(repoID int64) Target { return Target{kind: TargetRepo, repoID: r
 // OwnerTarget is the target of every repository of one owner.
 func OwnerTarget(ownerID int64) Target { return Target{kind: TargetOwner, ownerID: ownerID} }
 
+// SourceTarget is the target of one webhook source.
+func SourceTarget(sourceID int64) Target { return Target{kind: TargetSource, sourceID: sourceID} }
+
 // AllTarget is the target of every repository.
 func AllTarget() Target { return Target{kind: TargetAll} }
 
 // ParseTarget builds the target that a store row holds, and fails when the
-// three values break the invariant of Target.
-func ParseTarget(kind string, repoID, ownerID int64) (Target, error) {
-	t := Target{kind: TargetKind(kind), repoID: repoID, ownerID: ownerID}
+// values break the invariant of Target.
+func ParseTarget(kind string, repoID, ownerID, sourceID int64) (Target, error) {
+	t := Target{kind: TargetKind(kind), repoID: repoID, ownerID: ownerID, sourceID: sourceID}
 	if err := t.Validate(); err != nil {
 		return Target{}, err
 	}
@@ -56,16 +63,20 @@ func ParseTarget(kind string, repoID, ownerID int64) (Target, error) {
 func (t Target) Validate() error {
 	switch t.kind {
 	case TargetRepo:
-		if t.repoID <= 0 || t.ownerID != 0 {
-			return xerrors.New("a repo target needs a positive repo ID and no owner ID")
+		if t.repoID <= 0 || t.ownerID != 0 || t.sourceID != 0 {
+			return xerrors.New("a repo target needs a positive repo ID and no other ID")
 		}
 	case TargetOwner:
-		if t.ownerID <= 0 || t.repoID != 0 {
-			return xerrors.New("an owner target needs a positive owner ID and no repo ID")
+		if t.ownerID <= 0 || t.repoID != 0 || t.sourceID != 0 {
+			return xerrors.New("an owner target needs a positive owner ID and no other ID")
+		}
+	case TargetSource:
+		if t.sourceID <= 0 || t.repoID != 0 || t.ownerID != 0 {
+			return xerrors.New("a source target needs a positive source ID and no other ID")
 		}
 	case TargetAll:
-		if t.repoID != 0 || t.ownerID != 0 {
-			return xerrors.New("an all target has no repo ID and no owner ID")
+		if t.repoID != 0 || t.ownerID != 0 || t.sourceID != 0 {
+			return xerrors.New("an all target has no ID")
 		}
 	default:
 		return xerrors.Errorf("unknown target kind %q", t.kind)
@@ -82,9 +93,21 @@ func (t Target) RepoID() int64 { return t.repoID }
 // OwnerID is the owner of an owner target, and 0 for the other kinds.
 func (t Target) OwnerID() int64 { return t.ownerID }
 
-// Covers reports whether an event of this repository and owner is one that
-// t reads. An owner ID of 0, which an event stored before owners were
-// recorded has, is no owner's. An invalid target covers nothing.
+// SourceID is the source of a source target, and 0 for the other kinds.
+func (t Target) SourceID() int64 { return t.sourceID }
+
+// CoversEvent reports whether ev is an event that t reads: a source target
+// reads the events of its source, which no other target does.
+func (t Target) CoversEvent(ev Event) bool {
+	if ev.SourceID != 0 {
+		return t.Validate() == nil && t.kind == TargetSource && t.sourceID == ev.SourceID
+	}
+	return t.Covers(ev.RepoID, ev.OwnerID)
+}
+
+// Covers reports whether a GitHub event of this repository and owner is one
+// that t reads. An owner ID of 0, which an event stored before owners were
+// recorded has, is no owner's. A source target and an invalid one cover none.
 func (t Target) Covers(repoID, ownerID int64) bool {
 	if t.Validate() != nil {
 		return false
@@ -94,8 +117,10 @@ func (t Target) Covers(repoID, ownerID int64) bool {
 		return repoID == t.repoID
 	case TargetOwner:
 		return ownerID == t.ownerID
-	default:
+	case TargetAll:
 		return true
+	default:
+		return false
 	}
 }
 

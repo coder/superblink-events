@@ -365,7 +365,7 @@ func (s *fakeStore) ScanEvents(_ context.Context, q faucet.ScanQuery) (faucet.Sc
 			page.Events = append(page.Events, e)
 		}
 	}
-	page.Next = max(min(int64(s.headLocked(faucet.AllTarget())), through), q.After)
+	page.Next = max(min(s.headIDLocked(), through), q.After)
 	page.PurgedThrough = s.purgeMark
 	if len(page.Events) == int(q.Limit) {
 		page.Next = page.Events[len(page.Events)-1].ID
@@ -378,7 +378,7 @@ func matches(e faucet.Event, f faucet.EventFilter) bool {
 	case f.Membership != (faucet.MembershipFilter{}):
 		// The fake has no private observations. Payload fields cannot substitute.
 		return false
-	case !f.Target.Covers(e.RepoID, e.OwnerID):
+	case !f.Target.CoversEvent(e):
 		return false
 	case len(f.RepoNames) > 0 && !slices.Contains(f.RepoNames, strings.ToLower(e.RepoName)):
 		return false
@@ -392,21 +392,30 @@ func matches(e faucet.Event, f faucet.EventFilter) bool {
 	return !slices.ContainsFunc(f.Fields, func(field faucet.FieldFilter) bool { return !passes(e, field) })
 }
 
-// fakeLine names the line of a repository or an owner.
+// fakeLine names the line of a target.
 type fakeLine struct {
 	kind faucet.TargetKind
 	id   int64
 }
 
 func lineOf(t faucet.Target) fakeLine {
-	return fakeLine{kind: t.Kind(), id: t.RepoID() + t.OwnerID()}
+	return fakeLine{kind: t.Kind(), id: t.RepoID() + t.OwnerID() + t.SourceID()}
+}
+
+// linesOf returns the targets whose lines ev lies on.
+func linesOf(ev faucet.Event) []faucet.Target {
+	if ev.SourceID > 0 {
+		return []faucet.Target{faucet.SourceTarget(ev.SourceID)}
+	}
+	lines := []faucet.Target{faucet.RepoTarget(ev.RepoID), faucet.AllTarget()}
+	if ev.OwnerID > 0 {
+		lines = append(lines, faucet.OwnerTarget(ev.OwnerID))
+	}
+	return lines
 }
 
 // purgedThroughLocked is the purge mark of t's line.
 func (s *fakeStore) purgedThroughLocked(t faucet.Target) faucet.Position {
-	if t.Kind() == faucet.TargetAll {
-		return faucet.Position(s.purgeMark)
-	}
 	return s.linePurges[lineOf(t)]
 }
 
@@ -415,15 +424,12 @@ func (s *fakeStore) purgedThroughLocked(t faucet.Target) faucet.Position {
 // through, raised to the line's purge mark unless through is below the purge
 // mark of the all target.
 func (s *fakeStore) positionThroughLocked(t faucet.Target, through int64) faucet.Position {
-	if t.Kind() == faucet.TargetAll {
-		return faucet.Position(through)
-	}
 	var p faucet.Position
 	if through >= s.purgeMark {
 		p = s.purgedThroughLocked(t)
 	}
 	for _, e := range s.events {
-		if e.ID <= through && t.Covers(e.RepoID, e.OwnerID) {
+		if e.ID <= through && t.CoversEvent(e) {
 			p = max(p, t.PositionOf(e))
 		}
 	}
@@ -433,12 +439,14 @@ func (s *fakeStore) positionThroughLocked(t faucet.Target, through int64) faucet
 // headLocked is the newest position of t's line, which a purge may have
 // deleted.
 func (s *fakeStore) headLocked(t faucet.Target) faucet.Position {
-	if t.Kind() != faucet.TargetAll {
-		return s.lineHeads[lineOf(t)]
-	}
-	head := faucet.Position(s.purgeMark)
+	return s.lineHeads[lineOf(t)]
+}
+
+// headIDLocked is the highest event ID, which a purge may have deleted.
+func (s *fakeStore) headIDLocked() int64 {
+	head := s.purgeMark
 	for _, e := range s.events {
-		head = max(head, faucet.Position(e.ID))
+		head = max(head, e.ID)
 	}
 	return head
 }
@@ -476,7 +484,7 @@ func (s *fakeStore) PositionAt(_ context.Context, target faucet.Target, t time.T
 	s.cursorLookups = append(s.cursorLookups, t)
 	p := s.purgedThroughLocked(target)
 	for _, e := range s.events {
-		if target.Covers(e.RepoID, e.OwnerID) && e.ReceivedAt.Before(t) {
+		if target.CoversEvent(e) && e.ReceivedAt.Before(t) {
 			p = max(p, target.PositionOf(e))
 		}
 	}
@@ -496,7 +504,7 @@ func (s *fakeStore) StartSubscription(_ context.Context, q faucet.StartQuery) (f
 	floor := s.purgedThroughLocked(target)
 	if !q.Since.IsZero() {
 		for _, e := range s.events {
-			if target.Covers(e.RepoID, e.OwnerID) && e.ReceivedAt.Before(q.Since) {
+			if target.CoversEvent(e) && e.ReceivedAt.Before(q.Since) {
 				floor = max(floor, target.PositionOf(e))
 			}
 		}
@@ -509,10 +517,10 @@ func (s *fakeStore) StartSubscription(_ context.Context, q faucet.StartQuery) (f
 	}
 	head := s.headLocked(target)
 	start.Position = min(start.Position, head)
-	start.After = int64(s.headLocked(faucet.AllTarget()))
+	start.After = s.headIDLocked()
 	if start.Position < head {
 		for _, e := range s.events {
-			if target.Covers(e.RepoID, e.OwnerID) && target.PositionOf(e) > start.Position {
+			if target.CoversEvent(e) && target.PositionOf(e) > start.Position {
 				start.After = max(e.ID-1, s.purgeMark)
 				break
 			}
@@ -543,9 +551,8 @@ func (s *fakeStore) Purge(_ context.Context, before time.Time) (faucet.PurgeResu
 		}
 		res.Deleted++
 		s.purgeMark = max(s.purgeMark, e.ID)
-		s.raiseLinePurgeLocked(faucet.RepoTarget(e.RepoID), e)
-		if e.OwnerID > 0 {
-			s.raiseLinePurgeLocked(faucet.OwnerTarget(e.OwnerID), e)
+		for _, t := range linesOf(e) {
+			s.raiseLinePurgeLocked(t, e)
 		}
 	}
 	s.events = kept
@@ -571,7 +578,7 @@ func (s *fakeStore) advanceSubscriptionsThatLoseNothingLocked(doomed int64) {
 			continue
 		}
 		if !slices.ContainsFunc(s.events, func(e faucet.Event) bool {
-			return sub.Target.Covers(e.RepoID, e.OwnerID) && slices.Contains(sub.EventTypes, e.Type) && e.ID > pos && e.ID <= doomed
+			return sub.Target.CoversEvent(e) && slices.Contains(sub.EventTypes, e.Type) && e.ID > pos && e.ID <= doomed
 		}) {
 			s.scanned[key] = doomed
 		}
@@ -595,6 +602,9 @@ func (s *fakeStore) upsertSubscriptionLocked(sub faucet.Subscription, now time.T
 	}
 	if err := sub.Validate(now); err != nil {
 		return faucet.Subscription{}, err
+	}
+	if id := sub.Target.SourceID(); id > 0 && !s.mayReadSourceLocked(id, sub.Principal) {
+		return faucet.Subscription{}, faucet.ErrNoSourceAccess
 	}
 	s.initSubscriptionsLocked()
 	others := 0

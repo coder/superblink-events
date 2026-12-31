@@ -2,6 +2,7 @@ package oauth
 
 import (
 	"strconv"
+	"strings"
 	"time"
 
 	"golang.org/x/xerrors"
@@ -33,6 +34,17 @@ type Connection struct {
 // ConnectionID returns the ID of the connection of a provider's user.
 func ConnectionID(provider string, upstreamUserID int64) string {
 	return provider + ":" + strconv.FormatInt(upstreamUserID, 10)
+}
+
+// gitHubUserID returns the user's GitHub ID from the ID of a connection to
+// GitHub, and false for any other string.
+func gitHubUserID(connectionID string) (int64, bool) {
+	digits, ok := strings.CutPrefix(connectionID, ProviderGitHub+":")
+	id, err := strconv.ParseInt(digits, 10, 64)
+	if !ok || err != nil || id <= 0 || ConnectionID(ProviderGitHub, id) != connectionID {
+		return 0, false
+	}
+	return id, true
 }
 
 // Validate reports whether a store may keep c.

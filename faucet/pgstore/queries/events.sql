@@ -14,9 +14,10 @@ WHERE EXCLUDED.checked_at > faucet_org_members.checked_at;
 SELECT pg_advisory_xact_lock(sqlc.arg(key)::bigint);
 
 -- name: InsertEvent :one
-INSERT INTO faucet_events (source, delivery_id, type, repo_id, owner_id, repo_name, prs, head_sha, data, received_at)
+INSERT INTO faucet_events (source, source_id, delivery_id, type, repo_id, owner_id, repo_name, prs, head_sha, data, received_at)
 VALUES (
   sqlc.arg(source),
+  sqlc.arg(source_id),
   sqlc.arg(delivery_id),
   sqlc.arg(type),
   sqlc.arg(repo_id),
@@ -41,8 +42,9 @@ LIMIT sqlc.arg(row_limit);
 
 -- name: ScanEvents :many
 -- Each kind of target has a branch of its own, so each reads its own index:
--- faucet_events_poll for a repository, faucet_events_owner for an owner, and
--- the primary key for all. An event stored before owners were recorded has
+-- faucet_events_poll for a repository, faucet_events_owner for an owner,
+-- faucet_events_source for a source, and the primary key for all, which
+-- covers no source's event. An event stored before owners were recorded has
 -- owner 0, which no owner target names.
 WITH mark AS (
   SELECT purged_through FROM faucet_purge_mark
@@ -54,7 +56,8 @@ WITH mark AS (
   WHERE (
       (sqlc.arg(target_kind)::text = 'repo' AND e.repo_id = sqlc.arg(repo_id)::bigint)
       OR (sqlc.arg(target_kind)::text = 'owner' AND e.owner_id = sqlc.arg(owner_id)::bigint AND e.owner_id > 0)
-      OR sqlc.arg(target_kind)::text = 'all'
+      OR (sqlc.arg(target_kind)::text = 'source' AND e.source_id = sqlc.arg(source_id)::bigint AND e.source_id > 0)
+      OR (sqlc.arg(target_kind)::text = 'all' AND e.source_id = 0)
     )
     AND (cardinality(sqlc.arg(repo_names)::text[]) = 0 OR lower(e.repo_name) = ANY(sqlc.arg(repo_names)::text[]))
     AND e.id > sqlc.arg(after_id)
@@ -77,15 +80,16 @@ SELECT
   (SELECT purged_through FROM mark)::bigint AS purged_through,
   page.id, page.source, page.delivery_id, page.type, page.repo_id, page.owner_id, page.repo_name, page.prs, page.head_sha,
   COALESCE(page.data, 'null'::jsonb)::jsonb AS data,
-  page.received_at, page.repo_seq, page.owner_seq
+  page.received_at, page.repo_seq, page.owner_seq, page.source_id, page.source_seq, page.all_offset
 FROM head LEFT JOIN page ON true
 ORDER BY page.id;
 
 -- name: PollLine :many
 -- A read of the line of one target by position: repo_seq on
 -- faucet_events_repo_line for a repository, owner_seq on
--- faucet_events_owner_line for an owner, and the ID on the primary key for
--- all. A page is in the order of its line, which is the order of its IDs,
+-- faucet_events_owner_line for an owner, source_seq on
+-- faucet_events_source_line for a source, and the ID less all_offset on
+-- faucet_events_all_line for all. A page is in the order of its line, which is the order of its IDs,
 -- so the index of the line also gives the order and the read stops at the
 -- limit.
 -- The head and the purge mark are the line's, read in the same snapshot. The
@@ -97,12 +101,13 @@ WITH line AS (
       CASE sqlc.arg(target_kind)::text
         WHEN 'repo' THEN (SELECT MAX(h.repo_seq) FROM faucet_events h WHERE h.repo_id = sqlc.arg(repo_id)::bigint)
         WHEN 'owner' THEN (SELECT MAX(h.owner_seq) FROM faucet_events h WHERE h.owner_id = sqlc.arg(owner_id)::bigint AND h.owner_id > 0)
-        ELSE (SELECT MAX(h.id) FROM faucet_events h)
+        WHEN 'source' THEN (SELECT MAX(h.source_seq) FROM faucet_events h WHERE h.source_id = sqlc.arg(source_id)::bigint AND h.source_id > 0)
+        ELSE (SELECT MAX(h.id - h.all_offset) FROM faucet_events h WHERE h.source_id = 0)
       END,
-      faucet_line_purged_through(sqlc.arg(target_kind)::text, sqlc.arg(repo_id)::bigint, sqlc.arg(owner_id)::bigint),
+      faucet_line_purged_through(sqlc.arg(target_kind)::text, sqlc.arg(repo_id)::bigint, sqlc.arg(owner_id)::bigint, sqlc.arg(source_id)::bigint),
       0
     )::bigint AS head,
-    faucet_line_purged_through(sqlc.arg(target_kind)::text, sqlc.arg(repo_id)::bigint, sqlc.arg(owner_id)::bigint)::bigint AS purged_through
+    faucet_line_purged_through(sqlc.arg(target_kind)::text, sqlc.arg(repo_id)::bigint, sqlc.arg(owner_id)::bigint, sqlc.arg(source_id)::bigint)::bigint AS purged_through
 ), page AS (
   SELECT e.* FROM faucet_events e
   WHERE (
@@ -110,8 +115,10 @@ WITH line AS (
         AND e.repo_seq > sqlc.arg(after)::bigint AND e.repo_seq <= sqlc.arg(through)::bigint)
       OR (sqlc.arg(target_kind)::text = 'owner' AND e.owner_id = sqlc.arg(owner_id)::bigint AND e.owner_id > 0
         AND e.owner_seq > sqlc.arg(after)::bigint AND e.owner_seq <= sqlc.arg(through)::bigint)
-      OR (sqlc.arg(target_kind)::text = 'all'
-        AND e.id > sqlc.arg(after)::bigint AND e.id <= sqlc.arg(through)::bigint)
+      OR (sqlc.arg(target_kind)::text = 'source' AND e.source_id = sqlc.arg(source_id)::bigint AND e.source_id > 0
+        AND e.source_seq > sqlc.arg(after)::bigint AND e.source_seq <= sqlc.arg(through)::bigint)
+      OR (sqlc.arg(target_kind)::text = 'all' AND e.source_id = 0
+        AND e.id - e.all_offset > sqlc.arg(after)::bigint AND e.id - e.all_offset <= sqlc.arg(through)::bigint)
     )
     AND (cardinality(sqlc.arg(repo_names)::text[]) = 0 OR lower(e.repo_name) = ANY(sqlc.arg(repo_names)::text[]))
     AND (cardinality(sqlc.arg(types)::text[]) = 0 OR e.type = ANY(sqlc.arg(types)::text[]))
@@ -124,7 +131,7 @@ WITH line AS (
       WHERE e.type = ANY(f.types)
         AND NOT COALESCE(CASE WHEN f.ignore_case THEN lower(e.data ->> f.field) ELSE e.data ->> f.field END = ANY(f.matches), false)
     )
-  ORDER BY CASE sqlc.arg(target_kind)::text WHEN 'repo' THEN e.repo_seq WHEN 'owner' THEN e.owner_seq ELSE e.id END
+  ORDER BY CASE sqlc.arg(target_kind)::text WHEN 'repo' THEN e.repo_seq WHEN 'owner' THEN e.owner_seq WHEN 'source' THEN e.source_seq ELSE e.id - e.all_offset END
   LIMIT sqlc.arg(row_limit)
 )
 SELECT
@@ -132,7 +139,7 @@ SELECT
   line.purged_through,
   page.id, page.source, page.delivery_id, page.type, page.repo_id, page.owner_id, page.repo_name, page.prs, page.head_sha,
   COALESCE(page.data, 'null'::jsonb)::jsonb AS data,
-  page.received_at, page.repo_seq, page.owner_seq
+  page.received_at, page.repo_seq, page.owner_seq, page.source_id, page.source_seq, page.all_offset
 FROM line LEFT JOIN page ON true
 ORDER BY page.id;
 
@@ -141,9 +148,10 @@ SELECT GREATEST(
   CASE sqlc.arg(target_kind)::text
     WHEN 'repo' THEN (SELECT MAX(e.repo_seq) FROM faucet_events e WHERE e.repo_id = sqlc.arg(repo_id)::bigint AND e.received_at < sqlc.arg(before))
     WHEN 'owner' THEN (SELECT MAX(e.owner_seq) FROM faucet_events e WHERE e.owner_id = sqlc.arg(owner_id)::bigint AND e.owner_id > 0 AND e.received_at < sqlc.arg(before))
-    ELSE (SELECT MAX(e.id) FROM faucet_events e WHERE e.received_at < sqlc.arg(before))
+    WHEN 'source' THEN (SELECT MAX(e.source_seq) FROM faucet_events e WHERE e.source_id = sqlc.arg(source_id)::bigint AND e.source_id > 0 AND e.received_at < sqlc.arg(before))
+    ELSE (SELECT MAX(e.id - e.all_offset) FROM faucet_events e WHERE e.source_id = 0 AND e.received_at < sqlc.arg(before))
   END,
-  faucet_line_purged_through(sqlc.arg(target_kind)::text, sqlc.arg(repo_id)::bigint, sqlc.arg(owner_id)::bigint),
+  faucet_line_purged_through(sqlc.arg(target_kind)::text, sqlc.arg(repo_id)::bigint, sqlc.arg(owner_id)::bigint, sqlc.arg(source_id)::bigint),
   0
 )::bigint AS position;
 
@@ -162,9 +170,10 @@ WITH line AS (
       CASE sqlc.arg(target_kind)::text
         WHEN 'repo' THEN (SELECT MAX(h.repo_seq) FROM faucet_events h WHERE h.repo_id = sqlc.arg(repo_id)::bigint)
         WHEN 'owner' THEN (SELECT MAX(h.owner_seq) FROM faucet_events h WHERE h.owner_id = sqlc.arg(owner_id)::bigint AND h.owner_id > 0)
-        ELSE (SELECT MAX(h.id) FROM faucet_events h)
+        WHEN 'source' THEN (SELECT MAX(h.source_seq) FROM faucet_events h WHERE h.source_id = sqlc.arg(source_id)::bigint AND h.source_id > 0)
+        ELSE (SELECT MAX(h.id - h.all_offset) FROM faucet_events h WHERE h.source_id = 0)
       END,
-      faucet_line_purged_through(sqlc.arg(target_kind)::text, sqlc.arg(repo_id)::bigint, sqlc.arg(owner_id)::bigint),
+      faucet_line_purged_through(sqlc.arg(target_kind)::text, sqlc.arg(repo_id)::bigint, sqlc.arg(owner_id)::bigint, sqlc.arg(source_id)::bigint),
       0
     )::bigint AS head,
     GREATEST(
@@ -172,10 +181,11 @@ WITH line AS (
         CASE sqlc.arg(target_kind)::text
           WHEN 'repo' THEN (SELECT MAX(e.repo_seq) FROM faucet_events e WHERE e.repo_id = sqlc.arg(repo_id)::bigint AND e.received_at < sqlc.narg(since)::timestamptz)
           WHEN 'owner' THEN (SELECT MAX(e.owner_seq) FROM faucet_events e WHERE e.owner_id = sqlc.arg(owner_id)::bigint AND e.owner_id > 0 AND e.received_at < sqlc.narg(since)::timestamptz)
-          ELSE (SELECT MAX(e.id) FROM faucet_events e WHERE e.received_at < sqlc.narg(since)::timestamptz)
+          WHEN 'source' THEN (SELECT MAX(e.source_seq) FROM faucet_events e WHERE e.source_id = sqlc.arg(source_id)::bigint AND e.source_id > 0 AND e.received_at < sqlc.narg(since)::timestamptz)
+          ELSE (SELECT MAX(e.id - e.all_offset) FROM faucet_events e WHERE e.source_id = 0 AND e.received_at < sqlc.narg(since)::timestamptz)
         END
       END,
-      faucet_line_purged_through(sqlc.arg(target_kind)::text, sqlc.arg(repo_id)::bigint, sqlc.arg(owner_id)::bigint),
+      faucet_line_purged_through(sqlc.arg(target_kind)::text, sqlc.arg(repo_id)::bigint, sqlc.arg(owner_id)::bigint, sqlc.arg(source_id)::bigint),
       0
     )::bigint AS floor
 ), start AS (
@@ -199,7 +209,14 @@ WITH line AS (
       SELECT e.id FROM faucet_events e
       WHERE e.owner_id = sqlc.arg(owner_id)::bigint AND e.owner_id > 0 AND e.owner_seq > (SELECT position FROM start)
       ORDER BY e.owner_seq LIMIT 1)
-    ELSE (SELECT MIN(e.id) FROM faucet_events e WHERE e.id > (SELECT position FROM start))
+    WHEN 'source' THEN (
+      SELECT e.id FROM faucet_events e
+      WHERE e.source_id = sqlc.arg(source_id)::bigint AND e.source_id > 0 AND e.source_seq > (SELECT position FROM start)
+      ORDER BY e.source_seq LIMIT 1)
+    ELSE (
+      SELECT e.id FROM faucet_events e
+      WHERE e.source_id = 0 AND e.id - e.all_offset > (SELECT position FROM start)
+      ORDER BY e.id - e.all_offset LIMIT 1)
   END AS id
 )
 SELECT
@@ -243,9 +260,13 @@ WHERE s.scanned_through < doomed.mark
       SELECT 1 FROM faucet_events e
       WHERE e.owner_id = s.owner_id AND e.owner_id > 0 AND e.type = ANY(s.event_types) AND e.id > s.scanned_through AND e.id <= doomed.mark
     ))
+    OR (s.target_kind = 'source' AND NOT EXISTS (
+      SELECT 1 FROM faucet_events e
+      WHERE e.source_id = s.source_id AND e.source_id > 0 AND e.type = ANY(s.event_types) AND e.id > s.scanned_through AND e.id <= doomed.mark
+    ))
     OR (s.target_kind = 'all' AND NOT EXISTS (
       SELECT 1 FROM faucet_events e
-      WHERE e.type = ANY(s.event_types) AND e.id > s.scanned_through AND e.id <= doomed.mark
+      WHERE e.source_id = 0 AND e.type = ANY(s.event_types) AND e.id > s.scanned_through AND e.id <= doomed.mark
     ))
   );
 
@@ -263,7 +284,7 @@ DELETE FROM faucet_subscriptions WHERE principal = sqlc.arg(principal) AND expir
 SELECT COUNT(*)::bigint AS others FROM faucet_subscriptions WHERE principal = sqlc.arg(principal) AND key_hash <> sqlc.arg(key_hash);
 
 -- name: UpsertSubscription :one
-INSERT INTO faucet_subscriptions (key_hash, principal, callback_url, event_type, event_types, arguments, target_kind, repo_id, owner_id, secret_enc, cursor, scanned_through, position, created_at, updated_at, expires_at)
+INSERT INTO faucet_subscriptions (key_hash, principal, callback_url, event_type, event_types, arguments, target_kind, repo_id, owner_id, source_id, secret_enc, cursor, scanned_through, position, created_at, updated_at, expires_at)
 VALUES (
   sqlc.arg(key_hash),
   sqlc.arg(principal),
@@ -274,6 +295,7 @@ VALUES (
   sqlc.arg(target_kind),
   sqlc.arg(repo_id),
   sqlc.arg(owner_id),
+  sqlc.arg(source_id),
   sqlc.arg(secret_enc),
   sqlc.arg(cursor),
   sqlc.arg(cursor),
@@ -287,6 +309,7 @@ ON CONFLICT (key_hash) DO UPDATE SET
   target_kind = EXCLUDED.target_kind,
   repo_id = EXCLUDED.repo_id,
   owner_id = EXCLUDED.owner_id,
+  source_id = EXCLUDED.source_id,
   previous_secret_enc = CASE
     WHEN faucet_subscriptions.secret_enc = EXCLUDED.secret_enc THEN faucet_subscriptions.previous_secret_enc
     WHEN sqlc.narg(previous_secret_until)::timestamptz IS NULL THEN NULL
@@ -297,12 +320,12 @@ ON CONFLICT (key_hash) DO UPDATE SET
     ELSE sqlc.narg(previous_secret_until)::timestamptz
   END,
   secret_enc = EXCLUDED.secret_enc,
-  -- A renewal that moves the subscription to another repository or owner
+  -- A renewal that moves the subscription to another target
   -- keeps its cursor, so its position is the new line's at that cursor.
   position = CASE
-    WHEN (faucet_subscriptions.target_kind, faucet_subscriptions.repo_id, faucet_subscriptions.owner_id)
-      = (EXCLUDED.target_kind, EXCLUDED.repo_id, EXCLUDED.owner_id) THEN faucet_subscriptions.position
-    ELSE faucet_line_position(EXCLUDED.target_kind, EXCLUDED.repo_id, EXCLUDED.owner_id, faucet_subscriptions.cursor)
+    WHEN (faucet_subscriptions.target_kind, faucet_subscriptions.repo_id, faucet_subscriptions.owner_id, faucet_subscriptions.source_id)
+      = (EXCLUDED.target_kind, EXCLUDED.repo_id, EXCLUDED.owner_id, EXCLUDED.source_id) THEN faucet_subscriptions.position
+    ELSE faucet_line_position(EXCLUDED.target_kind, EXCLUDED.repo_id, EXCLUDED.owner_id, EXCLUDED.source_id, faucet_subscriptions.cursor)
   END,
   updated_at = EXCLUDED.updated_at,
   expires_at = EXCLUDED.expires_at
@@ -320,7 +343,7 @@ RETURNING *;
 -- The same name can already have been renewed for another repository or owner.
 DELETE FROM faucet_subscriptions
 WHERE key_hash = sqlc.arg(key_hash) AND principal = sqlc.arg(principal) AND expires_at > sqlc.arg(now)
-  AND target_kind = sqlc.arg(target_kind) AND repo_id = sqlc.arg(repo_id) AND owner_id = sqlc.arg(owner_id)
+  AND target_kind = sqlc.arg(target_kind) AND repo_id = sqlc.arg(repo_id) AND owner_id = sqlc.arg(owner_id) AND source_id = sqlc.arg(source_id)
 RETURNING *;
 
 -- name: DeleteSubscriptionsOf :execrows

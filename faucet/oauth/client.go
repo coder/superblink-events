@@ -20,9 +20,13 @@ const (
 	repoGrantPrefix  = "repo:"
 	orgGrantPrefix   = "org:"
 	membersPrefix    = "members:"
-	allGrant         = "all"
+	// sourceGrantPrefix starts a grant of one webhook source, which no other
+	// grant covers, all included.
+	sourceGrantPrefix = "source:"
+	allGrant          = "all"
 	// accountSeparator comes between the login and the account ID of a
-	// bound org grant. No GitHub login holds it.
+	// bound org grant, and between the name and the ID of a bound source
+	// grant. No GitHub login and no source name holds it.
 	accountSeparator = "#"
 )
 
@@ -43,8 +47,10 @@ type Client struct {
 	// Grants name what the client may read: "repo:<owner>/<name>" one
 	// repository, "org:<login>#<account ID>" every repository of a user or
 	// organization, and "all" every repository. "members:<account ID>" permits
-	// membership filters but grants no repository access. BindGrants turns the
-	// "org:<login>" that an operator writes into the second form.
+	// membership filters but grants no repository access.
+	// "source:<name>#<source ID>" names one webhook source, which "all" does
+	// not cover. BindGrants turns the "org:<login>" and "source:<name>" that
+	// an operator writes into the forms with an ID.
 	Grants []string
 	// Scopes are the most that a token of the client can hold.
 	Scopes    []faucet.Scope
@@ -166,8 +172,8 @@ func ValidateClientID(id string) error {
 }
 
 // clientGrant is what one grant names: a repository, written owner/name,
-// every repository of an account, every repository, or permission to filter
-// by membership of an organization. login is
+// every repository of an account, every repository, permission to filter
+// by membership of an organization, or a webhook source. login is
 // the account's login when the grant was set, which only says what an
 // operator granted.
 type clientGrant struct {
@@ -175,6 +181,8 @@ type clientGrant struct {
 	login       string
 	accountID   int64
 	memberOrgID int64
+	sourceName  string
+	sourceID    int64
 	all         bool
 }
 
@@ -185,6 +193,8 @@ func (g clientGrant) String() string {
 		return allGrant
 	case g.memberOrgID > 0:
 		return membersPrefix + strconv.FormatInt(g.memberOrgID, 10)
+	case g.sourceID > 0:
+		return sourceGrantPrefix + g.sourceName + accountSeparator + strconv.FormatInt(g.sourceID, 10)
 	case g.namesAnAccount():
 		return orgGrantPrefix + g.login + accountSeparator + strconv.FormatInt(g.accountID, 10)
 	}
@@ -204,11 +214,20 @@ func parseGrant(g string) (clientGrant, error) {
 			return clientGrant{memberOrgID: id}, nil
 		}
 	}
-	if rest, ok := strings.CutPrefix(g, orgGrantPrefix); ok {
-		login, id, bound := strings.Cut(rest, accountSeparator)
-		accountID, err := strconv.ParseInt(id, 10, 64)
+	if rest, ok := strings.CutPrefix(g, sourceGrantPrefix); ok {
+		name, id, bound := cutGrantID(rest)
 		switch {
-		case bound && githubapi.ValidOwner(login) && err == nil && accountID > 0 && strconv.FormatInt(accountID, 10) == id:
+		case faucet.ValidateSourceName(name) != nil:
+		case id > 0:
+			return clientGrant{sourceName: name, sourceID: id}, nil
+		case !bound:
+			return clientGrant{}, xerrors.Errorf("grant %q names no source ID: BindGrants binds it to the source that holds the name", g)
+		}
+	}
+	if rest, ok := strings.CutPrefix(g, orgGrantPrefix); ok {
+		login, accountID, bound := cutGrantID(rest)
+		switch {
+		case githubapi.ValidOwner(login) && accountID > 0:
 			return clientGrant{login: login, accountID: accountID}, nil
 		case !bound && githubapi.ValidOwner(login):
 			return clientGrant{}, xerrors.Errorf("grant %q names no account: BindGrants binds it to the account that holds the login", g)
@@ -219,7 +238,19 @@ func parseGrant(g string) (clientGrant, error) {
 			return clientGrant{repo: repo}, nil
 		}
 	}
-	return clientGrant{}, xerrors.Errorf("grant %q is not repo:<owner>/<name>, org:<login>#<account ID>, members:<account ID> or all", g)
+	return clientGrant{}, xerrors.Errorf("grant %q is not repo:<owner>/<name>, org:<login>#<account ID>, members:<account ID>, source:<name>#<source ID> or all", g)
+}
+
+// cutGrantID cuts the name and the ID of an org or a source grant, less its
+// prefix. bound reports whether it has the separator, and id is 0 unless what
+// follows it is a positive number as strconv.FormatInt writes it.
+func cutGrantID(rest string) (name string, id int64, bound bool) {
+	name, digits, bound := strings.Cut(rest, accountSeparator)
+	n, err := strconv.ParseInt(digits, 10, 64)
+	if err != nil || n <= 0 || strconv.FormatInt(n, 10) != digits {
+		return name, 0, bound
+	}
+	return name, n, bound
 }
 
 // parseGrants reads the grants that a client holds. A store keeps only grants
@@ -243,10 +274,21 @@ func parseGrants(grants []string) []clientGrant {
 // login gets it. An operator who writes "org:<login>#<account ID>" gets it
 // only when that account holds the login now. A login that no delivery has
 // named is an error that wraps faucet.ErrUnknownOwner, because faucet cannot
-// tell which account it is.
-func BindGrants(ctx context.Context, owners Repositories, grants []string) ([]string, error) {
+// tell which account it is. A "source:<name>" becomes
+// "source:<name>#<source ID>" in the same way, for the source that holds the
+// name now, and without one it is an error that wraps
+// faucet.ErrUnknownSource.
+func BindGrants(ctx context.Context, names GrantNames, grants []string) ([]string, error) {
 	bound := make([]string, 0, len(grants))
 	for _, g := range grants {
+		if strings.HasPrefix(g, sourceGrantPrefix) {
+			b, err := bindSourceGrant(ctx, names, g)
+			if err != nil {
+				return nil, err
+			}
+			bound = append(bound, b)
+			continue
+		}
 		rest, ok := strings.CutPrefix(g, orgGrantPrefix)
 		if !ok {
 			if _, err := parseGrant(g); err != nil {
@@ -260,7 +302,7 @@ func BindGrants(ctx context.Context, owners Repositories, grants []string) ([]st
 		if hasID && err != nil || !hasID && !githubapi.ValidOwner(login) {
 			return nil, errOperatorGrant(g)
 		}
-		o, err := owners.OwnerByLogin(ctx, login)
+		o, err := names.OwnerByLogin(ctx, login)
 		switch {
 		case xerrors.Is(err, faucet.ErrUnknownOwner):
 			return nil, xerrors.Errorf("Superblink Events has received no webhook delivery from %s or a repository of it, so it cannot tell which account %s names; grant it once GitHub has sent one: %w", login, g, err)
@@ -274,13 +316,31 @@ func BindGrants(ctx context.Context, owners Repositories, grants []string) ([]st
 	return bound, nil
 }
 
+// bindSourceGrant is BindGrants for g, a source grant.
+func bindSourceGrant(ctx context.Context, sources Sources, g string) (string, error) {
+	name, id, hasID := cutGrantID(strings.TrimPrefix(g, sourceGrantPrefix))
+	if faucet.ValidateSourceName(name) != nil || hasID && id == 0 {
+		return "", errOperatorGrant(g)
+	}
+	src, err := sources.SourceByName(ctx, name)
+	switch {
+	case xerrors.Is(err, faucet.ErrUnknownSource):
+		return "", xerrors.Errorf("no webhook source holds the name of %s: %w", g, err)
+	case err != nil:
+		return "", xerrors.Errorf("look up the source of %s: %w", g, err)
+	case hasID && src.ID != id:
+		return "", xerrors.Errorf("%s names source %d, which is gone, and %s is source %d now", g, id, name, src.ID)
+	}
+	return clientGrant{sourceName: src.Name, sourceID: src.ID}.String(), nil
+}
+
 // RebindGrants is BindGrants for an update of a client that holds held. An
-// org grant that the client holds, as faucet clients list shows it, stays as
-// it is with no lookup, so it survives a rename of its account or a new
-// holder of its login. An "org:<login>" is refused when the client holds the
+// org or a source grant that the client holds, as faucet clients list shows
+// it, stays as it is with no lookup, so it survives a rename of its account, a
+// new holder of its login or the removal of its source. An "org:<login>" is refused when the client holds the
 // login with another account than the one that holds it now, because the
 // operator could mean either.
-func RebindGrants(ctx context.Context, owners Repositories, held, grants []string) ([]string, error) {
+func RebindGrants(ctx context.Context, names GrantNames, held, grants []string) ([]string, error) {
 	heldByLogin := map[string][]clientGrant{}
 	for _, g := range parseGrants(held) {
 		if g.namesAnAccount() {
@@ -291,13 +351,13 @@ func RebindGrants(ctx context.Context, owners Repositories, held, grants []strin
 	for _, g := range grants {
 		// An org grant that a build before bound grants stored as
 		// org:<login> names no account, so it is bound as a new one is.
-		if i := slices.IndexFunc(held, func(h string) bool { return strings.EqualFold(h, g) }); i >= 0 && strings.HasPrefix(g, orgGrantPrefix) {
+		if i := slices.IndexFunc(held, func(h string) bool { return strings.EqualFold(h, g) }); i >= 0 && (strings.HasPrefix(g, orgGrantPrefix) || strings.HasPrefix(g, sourceGrantPrefix)) {
 			if _, err := parseGrant(held[i]); err == nil {
 				rebound = append(rebound, held[i])
 				continue
 			}
 		}
-		bound, err := BindGrants(ctx, owners, []string{g})
+		bound, err := BindGrants(ctx, names, []string{g})
 		if xerrors.Is(err, faucet.ErrUnknownOwner) {
 			if h := heldByLogin[strings.ToLower(strings.TrimPrefix(g, orgGrantPrefix))]; len(h) > 0 {
 				return nil, xerrors.Errorf("no delivery names the account of %s now, and the client holds %s: write that to keep the grant: %w", g, h[0].String(), err)
@@ -335,7 +395,7 @@ func movesAHeldGrant(g, bound string, heldByLogin map[string][]clientGrant) erro
 }
 
 func errOperatorGrant(g string) error {
-	return xerrors.Errorf("grant %q is not repo:<owner>/<name>, org:<login>, org:<login>#<account ID>, members:<account ID> or all", g)
+	return xerrors.Errorf("grant %q is not repo:<owner>/<name>, org:<login>, org:<login>#<account ID>, members:<account ID>, source:<name>, source:<name>#<source ID> or all", g)
 }
 
 // newSecret returns prefix and 32 random bytes in base64url without padding.

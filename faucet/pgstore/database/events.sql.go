@@ -32,9 +32,13 @@ WHERE s.scanned_through < doomed.mark
       SELECT 1 FROM faucet_events e
       WHERE e.owner_id = s.owner_id AND e.owner_id > 0 AND e.type = ANY(s.event_types) AND e.id > s.scanned_through AND e.id <= doomed.mark
     ))
+    OR (s.target_kind = 'source' AND NOT EXISTS (
+      SELECT 1 FROM faucet_events e
+      WHERE e.source_id = s.source_id AND e.source_id > 0 AND e.type = ANY(s.event_types) AND e.id > s.scanned_through AND e.id <= doomed.mark
+    ))
     OR (s.target_kind = 'all' AND NOT EXISTS (
       SELECT 1 FROM faucet_events e
-      WHERE e.type = ANY(s.event_types) AND e.id > s.scanned_through AND e.id <= doomed.mark
+      WHERE e.source_id = 0 AND e.type = ANY(s.event_types) AND e.id > s.scanned_through AND e.id <= doomed.mark
     ))
   )
 `
@@ -130,7 +134,7 @@ func (q *Queries) DeleteExpiredSubscriptionsOf(ctx context.Context, arg DeleteEx
 const deleteLiveSubscription = `-- name: DeleteLiveSubscription :one
 DELETE FROM faucet_subscriptions
 WHERE key_hash = $1 AND principal = $2 AND expires_at > $3
-RETURNING key_hash, principal, callback_url, event_type, arguments, repo_id, secret_enc, cursor, created_at, updated_at, expires_at, scanned_through, last_delivery_at, last_error, failed_since, previous_secret_enc, previous_secret_until, gap_through, gap_lease_until, event_types, target_kind, owner_id, position, lost_through, lost_after, gap_attempts
+RETURNING key_hash, principal, callback_url, event_type, arguments, repo_id, secret_enc, cursor, created_at, updated_at, expires_at, scanned_through, last_delivery_at, last_error, failed_since, previous_secret_enc, previous_secret_until, gap_through, gap_lease_until, event_types, target_kind, owner_id, position, lost_through, lost_after, gap_attempts, source_id
 `
 
 type DeleteLiveSubscriptionParams struct {
@@ -169,6 +173,7 @@ func (q *Queries) DeleteLiveSubscription(ctx context.Context, arg DeleteLiveSubs
 		&i.LostThrough,
 		&i.LostAfter,
 		&i.GapAttempts,
+		&i.SourceID,
 	)
 	return i, err
 }
@@ -176,8 +181,8 @@ func (q *Queries) DeleteLiveSubscription(ctx context.Context, arg DeleteLiveSubs
 const deleteRevokedSubscription = `-- name: DeleteRevokedSubscription :one
 DELETE FROM faucet_subscriptions
 WHERE key_hash = $1 AND principal = $2 AND expires_at > $3
-  AND target_kind = $4 AND repo_id = $5 AND owner_id = $6
-RETURNING key_hash, principal, callback_url, event_type, arguments, repo_id, secret_enc, cursor, created_at, updated_at, expires_at, scanned_through, last_delivery_at, last_error, failed_since, previous_secret_enc, previous_secret_until, gap_through, gap_lease_until, event_types, target_kind, owner_id, position, lost_through, lost_after, gap_attempts
+  AND target_kind = $4 AND repo_id = $5 AND owner_id = $6 AND source_id = $7
+RETURNING key_hash, principal, callback_url, event_type, arguments, repo_id, secret_enc, cursor, created_at, updated_at, expires_at, scanned_through, last_delivery_at, last_error, failed_since, previous_secret_enc, previous_secret_until, gap_through, gap_lease_until, event_types, target_kind, owner_id, position, lost_through, lost_after, gap_attempts, source_id
 `
 
 type DeleteRevokedSubscriptionParams struct {
@@ -187,6 +192,7 @@ type DeleteRevokedSubscriptionParams struct {
 	TargetKind string
 	RepoID     int64
 	OwnerID    int64
+	SourceID   int64
 }
 
 // The same name can already have been renewed for another repository or owner.
@@ -198,6 +204,7 @@ func (q *Queries) DeleteRevokedSubscription(ctx context.Context, arg DeleteRevok
 		arg.TargetKind,
 		arg.RepoID,
 		arg.OwnerID,
+		arg.SourceID,
 	)
 	var i FaucetSubscription
 	err := row.Scan(
@@ -227,6 +234,7 @@ func (q *Queries) DeleteRevokedSubscription(ctx context.Context, arg DeleteRevok
 		&i.LostThrough,
 		&i.LostAfter,
 		&i.GapAttempts,
+		&i.SourceID,
 	)
 	return i, err
 }
@@ -261,7 +269,7 @@ func (q *Queries) DeleteSubscriptionsOf(ctx context.Context, principal string) (
 }
 
 const eventsAfter = `-- name: EventsAfter :many
-SELECT id, source, delivery_id, type, repo_id, prs, head_sha, data, received_at, owner_id, repo_name, repo_seq, owner_seq FROM faucet_events
+SELECT id, source, delivery_id, type, repo_id, prs, head_sha, data, received_at, owner_id, repo_name, repo_seq, owner_seq, source_id, source_seq, all_offset FROM faucet_events
 WHERE id > $1
 ORDER BY id
 LIMIT $2
@@ -295,6 +303,9 @@ func (q *Queries) EventsAfter(ctx context.Context, arg EventsAfterParams) ([]Fau
 			&i.RepoName,
 			&i.RepoSeq,
 			&i.OwnerSeq,
+			&i.SourceID,
+			&i.SourceSeq,
+			&i.AllOffset,
 		); err != nil {
 			return nil, err
 		}
@@ -310,7 +321,7 @@ func (q *Queries) EventsAfter(ctx context.Context, arg EventsAfterParams) ([]Fau
 }
 
 const getEventByDelivery = `-- name: GetEventByDelivery :one
-SELECT id, source, delivery_id, type, repo_id, prs, head_sha, data, received_at, owner_id, repo_name, repo_seq, owner_seq FROM faucet_events WHERE delivery_id = $1
+SELECT id, source, delivery_id, type, repo_id, prs, head_sha, data, received_at, owner_id, repo_name, repo_seq, owner_seq, source_id, source_seq, all_offset FROM faucet_events WHERE delivery_id = $1
 `
 
 func (q *Queries) GetEventByDelivery(ctx context.Context, deliveryID string) (FaucetEvent, error) {
@@ -330,12 +341,15 @@ func (q *Queries) GetEventByDelivery(ctx context.Context, deliveryID string) (Fa
 		&i.RepoName,
 		&i.RepoSeq,
 		&i.OwnerSeq,
+		&i.SourceID,
+		&i.SourceSeq,
+		&i.AllOffset,
 	)
 	return i, err
 }
 
 const insertEvent = `-- name: InsertEvent :one
-INSERT INTO faucet_events (source, delivery_id, type, repo_id, owner_id, repo_name, prs, head_sha, data, received_at)
+INSERT INTO faucet_events (source, source_id, delivery_id, type, repo_id, owner_id, repo_name, prs, head_sha, data, received_at)
 VALUES (
   $1,
   $2,
@@ -343,17 +357,19 @@ VALUES (
   $4,
   $5,
   $6,
-  $7::int[],
-  NULLIF($8::text, ''),
-  $9::text::jsonb,
+  $7,
+  $8::int[],
+  NULLIF($9::text, ''),
+  $10::text::jsonb,
   clock_timestamp()
 )
 ON CONFLICT (delivery_id) DO NOTHING
-RETURNING id, source, delivery_id, type, repo_id, prs, head_sha, data, received_at, owner_id, repo_name, repo_seq, owner_seq
+RETURNING id, source, delivery_id, type, repo_id, prs, head_sha, data, received_at, owner_id, repo_name, repo_seq, owner_seq, source_id, source_seq, all_offset
 `
 
 type InsertEventParams struct {
 	Source     string
+	SourceID   int64
 	DeliveryID string
 	Type       string
 	RepoID     int64
@@ -367,6 +383,7 @@ type InsertEventParams struct {
 func (q *Queries) InsertEvent(ctx context.Context, arg InsertEventParams) (FaucetEvent, error) {
 	row := q.db.QueryRowContext(ctx, insertEvent,
 		arg.Source,
+		arg.SourceID,
 		arg.DeliveryID,
 		arg.Type,
 		arg.RepoID,
@@ -391,6 +408,9 @@ func (q *Queries) InsertEvent(ctx context.Context, arg InsertEventParams) (Fauce
 		&i.RepoName,
 		&i.RepoSeq,
 		&i.OwnerSeq,
+		&i.SourceID,
+		&i.SourceSeq,
+		&i.AllOffset,
 	)
 	return i, err
 }
@@ -440,42 +460,45 @@ WITH line AS (
       CASE $1::text
         WHEN 'repo' THEN (SELECT MAX(h.repo_seq) FROM faucet_events h WHERE h.repo_id = $2::bigint)
         WHEN 'owner' THEN (SELECT MAX(h.owner_seq) FROM faucet_events h WHERE h.owner_id = $3::bigint AND h.owner_id > 0)
-        ELSE (SELECT MAX(h.id) FROM faucet_events h)
+        WHEN 'source' THEN (SELECT MAX(h.source_seq) FROM faucet_events h WHERE h.source_id = $4::bigint AND h.source_id > 0)
+        ELSE (SELECT MAX(h.id - h.all_offset) FROM faucet_events h WHERE h.source_id = 0)
       END,
-      faucet_line_purged_through($1::text, $2::bigint, $3::bigint),
+      faucet_line_purged_through($1::text, $2::bigint, $3::bigint, $4::bigint),
       0
     )::bigint AS head,
-    faucet_line_purged_through($1::text, $2::bigint, $3::bigint)::bigint AS purged_through
+    faucet_line_purged_through($1::text, $2::bigint, $3::bigint, $4::bigint)::bigint AS purged_through
 ), page AS (
-  SELECT e.id, e.source, e.delivery_id, e.type, e.repo_id, e.prs, e.head_sha, e.data, e.received_at, e.owner_id, e.repo_name, e.repo_seq, e.owner_seq FROM faucet_events e
+  SELECT e.id, e.source, e.delivery_id, e.type, e.repo_id, e.prs, e.head_sha, e.data, e.received_at, e.owner_id, e.repo_name, e.repo_seq, e.owner_seq, e.source_id, e.source_seq, e.all_offset FROM faucet_events e
   WHERE (
       ($1::text = 'repo' AND e.repo_id = $2::bigint
-        AND e.repo_seq > $4::bigint AND e.repo_seq <= $5::bigint)
+        AND e.repo_seq > $5::bigint AND e.repo_seq <= $6::bigint)
       OR ($1::text = 'owner' AND e.owner_id = $3::bigint AND e.owner_id > 0
-        AND e.owner_seq > $4::bigint AND e.owner_seq <= $5::bigint)
-      OR ($1::text = 'all'
-        AND e.id > $4::bigint AND e.id <= $5::bigint)
+        AND e.owner_seq > $5::bigint AND e.owner_seq <= $6::bigint)
+      OR ($1::text = 'source' AND e.source_id = $4::bigint AND e.source_id > 0
+        AND e.source_seq > $5::bigint AND e.source_seq <= $6::bigint)
+      OR ($1::text = 'all' AND e.source_id = 0
+        AND e.id - e.all_offset > $5::bigint AND e.id - e.all_offset <= $6::bigint)
     )
-    AND (cardinality($6::text[]) = 0 OR lower(e.repo_name) = ANY($6::text[]))
-    AND (cardinality($7::text[]) = 0 OR e.type = ANY($7::text[]))
-    AND ($8::text = '' OR e.head_sha = $8::text)
-    AND ($9::int = 0 OR $9::int = ANY(e.prs))
-    AND ($10::bigint = 0 OR faucet_matches_membership(
-      e.id, $10::bigint, $11::boolean, $12::boolean))
+    AND (cardinality($7::text[]) = 0 OR lower(e.repo_name) = ANY($7::text[]))
+    AND (cardinality($8::text[]) = 0 OR e.type = ANY($8::text[]))
+    AND ($9::text = '' OR e.head_sha = $9::text)
+    AND ($10::int = 0 OR $10::int = ANY(e.prs))
+    AND ($11::bigint = 0 OR faucet_matches_membership(
+      e.id, $11::bigint, $12::boolean, $13::boolean))
     AND NOT EXISTS (
-      SELECT 1 FROM jsonb_to_recordset($13::text::jsonb) AS f(field text, matches text[], types text[], ignore_case boolean)
+      SELECT 1 FROM jsonb_to_recordset($14::text::jsonb) AS f(field text, matches text[], types text[], ignore_case boolean)
       WHERE e.type = ANY(f.types)
         AND NOT COALESCE(CASE WHEN f.ignore_case THEN lower(e.data ->> f.field) ELSE e.data ->> f.field END = ANY(f.matches), false)
     )
-  ORDER BY CASE $1::text WHEN 'repo' THEN e.repo_seq WHEN 'owner' THEN e.owner_seq ELSE e.id END
-  LIMIT $14
+  ORDER BY CASE $1::text WHEN 'repo' THEN e.repo_seq WHEN 'owner' THEN e.owner_seq WHEN 'source' THEN e.source_seq ELSE e.id - e.all_offset END
+  LIMIT $15
 )
 SELECT
   line.head,
   line.purged_through,
   page.id, page.source, page.delivery_id, page.type, page.repo_id, page.owner_id, page.repo_name, page.prs, page.head_sha,
   COALESCE(page.data, 'null'::jsonb)::jsonb AS data,
-  page.received_at, page.repo_seq, page.owner_seq
+  page.received_at, page.repo_seq, page.owner_seq, page.source_id, page.source_seq, page.all_offset
 FROM line LEFT JOIN page ON true
 ORDER BY page.id
 `
@@ -484,6 +507,7 @@ type PollLineParams struct {
 	TargetKind   string
 	RepoID       int64
 	OwnerID      int64
+	SourceID     int64
 	After        int64
 	Through      int64
 	RepoNames    []string
@@ -513,12 +537,16 @@ type PollLineRow struct {
 	ReceivedAt    sql.NullTime
 	RepoSeq       sql.NullInt64
 	OwnerSeq      sql.NullInt64
+	SourceID      sql.NullInt64
+	SourceSeq     sql.NullInt64
+	AllOffset     sql.NullInt64
 }
 
 // A read of the line of one target by position: repo_seq on
 // faucet_events_repo_line for a repository, owner_seq on
-// faucet_events_owner_line for an owner, and the ID on the primary key for
-// all. A page is in the order of its line, which is the order of its IDs,
+// faucet_events_owner_line for an owner, source_seq on
+// faucet_events_source_line for a source, and the ID less all_offset on
+// faucet_events_all_line for all. A page is in the order of its line, which is the order of its IDs,
 // so the index of the line also gives the order and the read stops at the
 // limit.
 // The head and the purge mark are the line's, read in the same snapshot. The
@@ -529,6 +557,7 @@ func (q *Queries) PollLine(ctx context.Context, arg PollLineParams) ([]PollLineR
 		arg.TargetKind,
 		arg.RepoID,
 		arg.OwnerID,
+		arg.SourceID,
 		arg.After,
 		arg.Through,
 		pq.Array(arg.RepoNames),
@@ -564,6 +593,9 @@ func (q *Queries) PollLine(ctx context.Context, arg PollLineParams) ([]PollLineR
 			&i.ReceivedAt,
 			&i.RepoSeq,
 			&i.OwnerSeq,
+			&i.SourceID,
+			&i.SourceSeq,
+			&i.AllOffset,
 		); err != nil {
 			return nil, err
 		}
@@ -583,9 +615,10 @@ SELECT GREATEST(
   CASE $1::text
     WHEN 'repo' THEN (SELECT MAX(e.repo_seq) FROM faucet_events e WHERE e.repo_id = $2::bigint AND e.received_at < $3)
     WHEN 'owner' THEN (SELECT MAX(e.owner_seq) FROM faucet_events e WHERE e.owner_id = $4::bigint AND e.owner_id > 0 AND e.received_at < $3)
-    ELSE (SELECT MAX(e.id) FROM faucet_events e WHERE e.received_at < $3)
+    WHEN 'source' THEN (SELECT MAX(e.source_seq) FROM faucet_events e WHERE e.source_id = $5::bigint AND e.source_id > 0 AND e.received_at < $3)
+    ELSE (SELECT MAX(e.id - e.all_offset) FROM faucet_events e WHERE e.source_id = 0 AND e.received_at < $3)
   END,
-  faucet_line_purged_through($1::text, $2::bigint, $4::bigint),
+  faucet_line_purged_through($1::text, $2::bigint, $4::bigint, $5::bigint),
   0
 )::bigint AS position
 `
@@ -595,6 +628,7 @@ type PositionAtParams struct {
 	RepoID     int64
 	Before     time.Time
 	OwnerID    int64
+	SourceID   int64
 }
 
 func (q *Queries) PositionAt(ctx context.Context, arg PositionAtParams) (int64, error) {
@@ -603,6 +637,7 @@ func (q *Queries) PositionAt(ctx context.Context, arg PositionAtParams) (int64, 
 		arg.RepoID,
 		arg.Before,
 		arg.OwnerID,
+		arg.SourceID,
 	)
 	var position int64
 	err := row.Scan(&position)
@@ -650,34 +685,35 @@ WITH mark AS (
   SELECT GREATEST(COALESCE(MAX(id), 0), (SELECT purged_through FROM mark))::bigint AS max_id
   FROM faucet_events
 ), page AS (
-  SELECT e.id, e.source, e.delivery_id, e.type, e.repo_id, e.prs, e.head_sha, e.data, e.received_at, e.owner_id, e.repo_name, e.repo_seq, e.owner_seq FROM faucet_events e
+  SELECT e.id, e.source, e.delivery_id, e.type, e.repo_id, e.prs, e.head_sha, e.data, e.received_at, e.owner_id, e.repo_name, e.repo_seq, e.owner_seq, e.source_id, e.source_seq, e.all_offset FROM faucet_events e
   WHERE (
       ($1::text = 'repo' AND e.repo_id = $2::bigint)
       OR ($1::text = 'owner' AND e.owner_id = $3::bigint AND e.owner_id > 0)
-      OR $1::text = 'all'
+      OR ($1::text = 'source' AND e.source_id = $4::bigint AND e.source_id > 0)
+      OR ($1::text = 'all' AND e.source_id = 0)
     )
-    AND (cardinality($4::text[]) = 0 OR lower(e.repo_name) = ANY($4::text[]))
-    AND e.id > $5
-    AND e.id <= $6::bigint
-    AND (cardinality($7::text[]) = 0 OR e.type = ANY($7::text[]))
-    AND ($8::text = '' OR e.head_sha = $8::text)
-    AND ($9::int = 0 OR $9::int = ANY(e.prs))
-    AND ($10::bigint = 0 OR faucet_matches_membership(
-      e.id, $10::bigint, $11::boolean, $12::boolean))
+    AND (cardinality($5::text[]) = 0 OR lower(e.repo_name) = ANY($5::text[]))
+    AND e.id > $6
+    AND e.id <= $7::bigint
+    AND (cardinality($8::text[]) = 0 OR e.type = ANY($8::text[]))
+    AND ($9::text = '' OR e.head_sha = $9::text)
+    AND ($10::int = 0 OR $10::int = ANY(e.prs))
+    AND ($11::bigint = 0 OR faucet_matches_membership(
+      e.id, $11::bigint, $12::boolean, $13::boolean))
     AND NOT EXISTS (
-      SELECT 1 FROM jsonb_to_recordset($13::text::jsonb) AS f(field text, matches text[], types text[], ignore_case boolean)
+      SELECT 1 FROM jsonb_to_recordset($14::text::jsonb) AS f(field text, matches text[], types text[], ignore_case boolean)
       WHERE e.type = ANY(f.types)
         AND NOT COALESCE(CASE WHEN f.ignore_case THEN lower(e.data ->> f.field) ELSE e.data ->> f.field END = ANY(f.matches), false)
     )
   ORDER BY e.id
-  LIMIT $14
+  LIMIT $15
 )
 SELECT
   head.max_id AS head,
   (SELECT purged_through FROM mark)::bigint AS purged_through,
   page.id, page.source, page.delivery_id, page.type, page.repo_id, page.owner_id, page.repo_name, page.prs, page.head_sha,
   COALESCE(page.data, 'null'::jsonb)::jsonb AS data,
-  page.received_at, page.repo_seq, page.owner_seq
+  page.received_at, page.repo_seq, page.owner_seq, page.source_id, page.source_seq, page.all_offset
 FROM head LEFT JOIN page ON true
 ORDER BY page.id
 `
@@ -686,6 +722,7 @@ type ScanEventsParams struct {
 	TargetKind   string
 	RepoID       int64
 	OwnerID      int64
+	SourceID     int64
 	RepoNames    []string
 	AfterID      int64
 	Through      int64
@@ -715,17 +752,22 @@ type ScanEventsRow struct {
 	ReceivedAt    sql.NullTime
 	RepoSeq       sql.NullInt64
 	OwnerSeq      sql.NullInt64
+	SourceID      sql.NullInt64
+	SourceSeq     sql.NullInt64
+	AllOffset     sql.NullInt64
 }
 
 // Each kind of target has a branch of its own, so each reads its own index:
-// faucet_events_poll for a repository, faucet_events_owner for an owner, and
-// the primary key for all. An event stored before owners were recorded has
+// faucet_events_poll for a repository, faucet_events_owner for an owner,
+// faucet_events_source for a source, and the primary key for all, which
+// covers no source's event. An event stored before owners were recorded has
 // owner 0, which no owner target names.
 func (q *Queries) ScanEvents(ctx context.Context, arg ScanEventsParams) ([]ScanEventsRow, error) {
 	rows, err := q.db.QueryContext(ctx, scanEvents,
 		arg.TargetKind,
 		arg.RepoID,
 		arg.OwnerID,
+		arg.SourceID,
 		pq.Array(arg.RepoNames),
 		arg.AfterID,
 		arg.Through,
@@ -761,6 +803,9 @@ func (q *Queries) ScanEvents(ctx context.Context, arg ScanEventsParams) ([]ScanE
 			&i.ReceivedAt,
 			&i.RepoSeq,
 			&i.OwnerSeq,
+			&i.SourceID,
+			&i.SourceSeq,
+			&i.AllOffset,
 		); err != nil {
 			return nil, err
 		}
@@ -782,26 +827,28 @@ WITH line AS (
       CASE $1::text
         WHEN 'repo' THEN (SELECT MAX(h.repo_seq) FROM faucet_events h WHERE h.repo_id = $2::bigint)
         WHEN 'owner' THEN (SELECT MAX(h.owner_seq) FROM faucet_events h WHERE h.owner_id = $3::bigint AND h.owner_id > 0)
-        ELSE (SELECT MAX(h.id) FROM faucet_events h)
+        WHEN 'source' THEN (SELECT MAX(h.source_seq) FROM faucet_events h WHERE h.source_id = $4::bigint AND h.source_id > 0)
+        ELSE (SELECT MAX(h.id - h.all_offset) FROM faucet_events h WHERE h.source_id = 0)
       END,
-      faucet_line_purged_through($1::text, $2::bigint, $3::bigint),
+      faucet_line_purged_through($1::text, $2::bigint, $3::bigint, $4::bigint),
       0
     )::bigint AS head,
     GREATEST(
-      CASE WHEN $4::timestamptz IS NOT NULL THEN
+      CASE WHEN $5::timestamptz IS NOT NULL THEN
         CASE $1::text
-          WHEN 'repo' THEN (SELECT MAX(e.repo_seq) FROM faucet_events e WHERE e.repo_id = $2::bigint AND e.received_at < $4::timestamptz)
-          WHEN 'owner' THEN (SELECT MAX(e.owner_seq) FROM faucet_events e WHERE e.owner_id = $3::bigint AND e.owner_id > 0 AND e.received_at < $4::timestamptz)
-          ELSE (SELECT MAX(e.id) FROM faucet_events e WHERE e.received_at < $4::timestamptz)
+          WHEN 'repo' THEN (SELECT MAX(e.repo_seq) FROM faucet_events e WHERE e.repo_id = $2::bigint AND e.received_at < $5::timestamptz)
+          WHEN 'owner' THEN (SELECT MAX(e.owner_seq) FROM faucet_events e WHERE e.owner_id = $3::bigint AND e.owner_id > 0 AND e.received_at < $5::timestamptz)
+          WHEN 'source' THEN (SELECT MAX(e.source_seq) FROM faucet_events e WHERE e.source_id = $4::bigint AND e.source_id > 0 AND e.received_at < $5::timestamptz)
+          ELSE (SELECT MAX(e.id - e.all_offset) FROM faucet_events e WHERE e.source_id = 0 AND e.received_at < $5::timestamptz)
         END
       END,
-      faucet_line_purged_through($1::text, $2::bigint, $3::bigint),
+      faucet_line_purged_through($1::text, $2::bigint, $3::bigint, $4::bigint),
       0
     )::bigint AS floor
 ), start AS (
   SELECT
-    LEAST(GREATEST(COALESCE($5::bigint, 0), line.floor), line.head)::bigint AS position,
-    COALESCE($5::bigint < line.floor, false)::boolean AS truncated,
+    LEAST(GREATEST(COALESCE($6::bigint, 0), line.floor), line.head)::bigint AS position,
+    COALESCE($6::bigint < line.floor, false)::boolean AS truncated,
     line.head
   FROM line
 ), log AS (
@@ -819,7 +866,14 @@ WITH line AS (
       SELECT e.id FROM faucet_events e
       WHERE e.owner_id = $3::bigint AND e.owner_id > 0 AND e.owner_seq > (SELECT position FROM start)
       ORDER BY e.owner_seq LIMIT 1)
-    ELSE (SELECT MIN(e.id) FROM faucet_events e WHERE e.id > (SELECT position FROM start))
+    WHEN 'source' THEN (
+      SELECT e.id FROM faucet_events e
+      WHERE e.source_id = $4::bigint AND e.source_id > 0 AND e.source_seq > (SELECT position FROM start)
+      ORDER BY e.source_seq LIMIT 1)
+    ELSE (
+      SELECT e.id FROM faucet_events e
+      WHERE e.source_id = 0 AND e.id - e.all_offset > (SELECT position FROM start)
+      ORDER BY e.id - e.all_offset LIMIT 1)
   END AS id
 )
 SELECT
@@ -836,6 +890,7 @@ type StartSubscriptionParams struct {
 	TargetKind string
 	RepoID     int64
 	OwnerID    int64
+	SourceID   int64
 	Since      sql.NullTime
 	Cursor     sql.NullInt64
 }
@@ -859,6 +914,7 @@ func (q *Queries) StartSubscription(ctx context.Context, arg StartSubscriptionPa
 		arg.TargetKind,
 		arg.RepoID,
 		arg.OwnerID,
+		arg.SourceID,
 		arg.Since,
 		arg.Cursor,
 	)
@@ -868,7 +924,7 @@ func (q *Queries) StartSubscription(ctx context.Context, arg StartSubscriptionPa
 }
 
 const upsertSubscription = `-- name: UpsertSubscription :one
-INSERT INTO faucet_subscriptions (key_hash, principal, callback_url, event_type, event_types, arguments, target_kind, repo_id, owner_id, secret_enc, cursor, scanned_through, position, created_at, updated_at, expires_at)
+INSERT INTO faucet_subscriptions (key_hash, principal, callback_url, event_type, event_types, arguments, target_kind, repo_id, owner_id, source_id, secret_enc, cursor, scanned_through, position, created_at, updated_at, expires_at)
 VALUES (
   $1,
   $2,
@@ -881,37 +937,39 @@ VALUES (
   $9,
   $10,
   $11,
-  $11,
+  $12,
   $12,
   $13,
-  $13,
-  $14
+  $14,
+  $14,
+  $15
 )
 ON CONFLICT (key_hash) DO UPDATE SET
   event_types = EXCLUDED.event_types,
   target_kind = EXCLUDED.target_kind,
   repo_id = EXCLUDED.repo_id,
   owner_id = EXCLUDED.owner_id,
+  source_id = EXCLUDED.source_id,
   previous_secret_enc = CASE
     WHEN faucet_subscriptions.secret_enc = EXCLUDED.secret_enc THEN faucet_subscriptions.previous_secret_enc
-    WHEN $15::timestamptz IS NULL THEN NULL
+    WHEN $16::timestamptz IS NULL THEN NULL
     ELSE faucet_subscriptions.secret_enc
   END,
   previous_secret_until = CASE
     WHEN faucet_subscriptions.secret_enc = EXCLUDED.secret_enc THEN faucet_subscriptions.previous_secret_until
-    ELSE $15::timestamptz
+    ELSE $16::timestamptz
   END,
   secret_enc = EXCLUDED.secret_enc,
-  -- A renewal that moves the subscription to another repository or owner
+  -- A renewal that moves the subscription to another target
   -- keeps its cursor, so its position is the new line's at that cursor.
   position = CASE
-    WHEN (faucet_subscriptions.target_kind, faucet_subscriptions.repo_id, faucet_subscriptions.owner_id)
-      = (EXCLUDED.target_kind, EXCLUDED.repo_id, EXCLUDED.owner_id) THEN faucet_subscriptions.position
-    ELSE faucet_line_position(EXCLUDED.target_kind, EXCLUDED.repo_id, EXCLUDED.owner_id, faucet_subscriptions.cursor)
+    WHEN (faucet_subscriptions.target_kind, faucet_subscriptions.repo_id, faucet_subscriptions.owner_id, faucet_subscriptions.source_id)
+      = (EXCLUDED.target_kind, EXCLUDED.repo_id, EXCLUDED.owner_id, EXCLUDED.source_id) THEN faucet_subscriptions.position
+    ELSE faucet_line_position(EXCLUDED.target_kind, EXCLUDED.repo_id, EXCLUDED.owner_id, EXCLUDED.source_id, faucet_subscriptions.cursor)
   END,
   updated_at = EXCLUDED.updated_at,
   expires_at = EXCLUDED.expires_at
-RETURNING key_hash, principal, callback_url, event_type, arguments, repo_id, secret_enc, cursor, created_at, updated_at, expires_at, scanned_through, last_delivery_at, last_error, failed_since, previous_secret_enc, previous_secret_until, gap_through, gap_lease_until, event_types, target_kind, owner_id, position, lost_through, lost_after, gap_attempts
+RETURNING key_hash, principal, callback_url, event_type, arguments, repo_id, secret_enc, cursor, created_at, updated_at, expires_at, scanned_through, last_delivery_at, last_error, failed_since, previous_secret_enc, previous_secret_until, gap_through, gap_lease_until, event_types, target_kind, owner_id, position, lost_through, lost_after, gap_attempts, source_id
 `
 
 type UpsertSubscriptionParams struct {
@@ -924,6 +982,7 @@ type UpsertSubscriptionParams struct {
 	TargetKind          string
 	RepoID              int64
 	OwnerID             int64
+	SourceID            int64
 	SecretEnc           []byte
 	Cursor              int64
 	Position            int64
@@ -943,6 +1002,7 @@ func (q *Queries) UpsertSubscription(ctx context.Context, arg UpsertSubscription
 		arg.TargetKind,
 		arg.RepoID,
 		arg.OwnerID,
+		arg.SourceID,
 		arg.SecretEnc,
 		arg.Cursor,
 		arg.Position,
@@ -978,6 +1038,7 @@ func (q *Queries) UpsertSubscription(ctx context.Context, arg UpsertSubscription
 		&i.LostThrough,
 		&i.LostAfter,
 		&i.GapAttempts,
+		&i.SourceID,
 	)
 	return i, err
 }

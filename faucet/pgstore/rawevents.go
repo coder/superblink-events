@@ -356,7 +356,7 @@ func (s *Store) ClaimRawDelivery(ctx context.Context, now time.Time, lease time.
 	if err != nil {
 		return faucet.RawDeliveryClaim{}, false, err
 	}
-	target, err := toTarget(row.TargetKind, row.RepoID, row.OwnerID)
+	target, err := toTarget(row.TargetKind, row.RepoID, row.OwnerID, 0)
 	if err != nil {
 		return faucet.RawDeliveryClaim{}, false, err
 	}
@@ -600,7 +600,7 @@ func (s *Store) RawWants(ctx context.Context, now time.Time) (_ []faucet.RawWant
 	}
 	wants := make([]faucet.RawWant, len(rows))
 	for i, row := range rows {
-		target, err := toTarget(row.TargetKind, row.RepoID, row.OwnerID)
+		target, err := toTarget(row.TargetKind, row.RepoID, row.OwnerID, 0)
 		if err != nil {
 			return nil, err
 		}

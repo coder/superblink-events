@@ -2,6 +2,16 @@
 
 The server applies every schema change at start (on Vercel, in production only, see [deploy.md](deploy.md#previews-are-off-on-purpose)). This page lists what else an upgrade asks of you.
 
+## To storage for webhook sources (migration `000025_webhook_sources`)
+
+This prepares the store for webhooks of other senders than GitHub. Nothing receives or serves them yet, and settings, routes and answers do not change. Every cursor stays good, those of `all` included.
+
+- **The migration** adds the sources, their readers and four columns, and builds three indexes on `faucet_events`, while it holds a lock on the table, so webhook deliveries wait for it. Its time grows with the rows that the retention keeps. It rewrites no row.
+- **A rolling deploy:** an instance of the build before that is already running keeps working. One that starts after the migration can't (`no migration found for version 25`).
+- **A rollback** past this migration must also apply its down file (see [deploy.md](deploy.md#rolling-back)). It deletes every source with its events, subscriptions, readers and grants. Once sources have sent events, a cursor of `all` can then repeat GitHub events, and skips none.
+- **A GitHub delivery whose `X-GitHub-Delivery` starts with `source:`** gets 400. GitHub sends a GUID there and does not sign it, so nobody can use a kept body to take the place of a source's event.
+- **A host that embeds Superblink Events:** a `faucet.Store` of your own must set the new `Event.AllPosition`, which is the event ID as long as you store no source's events, because `Target.PositionOf` reads it for `all`. `ParseTarget` takes a source ID as its last argument. `oauth.BindGrants` and `oauth.RebindGrants` take an `oauth.GrantNames`, which also finds sources by name. A store that keeps sources implements `faucet.SourceStore` and must pass `storetest.RunSources`.
+
 ## To sender and author filters
 
 Wait until every instance runs the new build before using the new [account filters](events.md#field-filters). An older instance can send a subscription events that its filters exclude, or skip reviews and comments whose author it cannot match. End those subscriptions before rolling back. A store of your own must match integer fields by their decimal text.

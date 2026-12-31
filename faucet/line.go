@@ -8,7 +8,10 @@ import (
 // Position is a place on the line of one target. The line of a repo target
 // numbers the repository's events 1, 2, 3 in the order the store received
 // them, the line of an owner target numbers the events of the owner's
-// repositories, and the line of the all target is the event ID. Every number
+// repositories, and the line of a source target those of the source. The line
+// of the all target is the event ID less the IDs that went to webhook sources
+// before it, so it shows nothing of them, and a cursor from before the first
+// source event stays good. Every number
 // that a caller of a target gets is a position on that target's line, so
 // that it counts the target's events and no other's.
 type Position int64
@@ -20,8 +23,10 @@ func (t Target) PositionOf(ev Event) Position {
 		return ev.RepoPosition
 	case TargetOwner:
 		return ev.OwnerPosition
+	case TargetSource:
+		return ev.SourcePosition
 	}
-	return Position(ev.ID)
+	return ev.AllPosition
 }
 
 const (
