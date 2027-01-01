@@ -156,13 +156,15 @@ type SourceStore interface {
 	// ReadsSource reports whether the user is a reader of the source now.
 	ReadsSource(ctx context.Context, sourceID, userID int64) (bool, error)
 	// PublishSourceKey makes publicKey, the SourcePublicKey of a server, the
-	// one that SourceKey returns, unless it was published before. So an old
-	// deployment that starts again does not bring back the key that a newer
-	// one replaced.
+	// current key, unless it was published before. So an old deployment that
+	// starts again does not bring back the key that a newer one replaced.
 	PublishSourceKey(ctx context.Context, publicKey []byte, now time.Time) error
-	// SourceKey returns the key that was first published last, or
-	// ErrNoSourceKey.
-	SourceKey(ctx context.Context) ([]byte, error)
+	// SourceKeys returns the published keys. The first is the current one,
+	// which secrets are sealed to.
+	SourceKeys(ctx context.Context) ([]SourceKey, error)
+	// UseSourceKey makes a published key the current one again, or returns
+	// ErrUnknownSourceKey.
+	UseSourceKey(ctx context.Context, publicKey []byte) error
 	// SetSourceSecret makes sealed the current secret of the source. The one
 	// that it replaces counts until now plus keep, and those that an earlier
 	// rotation replaced until the time that it gave them. With keep zero, no

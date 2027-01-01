@@ -70,8 +70,11 @@ INSERT INTO faucet_source_keys (public_key, published_at)
 VALUES (sqlc.arg(public_key), sqlc.arg(published_at))
 ON CONFLICT (public_key) DO NOTHING;
 
--- name: SourceKey :one
-SELECT public_key FROM faucet_source_keys ORDER BY id DESC LIMIT 1;
+-- name: ListSourceKeys :many
+SELECT public_key, published_at FROM faucet_source_keys ORDER BY id DESC;
+
+-- name: UseSourceKey :execrows
+UPDATE faucet_source_keys SET id = DEFAULT WHERE public_key = sqlc.arg(public_key);
 
 -- name: EndSourceSecret :exec
 UPDATE faucet_source_secrets SET expires_at = sqlc.arg(expires_at)::timestamptz

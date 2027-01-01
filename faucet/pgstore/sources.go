@@ -246,16 +246,29 @@ func (s *Store) PublishSourceKey(ctx context.Context, publicKey []byte, now time
 	return nil
 }
 
-func (s *Store) SourceKey(ctx context.Context) (_ []byte, err error) {
+func (s *Store) SourceKeys(ctx context.Context) (_ []faucet.SourceKey, err error) {
 	defer func() { err = endedBy(ctx, err) }()
-	key, err := s.q.SourceKey(ctx)
-	switch {
-	case xerrors.Is(err, sql.ErrNoRows):
-		return nil, faucet.ErrNoSourceKey
-	case err != nil:
-		return nil, xerrors.Errorf("read the key of source secrets: %w", err)
+	rows, err := s.q.ListSourceKeys(ctx)
+	if err != nil {
+		return nil, xerrors.Errorf("list the keys of source secrets: %w", err)
 	}
-	return key, nil
+	keys := make([]faucet.SourceKey, len(rows))
+	for i, row := range rows {
+		keys[i] = faucet.SourceKey(row)
+	}
+	return keys, nil
+}
+
+func (s *Store) UseSourceKey(ctx context.Context, publicKey []byte) (err error) {
+	defer func() { err = endedBy(ctx, err) }()
+	rows, err := s.q.UseSourceKey(ctx, publicKey)
+	switch {
+	case err != nil:
+		return xerrors.Errorf("use the key of source secrets: %w", err)
+	case rows == 0:
+		return faucet.ErrUnknownSourceKey
+	}
+	return nil
 }
 
 func (s *Store) SetSourceSecret(ctx context.Context, sourceID int64, sealed faucet.SealedSourceSecret, now time.Time, keep time.Duration) (err error) {

@@ -52,7 +52,7 @@ type fakeStore struct {
 	owners        map[int64]fakeRepoOwner
 	sources       map[int64]*fakeSource
 	lastSourceID  int64
-	sourceKeys    [][]byte
+	sourceKeys    []faucet.SourceKey
 	// logins are the logins of the users who logged in through a browser.
 	logins map[int64]string
 	// nameLocks are the locks of accounts and repositories that the store

@@ -44,7 +44,7 @@ func RunSources(t *testing.T, newStore func(t *testing.T) SourceStore) {
 		{"RemoveSourceEndsItsEventsAndSubscriptionsAndNoOthers", removeSourceEndsItsEventsAndSubscriptionsAndNoOthers},
 		{"ASubscriptionOfASourceNeedsAReaderOrAService", aSubscriptionOfASourceNeedsAReaderOrAService},
 		{"DenySourceReaderEndsTheUsersSubscriptionsUnderAnyLogin", denySourceReaderEndsTheUsersSubscriptionsUnderAnyLogin},
-		{"AKeyThatWasReplacedDoesNotComeBack", aKeyThatWasReplacedDoesNotComeBack},
+		{"AReplacedKeyComesBackOnlyByUse", aReplacedKeyComesBackOnlyByUse},
 		{"ARotatedSecretCountsUntilItsEnd", aRotatedSecretCountsUntilItsEnd},
 		{"SecretsBelongToOneSourceAndGoWithIt", secretsBelongToOneSourceAndGoWithIt},
 	} {
@@ -499,19 +499,39 @@ func denySourceReaderEndsTheUsersSubscriptionsUnderAnyLogin(t *testing.T, s Sour
 	require.ElementsMatch(t, []string{"hubot", "svc:ci", "octocat-2"}, r.live(), "the other source keeps its reader")
 }
 
-func aKeyThatWasReplacedDoesNotComeBack(t *testing.T, s SourceStore) {
+func aReplacedKeyComesBackOnlyByUse(t *testing.T, s SourceStore) {
 	ctx := context.Background()
-	_, err := s.SourceKey(ctx)
-	require.ErrorIs(t, err, faucet.ErrNoSourceKey)
-	require.Error(t, s.PublishSourceKey(ctx, nil, subscriptionBase))
-	for _, step := range []struct{ publish, want string }{
-		{"first", "first"}, {"first", "first"}, {"second", "second"}, {"first", "second"}, {"third", "third"},
-	} {
-		require.NoError(t, s.PublishSourceKey(ctx, []byte(step.publish), subscriptionBase))
-		got, err := s.SourceKey(ctx)
+	requireKeys := func(want ...string) {
+		t.Helper()
+		keys, err := s.SourceKeys(ctx)
 		require.NoError(t, err)
-		require.Equal(t, step.want, string(got))
+		names := []string{}
+		for _, key := range keys {
+			require.WithinDuration(t, subscriptionBase, key.PublishedAt, 0)
+			names = append(names, string(key.PublicKey))
+		}
+		require.Equal(t, append([]string{}, want...), names)
 	}
+	publish := func(key string) {
+		t.Helper()
+		require.NoError(t, s.PublishSourceKey(ctx, []byte(key), subscriptionBase))
+	}
+	requireKeys()
+	require.Error(t, s.PublishSourceKey(ctx, nil, subscriptionBase))
+	publish("first")
+	publish("first")
+	requireKeys("first")
+	publish("second")
+	publish("first")
+	requireKeys("second", "first")
+	require.NoError(t, s.UseSourceKey(ctx, []byte("first")))
+	requireKeys("first", "second")
+	publish("second")
+	requireKeys("first", "second")
+	publish("third")
+	requireKeys("third", "first", "second")
+	require.ErrorIs(t, s.UseSourceKey(ctx, []byte("fourth")), faucet.ErrUnknownSourceKey)
+	requireKeys("third", "first", "second")
 }
 
 func sealedSecret(name string) faucet.SealedSourceSecret {

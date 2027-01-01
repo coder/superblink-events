@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -186,11 +187,33 @@ func TestAnOldDeploymentDoesNotBringItsKeyBack(t *testing.T) {
 	r.start(2)
 	current := r.key
 	r.start(1)
-	require.Contains(t, r.log.String(), "a server with a newer FAUCET_WEBHOOK_KEY has started")
+	require.Contains(t, r.log.String(), "the FAUCET_WEBHOOK_KEY of another server")
 	r.key = current
 	r.mustRun(testSourceSecret(1), "add", "notes")
 	require.Equal(t, []string{testSourceSecret(1)}, r.secrets("notes"))
 	require.Regexp(t, `\syes\s+-\s`, r.mustRun("", "list"))
+}
+
+func TestAnOperatorBringsAKeyBackAfterAStartWithAWrongOne(t *testing.T) {
+	t.Parallel()
+	r := newSourcesRig(t)
+	r.start(1)
+	r.mustRun(testSourceSecret(1), "add", "notes")
+	r.start(9)
+	r.start(1)
+	command := regexp.MustCompile(`faucet sources (keys -use [0-9a-f]{16})`).FindStringSubmatch(r.log.String())
+	require.NotNil(t, command, r.log.String())
+	require.Contains(t, r.mustRun("", "list"), "unreadable, rotate it")
+
+	r.mustRun("", strings.Fields(command[1])...)
+	fingerprint := strings.Fields(command[1])[2]
+	require.Regexp(t, `(?m)^`+fingerprint+`\s+yes\s+\S+Z\n[0-9a-f]{16}\s+no\s+\S+Z$`, r.mustRun("", "keys"))
+	require.Regexp(t, `\syes\s+-\s`, r.mustRun("", "list"), "the secret from before the mistake works again")
+	r.start(1)
+	require.Empty(t, r.log.String())
+	require.Equal(t, []string{testSourceSecret(1)}, r.secrets("notes"))
+	_, _, err := r.run("", "keys", "-use", "0000000000000000")
+	require.ErrorContains(t, err, "no server has published a key")
 }
 
 func TestRemoveByIDOnlyFinishesARemoval(t *testing.T) {
@@ -279,6 +302,7 @@ func TestTheSourcesCommandRefusesWhatItCannotRead(t *testing.T) {
 		"an ID of 0":           {"remove", "-id", "0"},
 		"remove of nothing":    {"remove"},
 		"list with a name":     {"list", "notes"},
+		"keys with a name":     {"keys", "notes"},
 	} {
 		out, _, err := r.run(testSourceSecret(1), args...)
 		require.Error(t, err, name)

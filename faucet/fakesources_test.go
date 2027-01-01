@@ -176,25 +176,38 @@ func (s *fakeStore) ReadsSource(_ context.Context, sourceID, userID int64) (bool
 	return reads, nil
 }
 
-func (s *fakeStore) PublishSourceKey(_ context.Context, publicKey []byte, _ time.Time) error {
+func (s *fakeStore) PublishSourceKey(_ context.Context, publicKey []byte, now time.Time) error {
 	if len(publicKey) == 0 {
 		return xerrors.New("the public key is empty")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !slices.ContainsFunc(s.sourceKeys, func(key []byte) bool { return bytes.Equal(key, publicKey) }) {
-		s.sourceKeys = append(s.sourceKeys, slices.Clone(publicKey))
+	if s.sourceKeyLocked(publicKey) < 0 {
+		s.sourceKeys = slices.Insert(s.sourceKeys, 0, faucet.SourceKey{PublicKey: slices.Clone(publicKey), PublishedAt: now})
 	}
 	return nil
 }
 
-func (s *fakeStore) SourceKey(context.Context) ([]byte, error) {
+func (s *fakeStore) sourceKeyLocked(publicKey []byte) int {
+	return slices.IndexFunc(s.sourceKeys, func(k faucet.SourceKey) bool { return bytes.Equal(k.PublicKey, publicKey) })
+}
+
+func (s *fakeStore) SourceKeys(context.Context) ([]faucet.SourceKey, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.sourceKeys) == 0 {
-		return nil, faucet.ErrNoSourceKey
+	return slices.Clone(s.sourceKeys), nil
+}
+
+func (s *fakeStore) UseSourceKey(_ context.Context, publicKey []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := s.sourceKeyLocked(publicKey)
+	if i < 0 {
+		return faucet.ErrUnknownSourceKey
 	}
-	return slices.Clone(s.sourceKeys[len(s.sourceKeys)-1]), nil
+	key := s.sourceKeys[i]
+	s.sourceKeys = slices.Insert(slices.Delete(s.sourceKeys, i, i+1), 0, key)
+	return nil
 }
 
 func (s *fakeStore) SetSourceSecret(_ context.Context, sourceID int64, sealed faucet.SealedSourceSecret, now time.Time, keep time.Duration) error {

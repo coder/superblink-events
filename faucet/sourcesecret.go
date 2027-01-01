@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"crypto/ecdh"
 	"crypto/hpke"
+	"crypto/sha256"
+	"encoding/hex"
 	"strconv"
 	"time"
 
@@ -31,6 +33,18 @@ func (s SealedSourceSecret) SealedTo(publicKey []byte) bool {
 	return bytes.Equal(s.PublicKey, publicKey)
 }
 
+// SourceKey is a SourcePublicKey that a server published.
+type SourceKey struct {
+	PublicKey   []byte
+	PublishedAt time.Time
+}
+
+// Fingerprint names the key for an operator.
+func (k SourceKey) Fingerprint() string {
+	sum := sha256.Sum256(k.PublicKey)
+	return hex.EncodeToString(sum[:8])
+}
+
 // SourceSecret is a secret that a source may sign with.
 type SourceSecret struct {
 	SealedSourceSecret
@@ -41,9 +55,8 @@ type SourceSecret struct {
 }
 
 var (
-	// ErrNoSourceKey means that no server with a webhook key has published
-	// the public key that secrets are sealed to.
-	ErrNoSourceKey = xerrors.New("no server has published the key that seals the secrets of webhook sources")
+	// ErrUnknownSourceKey means that no server published the key.
+	ErrUnknownSourceKey = xerrors.New("no server has published this key for the secrets of webhook sources")
 
 	errSourceSecretUnreadable = xerrors.New("the sealed secret of the source does not open under this key")
 )

@@ -173,6 +173,38 @@ func (q *Queries) InsertSourceSecret(ctx context.Context, arg InsertSourceSecret
 	return err
 }
 
+const listSourceKeys = `-- name: ListSourceKeys :many
+SELECT public_key, published_at FROM faucet_source_keys ORDER BY id DESC
+`
+
+type ListSourceKeysRow struct {
+	PublicKey   []byte
+	PublishedAt time.Time
+}
+
+func (q *Queries) ListSourceKeys(ctx context.Context) ([]ListSourceKeysRow, error) {
+	rows, err := q.db.QueryContext(ctx, listSourceKeys)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListSourceKeysRow
+	for rows.Next() {
+		var i ListSourceKeysRow
+		if err := rows.Scan(&i.PublicKey, &i.PublishedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSourceReaders = `-- name: ListSourceReaders :many
 SELECT source_id, user_id, login, added_at FROM faucet_source_readers WHERE source_id = $1 ORDER BY user_id
 `
@@ -364,17 +396,6 @@ func (q *Queries) SourceByName(ctx context.Context, name string) (FaucetSource, 
 	return i, err
 }
 
-const sourceKey = `-- name: SourceKey :one
-SELECT public_key FROM faucet_source_keys ORDER BY id DESC LIMIT 1
-`
-
-func (q *Queries) SourceKey(ctx context.Context) ([]byte, error) {
-	row := q.db.QueryRowContext(ctx, sourceKey)
-	var public_key []byte
-	err := row.Scan(&public_key)
-	return public_key, err
-}
-
 const upsertSourceReader = `-- name: UpsertSourceReader :exec
 INSERT INTO faucet_source_readers (source_id, user_id, login, added_at)
 VALUES ($1, $2, $3, $4)
@@ -396,4 +417,16 @@ func (q *Queries) UpsertSourceReader(ctx context.Context, arg UpsertSourceReader
 		arg.AddedAt,
 	)
 	return err
+}
+
+const useSourceKey = `-- name: UseSourceKey :execrows
+UPDATE faucet_source_keys SET id = DEFAULT WHERE public_key = $1
+`
+
+func (q *Queries) UseSourceKey(ctx context.Context, publicKey []byte) (int64, error) {
+	result, err := q.db.ExecContext(ctx, useSourceKey, publicKey)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }

@@ -30,6 +30,7 @@ const sourcesUsage = `usage:
   faucet sources remove -id <source ID>
   faucet sources allow <name> -user <GitHub login>
   faucet sources deny <name> -user <GitHub login>[#<user ID>]
+  faucet sources keys [-use <fingerprint>]
 
 A source is a sender of Standard Webhooks, such as a SaaS product. Its name is
 a part of the URL that the sender posts to.
@@ -46,7 +47,12 @@ remove deletes the source with its events, its secrets and the subscriptions
 of it. With -id it finishes a removal that failed.
 allow lets a GitHub user read the source after a browser login, which nobody
 can at first. deny takes that away and ends the user's subscriptions of it.
-list shows the readers as <login>#<user ID>.`
+list shows the readers as <login>#<user ID>.
+keys lists the keys that servers derived from their FAUCET_WEBHOOK_KEY, the
+current one first. New secrets are encrypted to that one. A server that starts
+with a new key makes it the current one. -use brings one back, after a server
+started with a wrong key. A server whose key is not the current one logs the
+fingerprint of its own.`
 
 const (
 	// replacedSecretLife is how long a secret works after its rotation, which
@@ -93,7 +99,7 @@ func runSources(ctx context.Context, args []string, getenv func(string) string, 
 
 func isSourcesCommand(name string) bool {
 	switch name {
-	case "add", "list", "rotate", "remove", "allow", "deny":
+	case "add", "list", "rotate", "remove", "allow", "deny", "keys":
 		return true
 	}
 	return false
@@ -113,6 +119,8 @@ func (c sourcesCommand) run(ctx context.Context, args []string) error {
 		return c.allow(ctx, args[1:])
 	case "deny":
 		return c.deny(ctx, args[1:])
+	case "keys":
+		return c.keys(ctx, args[1:])
 	}
 	return xerrors.New(sourcesUsage)
 }
@@ -305,9 +313,13 @@ func (c sourcesCommand) list(ctx context.Context, args []string) error {
 	if len(args) != 0 {
 		return xerrors.New(sourcesUsage)
 	}
-	key, err := c.store.SourceKey(ctx)
-	if err != nil && !xerrors.Is(err, faucet.ErrNoSourceKey) {
+	keys, err := c.store.SourceKeys(ctx)
+	if err != nil {
 		return err
+	}
+	var key []byte
+	if len(keys) > 0 {
+		key = keys[0].PublicKey
 	}
 	sources, err := c.store.Sources(ctx)
 	if err != nil {
@@ -333,6 +345,44 @@ func (c sourcesCommand) list(ctx context.Context, args []string) error {
 		}
 		_, _ = fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%s\t%s\n", src.Name, src.ID, c.sourceURL(src), secretState(secrets, key),
 			strings.Join(names, ","), src.CreatedAt.UTC().Format(time.RFC3339))
+	}
+	return w.Flush()
+}
+
+func (c sourcesCommand) keys(ctx context.Context, args []string) error {
+	flags := c.flags("keys [-use <fingerprint>]")
+	use := flags.String("use", "", "the fingerprint of the key to make the current one")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
+		return xerrors.New(sourcesUsage)
+	}
+	keys, err := c.store.SourceKeys(ctx)
+	if err != nil {
+		return err
+	}
+	if *use != "" {
+		for _, k := range keys {
+			if k.Fingerprint() != *use {
+				continue
+			}
+			if err := c.store.UseSourceKey(ctx, k.PublicKey); err != nil {
+				return err
+			}
+			_, err := fmt.Fprintf(c.stdout, "%s is the current key. faucet sources list shows the secrets that are sealed to another one as unreadable.\n", *use)
+			return err
+		}
+		return xerrors.Errorf("no server has published a key with the fingerprint %q: faucet sources keys lists them", *use)
+	}
+	w := tabwriter.NewWriter(c.stdout, 0, 0, 2, ' ', 0)
+	_, _ = fmt.Fprintln(w, "FINGERPRINT\tCURRENT\tFIRST PUBLISHED")
+	for i, k := range keys {
+		current := "no"
+		if i == 0 {
+			current = "yes"
+		}
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\n", k.Fingerprint(), current, k.PublishedAt.UTC().Format(time.RFC3339))
 	}
 	return w.Flush()
 }
@@ -406,11 +456,14 @@ func (c sourcesCommand) sourceURL(src faucet.Source) string {
 }
 
 func (c sourcesCommand) key(ctx context.Context) ([]byte, error) {
-	key, err := c.store.SourceKey(ctx)
-	if xerrors.Is(err, faucet.ErrNoSourceKey) {
+	keys, err := c.store.SourceKeys(ctx)
+	switch {
+	case err != nil:
+		return nil, err
+	case len(keys) == 0:
 		return nil, xerrors.Errorf("the server cannot read a secret yet: set %s on it and start it once", envWebhookKey)
 	}
-	return key, err
+	return keys[0].PublicKey, nil
 }
 
 func (c sourcesCommand) setSecret(ctx context.Context, key []byte, src faucet.Source, secret string, keep time.Duration) error {
@@ -468,8 +521,8 @@ func (c sourcesCommand) readSecret(ctx context.Context, prompt string) (string, 
 }
 
 // publishSourceKey gives the operator's commands the key that they seal the
-// secrets of sources to. A server whose key was replaced by a newer one
-// serves on and says so, because it cannot open the secrets set since.
+// secrets of sources to. A server whose key is not the current one serves on
+// and says so, because it cannot open the secrets set since.
 func publishSourceKey(ctx context.Context, key faucet.WebhookKey, store faucet.SourceStore, now time.Time, logger slog.Logger) error {
 	public, err := key.SourcePublicKey()
 	if err != nil {
@@ -477,24 +530,24 @@ func publishSourceKey(ctx context.Context, key faucet.WebhookKey, store faucet.S
 	}
 	ctx, cancel := context.WithTimeout(ctx, dbSetupTimeout)
 	defer cancel()
-	before, err := store.SourceKey(ctx)
+	before, err := store.SourceKeys(ctx)
 	switch {
-	case err != nil && !xerrors.Is(err, faucet.ErrNoSourceKey):
+	case err != nil:
 		return err
-	case bytes.Equal(before, public):
+	case len(before) > 0 && bytes.Equal(before[0].PublicKey, public):
 		return nil
 	}
 	if err := store.PublishSourceKey(ctx, public, now); err != nil {
 		return err
 	}
-	current, err := store.SourceKey(ctx)
-	switch {
+	keys, err := store.SourceKeys(ctx)
+	switch own := (faucet.SourceKey{PublicKey: public}).Fingerprint(); {
 	case err != nil:
 		return err
-	case !bytes.Equal(current, public):
-		logger.Warn(ctx, "a server with a newer "+envWebhookKey+" has started, so this one cannot open the secrets of webhook sources that were set since")
-	case before != nil:
-		logger.Info(ctx, envWebhookKey+" changed: set the secret of every webhook source again with faucet sources rotate")
+	case len(keys) == 0 || !bytes.Equal(keys[0].PublicKey, public):
+		logger.Warn(ctx, "the secrets of webhook sources are sealed to the "+envWebhookKey+" of another server, so this one cannot open them. If this one has the right key, run faucet sources keys -use "+own)
+	case len(before) > 0:
+		logger.Info(ctx, envWebhookKey+" changed: set the secret of every webhook source again with faucet sources rotate", slog.F("key", own))
 	}
 	return nil
 }
