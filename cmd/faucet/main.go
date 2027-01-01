@@ -357,7 +357,7 @@ func run() error {
 	cron := cronRoutes{
 		members: cfg.members, memberStore: store,
 		secret: []byte(cfg.cronSecret), svc: svc, retention: cfg.retention, delivers: cfg.webhook != nil, redeliverer: redeliverer, login: login,
-		clock: clock, logger: logger,
+		sources: store, clock: clock, logger: logger,
 	}
 	return serve(ctx, logger, cfg.port, newRouter(svc, tokens, login, cron, logger))
 }

@@ -311,3 +311,12 @@ func (s *Store) SourceSecrets(ctx context.Context, sourceID int64, now time.Time
 	}
 	return secrets, nil
 }
+
+func (s *Store) PurgeSourceSecrets(ctx context.Context, now time.Time) (_ int64, err error) {
+	defer func() { err = endedBy(ctx, err) }()
+	deleted, err := s.q.PurgeSourceSecrets(ctx, now)
+	if err != nil {
+		return 0, xerrors.Errorf("purge the secrets of sources: %w", err)
+	}
+	return deleted, nil
+}

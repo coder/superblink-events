@@ -84,6 +84,9 @@ WHERE source_id = sqlc.arg(source_id) AND expires_at IS NULL;
 DELETE FROM faucet_source_secrets
 WHERE source_id = sqlc.arg(source_id) AND expires_at <= sqlc.arg(now)::timestamptz;
 
+-- name: PurgeSourceSecrets :execrows
+DELETE FROM faucet_source_secrets WHERE expires_at <= sqlc.arg(now)::timestamptz;
+
 -- name: DeleteSourceSecrets :exec
 DELETE FROM faucet_source_secrets WHERE source_id = sqlc.arg(source_id);
 

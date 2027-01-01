@@ -334,3 +334,26 @@ func TestAnInterruptEndsTheWaitForASecret(t *testing.T) {
 	}
 	require.Empty(t, r.secrets("notes"))
 }
+
+func TestTheHourlyPurgeDeletesTheSecretsThatARotationEnded(t *testing.T) {
+	t.Parallel()
+	srv := newLoginServer(t)
+	ctx := context.Background()
+	src, err := srv.store.AddSource(ctx, "notes", time.Now())
+	require.NoError(t, err)
+	old := time.Now().Add(-48 * time.Hour)
+	for _, name := range []string{"a", "b"} {
+		require.NoError(t, srv.store.SetSourceSecret(ctx, src.ID, faucet.SealedSourceSecret{PublicKey: []byte("key"), Sealed: []byte(name)}, old, replacedSecretLife))
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/cron/purge", nil)
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer "+loginCronSecret)
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	left, err := srv.store.SourceSecrets(ctx, src.ID, old)
+	require.NoError(t, err)
+	require.Len(t, left, 1)
+	require.Equal(t, []byte("b"), left[0].Sealed)
+}

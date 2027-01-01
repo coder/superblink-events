@@ -46,6 +46,7 @@ func RunSources(t *testing.T, newStore func(t *testing.T) SourceStore) {
 		{"DenySourceReaderEndsTheUsersSubscriptionsUnderAnyLogin", denySourceReaderEndsTheUsersSubscriptionsUnderAnyLogin},
 		{"AReplacedKeyComesBackOnlyByUse", aReplacedKeyComesBackOnlyByUse},
 		{"ARotatedSecretCountsUntilItsEnd", aRotatedSecretCountsUntilItsEnd},
+		{"PurgeSourceSecretsDeletesTheEndedOnesOfEverySource", purgeSourceSecretsDeletesTheEndedOnesOfEverySource},
 		{"SecretsBelongToOneSourceAndGoWithIt", secretsBelongToOneSourceAndGoWithIt},
 	} {
 		t.Run(st.name, func(t *testing.T) {
@@ -588,4 +589,25 @@ func secretsBelongToOneSourceAndGoWithIt(t *testing.T, s SourceStore) {
 	require.Empty(t, r.secretsAt(src, subscriptionBase))
 	require.ErrorIs(t, s.SetSourceSecret(r.ctx, src.ID, sealedSecret("c"), subscriptionBase, 0), faucet.ErrUnknownSource)
 	require.Empty(t, r.secretsAt(r.add("notes"), subscriptionBase), "a later source of the name starts with none")
+}
+
+func purgeSourceSecretsDeletesTheEndedOnesOfEverySource(t *testing.T, s SourceStore) {
+	r := newSourceRig(t, s)
+	src, other := r.add("notes"), r.add("scans")
+	for _, to := range []faucet.Source{src, other} {
+		require.NoError(t, s.SetSourceSecret(r.ctx, to.ID, sealedSecret("a"), subscriptionBase, time.Hour))
+		require.NoError(t, s.SetSourceSecret(r.ctx, to.ID, sealedSecret("b"), subscriptionBase, time.Hour))
+	}
+	purge := func(after time.Duration) int64 {
+		t.Helper()
+		deleted, err := s.PurgeSourceSecrets(r.ctx, subscriptionBase.Add(after))
+		require.NoError(t, err)
+		return deleted
+	}
+	require.Zero(t, purge(time.Hour-time.Second))
+	require.Equal(t, []string{"b", "a"}, r.secretsAt(src, subscriptionBase))
+	require.Equal(t, int64(2), purge(time.Hour))
+	require.Equal(t, []string{"b"}, r.secretsAt(src, subscriptionBase), "the ended secret is deleted, not only hidden")
+	require.Equal(t, []string{"b"}, r.secretsAt(other, subscriptionBase))
+	require.Zero(t, purge(1000*time.Hour), "a current secret has no end")
 }

@@ -164,6 +164,8 @@ func (s *cronStore) Purge(_ context.Context, before time.Time) (faucet.PurgeResu
 	return faucet.PurgeResult{Deleted: 3, PurgedThrough: 11}, nil
 }
 
+func (*cronStore) PurgeSourceSecrets(context.Context, time.Time) (int64, error) { return 0, nil }
+
 func (*cronStore) DeleteExpiredSubscriptions(context.Context, time.Time) (int64, error) {
 	return 2, nil
 }
@@ -223,7 +225,7 @@ func newCronServer(t *testing.T, opts cronOptions) *cronServer {
 	}
 
 	tokens, login := newMemLogin(t, newMemTokens(), clock, nil, logger)
-	cron := cronRoutes{secret: []byte(opts.secret), svc: svc, retention: retention, delivers: opts.webhook, redeliverer: redeliverer, login: login, clock: clock, logger: logger}
+	cron := cronRoutes{secret: []byte(opts.secret), svc: svc, retention: retention, delivers: opts.webhook, redeliverer: redeliverer, login: login, sources: store, clock: clock, logger: logger}
 	srv := httptest.NewServer(newRouter(svc, tokens, login, cron, logger))
 	t.Cleanup(srv.Close)
 	return &cronServer{Server: srv, store: store, redelivery: redeliveries, hooks: hooks, clock: clock, logs: logs}

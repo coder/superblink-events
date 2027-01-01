@@ -59,8 +59,8 @@ func TestSourceSecretsStoredByAnEarlierBuildOpen(t *testing.T) {
 	const (
 		pinnedPublic = "9c0d9983f11c377d14bc868dda05c686a2c12cffab9eed8de8efc715847bb070"
 		pinnedSealed = "50124a821cd3600a1f366b7fe03f6bd8b0cd9cd4fdde8c844da816621f278f7a50a56eaaa3737023c1e59f9564f81e84" +
-		"b3a3bb4183d2438e67b8cb78902e704f1f239a88da2bedce338e33864becde61c61b84bbb3f28fbc0ed6692006846de7" +
-		"cc71"
+			"b3a3bb4183d2438e67b8cb78902e704f1f239a88da2bedce338e33864becde61c61b84bbb3f28fbc0ed6692006846de7" +
+			"cc71"
 	)
 	key, public := sourceWebhookKey(t, 1)
 	require.Equal(t, pinnedPublic, hex.EncodeToString(public))

@@ -247,6 +247,22 @@ func (s *fakeStore) SourceSecrets(_ context.Context, sourceID int64, now time.Ti
 	return secrets, nil
 }
 
+func (s *fakeStore) PurgeSourceSecrets(_ context.Context, now time.Time) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var deleted int64
+	for _, src := range s.sources {
+		src.secrets = slices.DeleteFunc(src.secrets, func(secret faucet.SourceSecret) bool {
+			ended := !secret.ExpiresAt.IsZero() && !secret.ExpiresAt.After(now)
+			if ended {
+				deleted++
+			}
+			return ended
+		})
+	}
+	return deleted, nil
+}
+
 func TestFakeStoreMeetsTheSourceContract(t *testing.T) {
 	t.Parallel()
 	storetest.RunSources(t, func(*testing.T) storetest.SourceStore { return &fakeStore{} })

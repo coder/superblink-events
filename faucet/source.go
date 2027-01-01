@@ -174,6 +174,9 @@ type SourceStore interface {
 	// SourceSecrets returns the secrets of the source that count at now, the
 	// newest first.
 	SourceSecrets(ctx context.Context, sourceID int64, now time.Time) ([]SourceSecret, error)
+	// PurgeSourceSecrets deletes the secrets of every source that count no
+	// more at now, and returns how many.
+	PurgeSourceSecrets(ctx context.Context, now time.Time) (int64, error)
 }
 
 // SourceAccess decides which webhook sources a caller may read. It answers

@@ -353,6 +353,18 @@ func (q *Queries) PublishSourceKey(ctx context.Context, arg PublishSourceKeyPara
 	return err
 }
 
+const purgeSourceSecrets = `-- name: PurgeSourceSecrets :execrows
+DELETE FROM faucet_source_secrets WHERE expires_at <= $1::timestamptz
+`
+
+func (q *Queries) PurgeSourceSecrets(ctx context.Context, now time.Time) (int64, error) {
+	result, err := q.db.ExecContext(ctx, purgeSourceSecrets, now)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const readsSource = `-- name: ReadsSource :one
 SELECT EXISTS (
   SELECT 1 FROM faucet_source_readers WHERE source_id = $1 AND user_id = $2

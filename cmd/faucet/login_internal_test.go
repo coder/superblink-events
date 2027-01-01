@@ -122,7 +122,7 @@ func newLoginServer(t *testing.T, configure ...func(*loginConfig)) *loginServer 
 	}, store, checks, clock, logger)
 	require.NoError(t, err)
 	cron := cronRoutes{
-		secret: []byte(loginCronSecret), svc: svc, retention: 24 * time.Hour, login: login, clock: clock, logger: logger,
+		secret: []byte(loginCronSecret), svc: svc, retention: 24 * time.Hour, login: login, sources: store, clock: clock, logger: logger,
 		members: cfg.members, memberStore: store,
 	}
 	srv.Config.Handler = newRouter(svc, tokens, login, cron, logger)
