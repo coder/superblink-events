@@ -1,6 +1,7 @@
 package faucet_test
 
 import (
+	"bytes"
 	"context"
 	"slices"
 	"strings"
@@ -181,17 +182,19 @@ func (s *fakeStore) PublishSourceKey(_ context.Context, publicKey []byte, _ time
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.sourceKey = slices.Clone(publicKey)
+	if !slices.ContainsFunc(s.sourceKeys, func(key []byte) bool { return bytes.Equal(key, publicKey) }) {
+		s.sourceKeys = append(s.sourceKeys, slices.Clone(publicKey))
+	}
 	return nil
 }
 
 func (s *fakeStore) SourceKey(context.Context) ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.sourceKey == nil {
+	if len(s.sourceKeys) == 0 {
 		return nil, faucet.ErrNoSourceKey
 	}
-	return slices.Clone(s.sourceKey), nil
+	return slices.Clone(s.sourceKeys[len(s.sourceKeys)-1]), nil
 }
 
 func (s *fakeStore) SetSourceSecret(_ context.Context, sourceID int64, sealed faucet.SealedSourceSecret, now time.Time, keep time.Duration) error {

@@ -306,10 +306,9 @@ func (q *Queries) PrincipalReadsSource(ctx context.Context, arg PrincipalReadsSo
 }
 
 const publishSourceKey = `-- name: PublishSourceKey :exec
-INSERT INTO faucet_source_key (public_key, published_at)
+INSERT INTO faucet_source_keys (public_key, published_at)
 VALUES ($1, $2)
-ON CONFLICT (only_row) DO UPDATE SET public_key = EXCLUDED.public_key, published_at = EXCLUDED.published_at
-WHERE faucet_source_key.public_key <> EXCLUDED.public_key
+ON CONFLICT (public_key) DO NOTHING
 `
 
 type PublishSourceKeyParams struct {
@@ -366,7 +365,7 @@ func (q *Queries) SourceByName(ctx context.Context, name string) (FaucetSource, 
 }
 
 const sourceKey = `-- name: SourceKey :one
-SELECT public_key FROM faucet_source_key
+SELECT public_key FROM faucet_source_keys ORDER BY id DESC LIMIT 1
 `
 
 func (q *Queries) SourceKey(ctx context.Context) ([]byte, error) {

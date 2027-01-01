@@ -66,13 +66,12 @@ WHERE s.source_id = sqlc.arg(source_id)::bigint AND s.source_id > 0
   );
 
 -- name: PublishSourceKey :exec
-INSERT INTO faucet_source_key (public_key, published_at)
+INSERT INTO faucet_source_keys (public_key, published_at)
 VALUES (sqlc.arg(public_key), sqlc.arg(published_at))
-ON CONFLICT (only_row) DO UPDATE SET public_key = EXCLUDED.public_key, published_at = EXCLUDED.published_at
-WHERE faucet_source_key.public_key <> EXCLUDED.public_key;
+ON CONFLICT (public_key) DO NOTHING;
 
 -- name: SourceKey :one
-SELECT public_key FROM faucet_source_key;
+SELECT public_key FROM faucet_source_keys ORDER BY id DESC LIMIT 1;
 
 -- name: EndSourceSecret :exec
 UPDATE faucet_source_secrets SET expires_at = sqlc.arg(expires_at)::timestamptz

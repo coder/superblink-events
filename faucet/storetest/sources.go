@@ -44,7 +44,7 @@ func RunSources(t *testing.T, newStore func(t *testing.T) SourceStore) {
 		{"RemoveSourceEndsItsEventsAndSubscriptionsAndNoOthers", removeSourceEndsItsEventsAndSubscriptionsAndNoOthers},
 		{"ASubscriptionOfASourceNeedsAReaderOrAService", aSubscriptionOfASourceNeedsAReaderOrAService},
 		{"DenySourceReaderEndsTheUsersSubscriptionsUnderAnyLogin", denySourceReaderEndsTheUsersSubscriptionsUnderAnyLogin},
-		{"TheSourceKeyIsTheOneThatWasPublishedLast", theSourceKeyIsTheOneThatWasPublishedLast},
+		{"AKeyThatWasReplacedDoesNotComeBack", aKeyThatWasReplacedDoesNotComeBack},
 		{"ARotatedSecretCountsUntilItsEnd", aRotatedSecretCountsUntilItsEnd},
 		{"SecretsBelongToOneSourceAndGoWithIt", secretsBelongToOneSourceAndGoWithIt},
 	} {
@@ -499,16 +499,18 @@ func denySourceReaderEndsTheUsersSubscriptionsUnderAnyLogin(t *testing.T, s Sour
 	require.ElementsMatch(t, []string{"hubot", "svc:ci", "octocat-2"}, r.live(), "the other source keeps its reader")
 }
 
-func theSourceKeyIsTheOneThatWasPublishedLast(t *testing.T, s SourceStore) {
+func aKeyThatWasReplacedDoesNotComeBack(t *testing.T, s SourceStore) {
 	ctx := context.Background()
 	_, err := s.SourceKey(ctx)
 	require.ErrorIs(t, err, faucet.ErrNoSourceKey)
 	require.Error(t, s.PublishSourceKey(ctx, nil, subscriptionBase))
-	for _, key := range []string{"first", "first", "second"} {
-		require.NoError(t, s.PublishSourceKey(ctx, []byte(key), subscriptionBase))
+	for _, step := range []struct{ publish, want string }{
+		{"first", "first"}, {"first", "first"}, {"second", "second"}, {"first", "second"}, {"third", "third"},
+	} {
+		require.NoError(t, s.PublishSourceKey(ctx, []byte(step.publish), subscriptionBase))
 		got, err := s.SourceKey(ctx)
 		require.NoError(t, err)
-		require.Equal(t, []byte(key), got)
+		require.Equal(t, step.want, string(got))
 	}
 }
 

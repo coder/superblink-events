@@ -128,7 +128,7 @@ Rows sealed under the old key can't be opened. Each subscription's deliveries en
 
 `webhook-id` is an HMAC under the key, so after the change a replay of an event that a receiver already has, such as a subscribe after a lapse that sends an old cursor, arrives with a new ID, and a receiver that deduplicates on the ID gets it twice. Warn receivers to expect those duplicates once.
 
-The server can't open the signing secrets of [webhook sources](webhook-sources.md) under the new key either. Start the server with it first, then set each secret again with `faucet sources rotate <name> -now`. `faucet sources list` shows which ones are unreadable.
+The server can't open the signing secrets of [webhook sources](webhook-sources.md) under the new key either. Start the server with it first, then set each secret again with `faucet sources rotate <name> -now`. `faucet sources list` shows which ones are unreadable. An older deployment that starts later doesn't bring its key back. For the same reason you can't return to a key that you used before, so always generate a new one. A server whose key isn't the newest logs a warning at start.
 
 ### Rotating `FAUCET_TOKEN_KEY`
 

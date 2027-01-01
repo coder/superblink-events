@@ -114,6 +114,9 @@ func IsServiceLogin(login string) bool { return strings.HasPrefix(login, service
 type RemovedSource struct {
 	Events        int64
 	Subscriptions int64
+	// EventsLeft is true with an error that came after the source was gone
+	// and before its events were.
+	EventsLeft bool
 }
 
 // SourceStore keeps the webhook sources and who may read them.
@@ -152,10 +155,13 @@ type SourceStore interface {
 	SourceReaders(ctx context.Context, sourceID int64) ([]SourceReader, error)
 	// ReadsSource reports whether the user is a reader of the source now.
 	ReadsSource(ctx context.Context, sourceID, userID int64) (bool, error)
-	// PublishSourceKey keeps publicKey, the SourcePublicKey of the server, in
-	// place of an earlier one. It touches no secret that was sealed to that.
+	// PublishSourceKey makes publicKey, the SourcePublicKey of a server, the
+	// one that SourceKey returns, unless it was published before. So an old
+	// deployment that starts again does not bring back the key that a newer
+	// one replaced.
 	PublishSourceKey(ctx context.Context, publicKey []byte, now time.Time) error
-	// SourceKey returns the published key, or ErrNoSourceKey.
+	// SourceKey returns the key that was first published last, or
+	// ErrNoSourceKey.
 	SourceKey(ctx context.Context) ([]byte, error)
 	// SetSourceSecret makes sealed the current secret of the source. The one
 	// that it replaces counts until now plus keep, and those that an earlier

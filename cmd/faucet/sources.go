@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"flag"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"golang.org/x/term"
 	"golang.org/x/xerrors"
 
+	"cdr.dev/slog/v3"
 	"github.com/coder/superblink-events/faucet"
 )
 
@@ -168,10 +170,11 @@ func (c sourcesCommand) rotate(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	old, err := c.store.SourceSecrets(ctx, src.ID, c.now)
+	secrets, err := c.store.SourceSecrets(ctx, src.ID, c.now)
 	if err != nil {
 		return err
 	}
+	old := readable(secrets, key)
 	secret, err := c.readSecret(ctx, "New signing secret (whsec_...): ")
 	switch {
 	case err != nil:
@@ -188,9 +191,9 @@ func (c sourcesCommand) rotate(ctx context.Context, args []string) error {
 	}
 	before := ""
 	switch {
-	case len(old) > 0 && *atOnce:
+	case old > 0 && *atOnce:
 		before = " The one before it works no longer."
-	case len(old) > 0:
+	case old > 0:
 		before = fmt.Sprintf(" The one before it works until %s.", c.now.Add(keep).UTC().Format(time.RFC3339))
 	}
 	_, err = fmt.Fprintf(c.stdout, "%s has a new secret.%s\n", src.Name, before)
@@ -208,6 +211,16 @@ func (c sourcesCommand) remove(ctx context.Context, args []string) error {
 		if *id <= 0 || flags.NArg() != 0 {
 			return xerrors.New(sourcesUsage)
 		}
+		// A mistyped ID must not delete a source that is in use.
+		sources, err := c.store.Sources(ctx)
+		if err != nil {
+			return err
+		}
+		for _, live := range sources {
+			if live.ID == *id {
+				return xerrors.Errorf("source %d is %s, which was not removed: to remove it, run faucet sources remove %s", live.ID, live.Name, live.Name)
+			}
+		}
 		src.ID = *id
 	} else {
 		var err error
@@ -222,8 +235,10 @@ func (c sourcesCommand) remove(ctx context.Context, args []string) error {
 	switch {
 	case xerrors.Is(err, faucet.ErrUnknownSource):
 		return xerrors.Errorf("there is no source %d, and no event of it is left", src.ID)
+	case removed.EventsLeft:
+		return xerrors.Errorf("finish the removal with faucet sources remove -id %d: %w", src.ID, err)
 	case err != nil:
-		return xerrors.Errorf("the removal did not finish, so run faucet sources remove -id %d: %w", src.ID, err)
+		return xerrors.Errorf("%s is not removed: %w", src.Name, err)
 	}
 	_, err = fmt.Fprintf(c.stdout, "Source %d is removed with %d events and %d subscriptions.\n", src.ID, removed.Events, removed.Subscriptions)
 	return err
@@ -330,10 +345,22 @@ func secretState(secrets []faucet.SourceSecret, key []byte) string {
 		return "none"
 	case !secrets[0].SealedTo(key):
 		return "unreadable, rotate it"
-	case len(secrets) > 1:
-		return "yes, and " + strconv.Itoa(len(secrets)-1) + " before it"
+	}
+	if old := readable(secrets[1:], key); old > 0 {
+		return "yes, and " + strconv.Itoa(old) + " before it"
 	}
 	return "yes"
+}
+
+// readable counts the secrets that the server with key can open.
+func readable(secrets []faucet.SourceSecret, key []byte) int {
+	n := 0
+	for _, s := range secrets {
+		if s.SealedTo(key) {
+			n++
+		}
+	}
+	return n
 }
 
 func readerName(r faucet.SourceReader) string {
@@ -441,13 +468,33 @@ func (c sourcesCommand) readSecret(ctx context.Context, prompt string) (string, 
 }
 
 // publishSourceKey gives the operator's commands the key that they seal the
-// secrets of sources to.
-func publishSourceKey(ctx context.Context, key faucet.WebhookKey, store faucet.SourceStore, now time.Time) error {
+// secrets of sources to. A server whose key was replaced by a newer one
+// serves on and says so, because it cannot open the secrets set since.
+func publishSourceKey(ctx context.Context, key faucet.WebhookKey, store faucet.SourceStore, now time.Time, logger slog.Logger) error {
 	public, err := key.SourcePublicKey()
 	if err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, dbSetupTimeout)
 	defer cancel()
-	return store.PublishSourceKey(ctx, public, now)
+	before, err := store.SourceKey(ctx)
+	switch {
+	case err != nil && !xerrors.Is(err, faucet.ErrNoSourceKey):
+		return err
+	case bytes.Equal(before, public):
+		return nil
+	}
+	if err := store.PublishSourceKey(ctx, public, now); err != nil {
+		return err
+	}
+	current, err := store.SourceKey(ctx)
+	switch {
+	case err != nil:
+		return err
+	case !bytes.Equal(current, public):
+		logger.Warn(ctx, "a server with a newer "+envWebhookKey+" has started, so this one cannot open the secrets of webhook sources that were set since")
+	case before != nil:
+		logger.Info(ctx, envWebhookKey+" changed: set the secret of every webhook source again with faucet sources rotate")
+	}
+	return nil
 }

@@ -149,6 +149,7 @@ func (s *Store) RemoveSource(ctx context.Context, id int64) (removed faucet.Remo
 	removed.Events, err = s.deleteSourceEvents(ctx, id)
 	switch {
 	case err != nil:
+		removed.EventsLeft = true
 		return removed, xerrors.Errorf("the source is gone, but events of it can be left; remove source %d again to delete them: %w", id, err)
 	case gone && removed.Events == 0:
 		return faucet.RemovedSource{}, faucet.ErrUnknownSource

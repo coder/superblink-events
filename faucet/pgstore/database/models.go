@@ -247,7 +247,7 @@ type FaucetSource struct {
 }
 
 type FaucetSourceKey struct {
-	OnlyRow     bool
+	ID          int64
 	PublicKey   []byte
 	PublishedAt time.Time
 }

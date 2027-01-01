@@ -13,6 +13,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"cdr.dev/slog/v3"
+	"cdr.dev/slog/v3/sloggers/sloghuman"
+	"github.com/coder/superblink-events/cmd/faucet/internal/dbconn"
 	"github.com/coder/superblink-events/faucet"
 	"github.com/coder/superblink-events/faucet/pgstore"
 )
@@ -24,6 +27,8 @@ type sourcesRig struct {
 	getenv func(string) string
 	store  *pgstore.Store
 	key    faucet.WebhookKey
+	// log is what the last start logged.
+	log bytes.Buffer
 	// users are GitHub's answers by lower-case login.
 	users map[string]string
 }
@@ -61,7 +66,8 @@ func (r *sourcesRig) start(b byte) {
 	r.t.Helper()
 	key, err := faucet.NewWebhookKey(bytes.Repeat([]byte{b}, 32))
 	require.NoError(r.t, err)
-	require.NoError(r.t, publishSourceKey(context.Background(), key, r.store, time.Now()))
+	r.log.Reset()
+	require.NoError(r.t, publishSourceKey(context.Background(), key, r.store, time.Now(), slog.Make(sloghuman.Sink(&r.log))))
 	r.key = key
 }
 
@@ -160,11 +166,59 @@ func TestTheSourcesCommandNeedsAServerThatCanOpenTheSecret(t *testing.T) {
 	require.Empty(t, sources)
 
 	r.start(1)
+	require.Empty(t, r.log.String())
 	r.mustRun(testSourceSecret(1), "add", "notes")
 	r.start(2)
+	require.Contains(t, r.log.String(), "FAUCET_WEBHOOK_KEY changed")
 	require.Contains(t, r.mustRun("", "list"), "unreadable, rotate it")
-	r.mustRun(testSourceSecret(1), "rotate", "notes", "-now")
+	require.Equal(t, "notes has a new secret.\n", r.mustRun(testSourceSecret(2), "rotate", "notes"), "the one before it does not work")
+	require.Regexp(t, `\syes\s+-\s`, r.mustRun("", "list"))
+	r.mustRun(testSourceSecret(2), "rotate", "notes", "-now")
+	require.Equal(t, []string{testSourceSecret(2)}, r.secrets("notes"))
+}
+
+// On Vercel, an old production deployment keeps the key that it was built
+// with and can start at any time.
+func TestAnOldDeploymentDoesNotBringItsKeyBack(t *testing.T) {
+	t.Parallel()
+	r := newSourcesRig(t)
+	r.start(1)
+	r.start(2)
+	current := r.key
+	r.start(1)
+	require.Contains(t, r.log.String(), "a server with a newer FAUCET_WEBHOOK_KEY has started")
+	r.key = current
+	r.mustRun(testSourceSecret(1), "add", "notes")
 	require.Equal(t, []string{testSourceSecret(1)}, r.secrets("notes"))
+	require.Regexp(t, `\syes\s+-\s`, r.mustRun("", "list"))
+}
+
+func TestRemoveByIDOnlyFinishesARemoval(t *testing.T) {
+	t.Parallel()
+	r := newSourcesRig(t)
+	r.start(1)
+	r.mustRun(testSourceSecret(1), "add", "notes")
+	_, _, err := r.run("", "remove", "-id", "1")
+	require.ErrorContains(t, err, "run faucet sources remove notes")
+	require.Equal(t, []string{testSourceSecret(1)}, r.secrets("notes"))
+
+	ctx := context.Background()
+	stored, _, err := r.store.InsertEvent(ctx, faucet.Event{Source: "notes", SourceID: 1, DeliveryID: "m1", Type: "notes", Data: []byte(`{}`)})
+	require.NoError(t, err)
+	db, err := dbconn.Open(r.getenv(envDatabaseURL))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	slow, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer func() { _ = slow.Rollback() }()
+	_, err = slow.ExecContext(ctx, `SELECT 1 FROM faucet_events WHERE id = $1 FOR UPDATE`, stored.ID)
+	require.NoError(t, err)
+	bounded, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	err = runSources(bounded, []string{"remove", "notes"}, r.getenv, strings.NewReader(""), io.Discard, io.Discard)
+	require.ErrorContains(t, err, "faucet sources remove -id 1")
+	require.NoError(t, slow.Rollback())
+	require.Equal(t, "Source 1 is removed with 1 events and 0 subscriptions.\n", r.mustRun("", "remove", "-id", "1"))
 }
 
 func TestTheSourcesCommandAllowsAndDeniesGitHubUsers(t *testing.T) {

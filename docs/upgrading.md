@@ -7,7 +7,7 @@ The server applies every schema change at start (on Vercel, in production only, 
 `faucet sources` adds and manages [webhook sources](webhook-sources.md). Nothing receives or serves them yet, and settings, routes and answers do not change.
 
 - **The migration** `000028_source_secrets` makes two new tables and waits for no request. An instance of the build before that starts after it can't (`no migration found for version 28`).
-- **At start, a server with `FAUCET_WEBHOOK_KEY`** writes the public key for the secrets of sources to the database. Servers that share a database must share the key, or the last one to start decides which of them can read a new secret.
+- **At start, a server with `FAUCET_WEBHOOK_KEY`** writes the public key for the secrets of sources to the database, and a Vercel preview doesn't. Servers that share a database must share `FAUCET_WEBHOOK_KEY`: the newest key counts, and a server with an older one can't read the secrets set since.
 - **A rollback** past the migration must also apply its down file (see [deploy.md](deploy.md#rolling-back)), which deletes the secrets of every source.
 - **A host that embeds Superblink Events:** `faucet.SourceStore` has four new methods, for the key and the secrets, and `storetest.RunSources` checks them.
 

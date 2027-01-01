@@ -1,9 +1,11 @@
--- The public half of the key pair that the server derives from
+-- The public halves of the key pairs that servers derived from their
 -- FAUCET_WEBHOOK_KEY. The operator's commands seal the secrets of sources to
--- it, so they need no key that opens one.
-CREATE TABLE faucet_source_key (
-  only_row     boolean PRIMARY KEY DEFAULT true CHECK (only_row),
-  public_key   bytea NOT NULL CHECK (octet_length(public_key) > 0),
+-- the one with the highest ID, so they need no key that opens one. The keys
+-- before it stay, so that an old deployment that starts again cannot bring
+-- its key back.
+CREATE TABLE faucet_source_keys (
+  id           bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  public_key   bytea NOT NULL UNIQUE CHECK (octet_length(public_key) > 0),
   published_at timestamptz NOT NULL
 );
 

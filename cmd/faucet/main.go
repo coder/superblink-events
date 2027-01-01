@@ -348,8 +348,9 @@ func run() error {
 	if err := migrateSchema(ctx, cfg, db); err != nil {
 		return err
 	}
-	if cfg.webhook != nil {
-		if err := publishSourceKey(ctx, cfg.webhook.Key, store, clock.Now()); err != nil {
+	// A preview that reaches production's database must not publish its key.
+	if cfg.webhook != nil && cfg.deployment.migrates() {
+		if err := publishSourceKey(ctx, cfg.webhook.Key, store, clock.Now(), logger); err != nil {
 			return err
 		}
 	}
