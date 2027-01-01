@@ -187,6 +187,35 @@ func TestTheEdgesOfAnAuthorizationRequestAreTaken(t *testing.T) {
 	}
 }
 
+// Every name that a source can have gets a consent page, so that nobody can
+// find out which sources there are.
+func TestALoginCanBeForTheEndpointOfAnySource(t *testing.T) {
+	t.Parallel()
+	h := newLoginHarness(t, func(d *oauth.ServerDeps) { d.Sources = true })
+	client := h.newClient("agent", nil)
+	authorize := func(resource string) loginAnswer {
+		q := h.request(client)
+		q.Set("resource", resource)
+		return h.newBrowser(t).authorize(q)
+	}
+	page := authorize(h.issuer + "/notes/mcp")
+	require.Equal(t, http.StatusOK, page.status, page.body)
+	require.Contains(t, page.body, "<code>"+h.issuer+"/notes/mcp</code>")
+	require.Contains(t, page.body, "<code>events:read</code>: wait for and read everything that the webhook source notes sends, if an operator lets you read it")
+	require.Contains(t, page.body, "<code>events:subscribe</code>: have Superblink Events send those events")
+	require.NotContains(t, page.body, "repositories")
+	require.Contains(t, authorize(h.resource).body, "the GitHub events (CI results, reviews, comments) of the repositories that you can see")
+
+	for _, resource := range []string{
+		"/notes/mcp", "https://elsewhere.example.com/notes/mcp", h.issuer, h.issuer + "/mcp", h.issuer + "/notes", h.issuer + "/notes/mcp/", h.issuer + "//notes/mcp",
+		h.issuer + "/notes/mcp?a=b", h.issuer + "/Notes/mcp", h.issuer + "/a/b/mcp", h.issuer + "/webhook/mcp", h.issuer + "/all/mcp", h.issuer + "/%6eotes/mcp",
+	} {
+		page := authorize(resource)
+		require.Equal(t, http.StatusBadRequest, page.status, resource)
+		require.Contains(t, page.body, "resource must be an endpoint of this Superblink Events server: "+h.resource+", "+h.issuer+"/&lt;webhook source&gt;/mcp", resource)
+	}
+}
+
 func TestTheConsentPageSaysWhoAsksForWhatAndWhereTheBrowserReturns(t *testing.T) {
 	t.Parallel()
 	h := newLoginHarness(t)

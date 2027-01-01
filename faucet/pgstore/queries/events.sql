@@ -52,7 +52,7 @@ WITH mark AS (
   SELECT GREATEST(COALESCE(MAX(id), 0), (SELECT purged_through FROM mark))::bigint AS max_id
   FROM faucet_events
 ), page AS (
-  SELECT e.* FROM faucet_events e
+  SELECT e.id FROM faucet_events e
   WHERE (
       (sqlc.arg(target_kind)::text = 'repo' AND e.repo_id = sqlc.arg(repo_id)::bigint)
       OR (sqlc.arg(target_kind)::text = 'owner' AND e.owner_id = sqlc.arg(owner_id)::bigint AND e.owner_id > 0)
@@ -78,9 +78,7 @@ WITH mark AS (
 SELECT
   head.max_id AS head,
   (SELECT purged_through FROM mark)::bigint AS purged_through,
-  page.id, page.source, page.delivery_id, page.type, page.repo_id, page.owner_id, page.repo_name, page.prs, page.head_sha,
-  COALESCE(page.data, 'null'::jsonb)::jsonb AS data,
-  page.received_at, page.repo_seq, page.owner_seq, page.source_id, page.source_seq, page.all_offset
+  page.id
 FROM head LEFT JOIN page ON true
 ORDER BY page.id;
 

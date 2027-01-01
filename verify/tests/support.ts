@@ -171,8 +171,9 @@ export interface McpReply<R = Record<string, unknown>> extends Reply {
   error: McpError | null;
 }
 
-// McpPath is a path of the GitHub events MCP endpoint. /mcp is its alias for one release.
-export type McpPath = '/github/mcp' | '/mcp';
+// McpPath is a path of an MCP endpoint: the one of GitHub's events, /mcp, which is its alias for one release, or the one of a
+// webhook source.
+export type McpPath = '/github/mcp' | '/mcp' | `/${string}/mcp`;
 
 export interface McpOptions {
   // path defaults to /github/mcp.
@@ -417,7 +418,7 @@ export class Faucet {
   }
 
   async #loginService(path: McpPath): Promise<Minted> {
-    if (path !== '/github/mcp') throw new Error(`a service has tokens for /github/mcp only, because ${path} takes no new client: call as('person')`);
+    if (path !== '/github/mcp') throw new Error(`a service has tokens for /github/mcp only, so make a client for ${path}, or call as('person')`);
     const id = SERVICE_CLIENTS[this.#principal as 'service' | 'other'];
     const secret = await this.#clientSecret(id);
     const reply = await this.request('/oauth/token', {
@@ -867,7 +868,7 @@ export class Faucet {
   // sources runs `faucet sources` with args, with secret on its standard input, as an operator does who has the public URL
   // and not the webhook key.
   async sources(args: string[], secret = ''): Promise<{ code: number; stdout: string; stderr: string }> {
-    return this.#operate('sources', args, { FAUCET_PUBLIC_URL: this.baseUrl }, secret);
+    return this.#operate('sources', args, { FAUCET_PUBLIC_URL: this.baseUrl, FAUCET_GITHUB_API_URL: this.#state.cron.stubUrl }, secret);
   }
 
   async #operate(command: string, args: string[], extra: Record<string, string>, stdin = ''): Promise<{ code: number; stdout: string; stderr: string }> {

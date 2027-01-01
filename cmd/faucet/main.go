@@ -371,6 +371,7 @@ func run() error {
 type loginStore interface {
 	oauth.Store
 	oauth.Repositories
+	oauth.SourceReaders
 }
 
 // access is how the server checks what a caller may read.
@@ -378,6 +379,8 @@ type access struct {
 	authorizer faucet.Authorizer
 	// grants checks the owner and all targets of services.
 	grants faucet.ServiceGrants
+	// sources checks the webhook sources of services and of users.
+	sources faucet.SourceAccess
 }
 
 // newLogin returns the bearer check, the login server and the access checks
@@ -389,6 +392,10 @@ type access struct {
 // again.
 func newLogin(publicURL *url.URL, browser *oauth.BrowserLogin, store loginStore, repos oauth.RepoChecker, clock quartz.Clock, logger slog.Logger) (bearers, *oauth.Server, access, error) {
 	services, err := oauth.NewServiceAccess(store, store)
+	if err != nil {
+		return bearers{}, nil, access{}, err
+	}
+	sources, err := oauth.NewSourceAccess(store, store)
 	if err != nil {
 		return bearers{}, nil, access{}, err
 	}
@@ -415,13 +422,13 @@ func newLogin(publicURL *url.URL, browser *oauth.BrowserLogin, store loginStore,
 		resources[i] = tokens.resource(path)
 	}
 	login, err := oauth.NewServer(oauth.ServerDeps{
-		Store: store, Clock: clock, Logger: logger, Issuer: publicURL.String(), Resources: resources, Login: browser, Repos: repos,
+		Store: store, Clock: clock, Logger: logger, Issuer: publicURL.String(), Resources: resources, Sources: true, Login: browser, Repos: repos,
 		WorkloadKeys: faucet.HTTPClientOptions{AllowInsecureLoopback: allowInsecureLoopback},
 	})
 	if err != nil {
 		return bearers{}, nil, access{}, xerrors.Errorf("create the login server: %w", err)
 	}
-	return tokens, login, access{authorizer: authorizer, grants: services}, nil
+	return tokens, login, access{authorizer: authorizer, grants: services, sources: sources}, nil
 }
 
 // kindAuthorizer sends the check of a service to the Authorizer of services,
@@ -460,6 +467,7 @@ func newServices(cfg config, store *pgstore.Store, checks access, clock quartz.C
 		Logger:        logger,
 		Authorizer:    checks.authorizer,
 		ServiceGrants: checks.grants,
+		SourceAccess:  checks.sources,
 		MemberOrg:     cfg.memberOrg,
 		PrincipalFrom: principalFrom,
 		Clock:         clock,
@@ -561,13 +569,16 @@ var mcpPaths = []string{"/github/mcp", "/mcp"}
 // newRouter serves faucet. login is faucet's own authorization server, and
 // tokens has faucet's origin. Each MCP path serves its protected resource
 // metadata and names it in every 401. sources takes the webhooks of every
-// sender but GitHub.
+// sender but GitHub. Every name that a webhook source can have gets the same
+// answers on its MCP path without a token, whether or not there is such a
+// source.
 func newRouter(svc *faucet.Service, sources http.Handler, tokens bearers, login *oauth.Server, cron cronRoutes, logger slog.Logger) http.Handler {
 	r := chi.NewRouter()
 	cron.mount(r)
 	r.Method(http.MethodPost, "/webhook/github", svc.WebhookHandler())
 	r.Method(http.MethodPost, "/webhook/{source}", sources)
-	githubMCP := newMCPHandler(svc)
+	githubMCP := newGitHubMCPHandler(svc)
+	sourceMCP := newSourceMCPHandler(svc)
 	// A faucet token is valid only on the resource it was issued for, so
 	// each path checks tokens for its own.
 	mcpEndpoint := func(path string) http.Handler {
@@ -577,6 +588,12 @@ func newRouter(svc *faucet.Service, sources http.Handler, tokens bearers, login 
 	r.Handle("/mcp", mcpEndpoint("/mcp"))
 	r.Handle("/.well-known/oauth-protected-resource/github/mcp", protectedResource(tokens, "/github/mcp"))
 	r.Handle("/.well-known/oauth-protected-resource/mcp", protectedResource(tokens, "/mcp"))
+	r.Handle("/{source}/mcp", perSource(func(path string) http.Handler {
+		return longResponse(requireBearer(tokens, path, logger, sourceMCP))
+	}))
+	r.Handle("/.well-known/oauth-protected-resource/{source}/mcp", perSource(func(path string) http.Handler {
+		return protectedResource(tokens, path)
+	}))
 	r.Handle("/.well-known/oauth-authorization-server", login.MetadataHandler())
 	r.Handle("/oauth/authorize", login.AuthorizeHandler())
 	r.Handle("/oauth/github/callback", login.GitHubCallbackHandler())
@@ -586,6 +603,19 @@ func newRouter(svc *faucet.Service, sources http.Handler, tokens bearers, login 
 		_, _ = io.WriteString(w, "ok\n")
 	})
 	return r
+}
+
+// perSource serves each request with the handler of the MCP path of the source
+// that the route names.
+func perSource(handler func(path string) http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		name := chi.URLParam(r, "source")
+		if faucet.ValidateSourceName(name) != nil {
+			http.NotFound(w, r)
+			return
+		}
+		handler(faucet.SourceMCPPath(name)).ServeHTTP(w, r)
+	})
 }
 
 // within runs next with a request context that ends after d.

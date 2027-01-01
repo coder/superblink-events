@@ -1,6 +1,6 @@
 # Browser login
 
-A coding agent can connect to `https://<your host>/github/mcp` with no token. Superblink Events answers 401, the agent opens a browser, and its user logs in to GitHub through Superblink Events. Nobody makes a GitHub token by hand.
+A coding agent can connect to `https://<your host>/github/mcp` with no token. Superblink Events answers 401, the agent opens a browser, and its user logs in to GitHub through Superblink Events. Nobody makes a GitHub token by hand. The endpoint of a [webhook source](webhook-sources.md#read-a-source), `https://<your host>/{source}/mcp`, works the same way, and there an operator decides who may read it, not GitHub.
 
 For this way in, Superblink Events keeps the user's GitHub App token. It seals the token under `FAUCET_TOKEN_KEY` and gives the agent only Superblink Events' own tokens, an access token for 15 minutes and a refresh token. The [security model](security.md#three-kinds-of-caller) compares this with a service and a workload. It is the only way in for a person: Superblink Events refuses a GitHub token that a caller sends as its bearer token (see [upgrading.md](upgrading.md#github-tokens-are-refused)).
 

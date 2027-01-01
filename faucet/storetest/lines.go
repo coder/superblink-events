@@ -177,10 +177,10 @@ func startSubscriptionReadsTheEventsAboveTheCursorOnTheTargetsLine(t *testing.T,
 		start := r.start(faucet.StartQuery{Target: repo, Cursor: &p})
 		require.Equal(t, p, start.Position)
 		require.False(t, start.Truncated)
-		got := r.scan(repo, start.After).Events
+		got := r.scan(repo, start.After).EventIDs
 		require.Len(t, got, len(own)-int(p), "position %d", p)
-		for i, ev := range got {
-			requireSameEvent(t, own[int(p)+i], ev)
+		for i, id := range got {
+			require.Equal(t, own[int(p)+i].ID, id)
 		}
 	}
 	head := own[2].RepoPosition
@@ -189,7 +189,7 @@ func startSubscriptionReadsTheEventsAboveTheCursorOnTheTargetsLine(t *testing.T,
 		require.Equal(t, head, start.Position, "position %d: a start above the head is the head", p)
 		require.False(t, start.Truncated, "position %d", p)
 		page := r.scan(faucet.AllTarget(), start.After)
-		require.Empty(t, page.Events, "position %d: a start at the head reads past every event", p)
+		require.Empty(t, page.EventIDs, "position %d: a start at the head reads past every event", p)
 		require.Equal(t, start.After, page.Next)
 	}
 	now := r.start(faucet.StartQuery{Target: repo, Since: time.Now().Add(time.Hour)})
@@ -197,7 +197,7 @@ func startSubscriptionReadsTheEventsAboveTheCursorOnTheTargetsLine(t *testing.T,
 	require.False(t, now.Truncated)
 	between := r.start(faucet.StartQuery{Target: repo, Since: own[1].ReceivedAt})
 	require.Equal(t, own[0].RepoPosition, between.Position, "the newest position received before Since")
-	require.Len(t, r.scan(repo, between.After).Events, 2)
+	require.Len(t, r.scan(repo, between.After).EventIDs, 2)
 }
 
 // startSubscriptionMovesACursorBelowTheFloorUpAsTruncated: the floor is the
@@ -222,7 +222,7 @@ func startSubscriptionMovesACursorBelowTheFloorUpAsTruncated(t *testing.T, s fau
 	require.True(t, below.Truncated, "and reports that the target lost events above the cursor")
 	page := r.scan(repo, below.After)
 	require.GreaterOrEqual(t, below.After, page.PurgedThrough)
-	require.Len(t, page.Events, 3)
+	require.Len(t, page.EventIDs, 3)
 
 	at := r.start(faucet.StartQuery{Target: repo, Cursor: &mark})
 	require.Equal(t, faucet.Start{Position: mark, After: below.After}, at, "a cursor at the mark lost nothing")
@@ -230,7 +230,7 @@ func startSubscriptionMovesACursorBelowTheFloorUpAsTruncated(t *testing.T, s fau
 	floor := r.start(faucet.StartQuery{Target: repo, Cursor: &mark, Since: own[2].ReceivedAt})
 	require.Equal(t, own[1].RepoPosition, floor.Position, "a cursor below the position at Since starts there")
 	require.True(t, floor.Truncated)
-	require.Len(t, r.scan(repo, floor.After).Events, 2)
+	require.Len(t, r.scan(repo, floor.After).EventIDs, 2)
 
 	above := own[2].RepoPosition
 	kept := r.start(faucet.StartQuery{Target: repo, Cursor: &above, Since: own[2].ReceivedAt})

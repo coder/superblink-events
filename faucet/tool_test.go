@@ -694,7 +694,7 @@ func TestWaitDeniesWhenTheAuthorizerFails(t *testing.T) {
 		err  error
 		want string
 	}{
-		"github down":    {xerrors.New("dial tcp 10.1.2.3: connection refused"), "could not verify repository access"},
+		"github down":    {xerrors.New("dial tcp 10.1.2.3: connection refused"), "could not verify access"},
 		"token rejected": {faucet.ErrInvalidToken, "rejected the token"},
 	} {
 		h := newWaitHarness(t)
@@ -714,7 +714,7 @@ func TestWaitDeniesAnAuthorizerThatReturnsNoRepoID(t *testing.T) {
 	h := newWaitHarness(t)
 	h.authz.repos = map[string]int64{testRepo: 0}
 	msg := h.call(args("repo", testRepo, "types", allTypes, "cursor", "v2.0")).failure(t)
-	require.Contains(t, msg, "could not verify repository access")
+	require.Contains(t, msg, "could not verify access")
 	require.Empty(t, h.store.pollQueries())
 }
 
@@ -782,7 +782,7 @@ func TestWaitWithTheRealAuthorizer(t *testing.T) {
 	h.requireNoLeak(denials...)
 
 	msg := h.call(args("repo", "octo/broken", "types", allTypes, "cursor", "v2.0")).failure(t)
-	require.Contains(t, msg, "could not verify repository access")
+	require.Contains(t, msg, "could not verify access")
 	h.requireNoLeak(msg)
 	require.Len(t, h.store.pollQueries(), 1, "only the allowed call read events")
 }
@@ -901,7 +901,7 @@ func TestAnAccessDenialIsLoggedOnOneLine(t *testing.T) {
 	failing := newWaitHarness(t)
 	failing.authz.err = xerrors.New("GitHub took too long")
 	failing.call(args("repo", testRepo, "types", allTypes, "cursor", "v2.0")).failure(t)
-	lines = logLines(failing.logs.String(), "could not verify repository access")
+	lines = logLines(failing.logs.String(), "could not verify access")
 	require.Len(t, lines, 1)
 	require.Contains(t, lines[0], "[warn]")
 }

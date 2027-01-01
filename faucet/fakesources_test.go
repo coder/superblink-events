@@ -3,6 +3,8 @@ package faucet_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -20,29 +22,29 @@ type fakeSource struct {
 	secrets []faucet.SourceSecret
 }
 
-// Login records the login that a user's browser login gave.
-func (s *fakeStore) Login(_ context.Context, userID int64, login string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.logins == nil {
-		s.logins = map[int64]string{}
-	}
-	s.logins[userID] = login
-	return nil
-}
+// Login does nothing: the fake finds a reader by the connection, whose ID
+// names the user.
+func (*fakeStore) Login(context.Context, int64, string) error { return nil }
 
-// mayReadSourceLocked reports whether the source exists and principal is a
-// service or the login of one of its readers.
-func (s *fakeStore) mayReadSourceLocked(id int64, principal string) bool {
+// mayReadSourceLocked reports whether the source exists and sub is a
+// service's or of the connection of one of its readers.
+func (s *fakeStore) mayReadSourceLocked(id int64, sub faucet.Subscription) bool {
 	src := s.sources[id]
 	if src == nil {
 		return false
 	}
-	if faucet.IsServiceLogin(principal) {
-		return true
+	var arguments struct {
+		ConnectionID string `json:"connection_id"`
 	}
-	for userID := range src.readers {
-		if s.logins[userID] == principal {
+	if err := json.Unmarshal(sub.Arguments, &arguments); err != nil {
+		return false
+	}
+	return faucet.IsServiceLogin(sub.Principal) || src.readBy(arguments.ConnectionID)
+}
+
+func (s *fakeSource) readBy(connectionID string) bool {
+	for userID := range s.readers {
+		if connectionID == fmt.Sprintf("github:%d", userID) {
 			return true
 		}
 	}
@@ -111,11 +113,11 @@ func (s *fakeStore) RemoveSource(_ context.Context, id int64) (faucet.RemovedSou
 }
 
 // dropSourceSubscriptionsLocked deletes the subscriptions of the source whose
-// principal may not read it.
+// subscriber may not read it.
 func (s *fakeStore) dropSourceSubscriptionsLocked(id int64) int64 {
 	var dropped int64
 	for key, sub := range s.subs {
-		if sub.Target.SourceID() == id && !s.mayReadSourceLocked(id, sub.Principal) {
+		if sub.Target.SourceID() == id && !s.mayReadSourceLocked(id, sub) {
 			s.dropSubscriptionLocked(key)
 			dropped++
 		}

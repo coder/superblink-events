@@ -39,13 +39,18 @@ const clientsUsage = `usage:
 
 The commands read DATABASE_URL and Superblink Events' public URL as the server does:
 FAUCET_PUBLIC_URL, or on Vercel production https://$VERCEL_PROJECT_PRODUCTION_URL.
--resource defaults to the public URL and /github/mcp, and must be that
-endpoint when FAUCET_PUBLIC_URL is set.
+-resource defaults to the public URL and the endpoint that the grants are for,
+and must be that endpoint when FAUCET_PUBLIC_URL is set: /<name>/mcp for the
+grant source:<name>, and /github/mcp for every other.
 A grant is repo:<owner>/<name> for one repository, org:<login> for every
 repository of the user or organization that holds the login now, under any
 later login too, or all for every repository. org:<login>#<account ID> is
 taken only when that account holds the login now. The client keeps each org
 grant with the ID of its account, which create and list show.
+source:<name> is for the webhook source of that name, which all does not
+cover. It goes with no other grant, so make one client for each source. The
+client keeps it with the ID of the source, so a later source of the same name
+needs a new grant.
 members:<account ID> permits membership filters for that organization. It
 grants no repository access. Include a separate repository grant.
 Removing any grant ends the client's membership subscriptions and deletes
@@ -64,9 +69,20 @@ document, or from -jwks-file, the issuer's JWK Set, for an issuer that Superblin
 cannot reach. trust refuses a rule that pins too little for its issuer, and
 says what to pin. trusts lists the rules of a client with their IDs.`
 
-// clientEndpoint is the path of the endpoint that new clients are for. /mcp,
-// its old path, takes no new client, because a later release removes it.
+// clientEndpoint is the path of the endpoint that new clients of GitHub's
+// events are for. /mcp, its old path, takes no new client, because a later
+// release removes it.
 const clientEndpoint = "/github/mcp"
+
+// endpointOfGrants returns the path of the endpoint that a client with grants,
+// as oauth.BindGrants returns them, is for.
+func endpointOfGrants(grants []string) (string, error) {
+	source, err := oauth.SourceOfGrants(grants)
+	if err != nil || source == "" {
+		return clientEndpoint, err
+	}
+	return faucet.SourceMCPPath(source), nil
+}
 
 // runClients runs "faucet clients", the operator's commands for the clients
 // of services.
@@ -162,14 +178,10 @@ func (g *grantFlags) Set(v string) error {
 func createClient(ctx context.Context, args []string, store clientStore, publicURL, pinned *url.URL, now time.Time, stdout, stderr io.Writer) error {
 	flags := flag.NewFlagSet("faucet clients create", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	defaultResource := ""
-	if publicURL != nil {
-		defaultResource = publicURL.String() + clientEndpoint
-	}
-	resource := flags.String("resource", defaultResource, "the MCP endpoint that the client's tokens are for, such as https://superblink-events.example.com/github/mcp")
+	resource := flags.String("resource", "", "the MCP endpoint that the client's tokens are for, such as https://superblink-events.example.com/github/mcp; by default the public URL and the endpoint that the grants are for")
 	scopeList := flags.String("scope", strings.Join(scopeNames(faucet.AllScopes()), ","), "the scopes that the client's tokens can hold, comma separated")
 	var grants grantFlags
-	flags.Var(&grants, "grant", "what the client may read: repo:<owner>/<name>, org:<login>, org:<login>#<account ID>, members:<account ID> or all; repeat it for more")
+	flags.Var(&grants, "grant", "what the client may read: repo:<owner>/<name>, org:<login>, org:<login>#<account ID>, members:<account ID>, source:<name> or all; repeat it for more")
 	noSecret := flags.Bool("no-secret", false, "make a client with no secret, for workloads that its trust rules let act as it")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -177,15 +189,22 @@ func createClient(ctx context.Context, args []string, store clientStore, publicU
 	if flags.NArg() != 1 {
 		return xerrors.New("name one client ID, after the flags\n" + clientsUsage)
 	}
-	if err := checkResource(*resource, pinned); err != nil {
-		return err
-	}
 	scopes, err := parseScopes(*scopeList)
 	if err != nil {
 		return err
 	}
 	bound, err := oauth.BindGrants(ctx, store, grants)
 	if err != nil {
+		return err
+	}
+	endpoint, err := endpointOfGrants(bound)
+	if err != nil {
+		return err
+	}
+	if *resource == "" && publicURL != nil {
+		*resource = publicURL.String() + endpoint
+	}
+	if err := checkResource(*resource, endpoint, pinned); err != nil {
 		return err
 	}
 	var c oauth.Client
@@ -214,7 +233,7 @@ func createClient(ctx context.Context, args []string, store clientStore, publicU
 		}
 		next = "Keep the secret now: Superblink Events stores only its hash and cannot show it again."
 	}
-	_, err = fmt.Fprintf(stderr, "The client holds %s. An org grant names the account after its #.\n%s\n", strings.Join(c.Grants, ", "), next)
+	_, err = fmt.Fprintf(stderr, "The client holds %s. An org grant names the account after its #, and a source grant the source.\nIt is for %s.\n%s\n", strings.Join(c.Grants, ", "), c.Resource, next)
 	return err
 }
 
@@ -238,7 +257,7 @@ func updateClient(ctx context.Context, args []string, store clientStore, stdout,
 	flags := commandFlags("update", updateUsage+"\nRemoving any grant ends membership subscriptions and deletes their queued deliveries.\nRemoving events:subscribe deletes all subscriptions and their queued deliveries.", stderr)
 	scopeList := flags.String("scope", "", "the scopes that the client's tokens can hold, comma separated, in place of the ones it holds")
 	var grants grantFlags
-	flags.Var(&grants, "grant", "what the client may read, in place of its grants: repo:<owner>/<name>, org:<login>, org:<login>#<account ID>, members:<account ID> or all; repeat it for more")
+	flags.Var(&grants, "grant", "what the client may read, in place of its grants: repo:<owner>/<name>, org:<login>, org:<login>#<account ID>, members:<account ID>, source:<name> or all; repeat it for more")
 	var id string
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		id, args = args[0], args[1:]
@@ -274,6 +293,9 @@ func updateClient(ctx context.Context, args []string, store clientStore, stdout,
 		if u.Grants, err = oauth.RebindGrants(ctx, store, c.Grants, grants); err != nil {
 			return err
 		}
+		if err := checkEndpoint(c, u.Grants); err != nil {
+			return err
+		}
 	}
 	updated, err := store.UpdateClient(ctx, id, u)
 	if xerrors.Is(err, oauth.ErrUnknownClient) {
@@ -298,20 +320,41 @@ func updateClient(ctx context.Context, args []string, store clientStore, stdout,
 	return err
 }
 
-// checkResource accepts the URL of faucet's GitHub MCP endpoint: faucet's
-// public URL, in the form FAUCET_PUBLIC_URL takes, and clientEndpoint. With
-// pinned, the URL that FAUCET_PUBLIC_URL sets, it must be that server's,
-// because the server issues no token for another's.
-func checkResource(resource string, pinned *url.URL) error {
+// checkEndpoint refuses new grants that the endpoint of c does not serve. An
+// update does not move a client to another endpoint, because its service would
+// still call the old one.
+func checkEndpoint(c oauth.Client, grants []string) error {
+	source, err := oauth.SourceOfGrants(grants)
+	if err != nil {
+		return err
+	}
+	u, err := url.Parse(c.Resource)
+	if err != nil {
+		return xerrors.Errorf("read the endpoint of %s: %w", c.ID, err)
+	}
+	if faucet.SourceOfMCPPath(u.Path) == source {
+		return nil
+	}
+	return xerrors.Errorf("%s is for %s, which does not serve %s: make another client for that", c.ID, c.Resource, strings.Join(grants, ", "))
+}
+
+// checkResource accepts the URL of the endpoint at path of faucet: faucet's
+// public URL, in the form FAUCET_PUBLIC_URL takes, and path. With pinned, the
+// URL that FAUCET_PUBLIC_URL sets, it must be that server's, because the
+// server issues no token for another's.
+func checkResource(resource, path string, pinned *url.URL) error {
 	if pinned != nil {
-		if want := pinned.String() + clientEndpoint; resource != want {
-			return xerrors.Errorf("-resource must be %s, the endpoint of %s", want, envPublicURL)
+		if want := pinned.String() + path; resource != want {
+			return xerrors.Errorf("-resource must be %s, the endpoint of %s that the grants are for", want, envPublicURL)
 		}
 		return nil
 	}
-	origin, ok := strings.CutSuffix(resource, clientEndpoint)
+	origin, ok := strings.CutSuffix(resource, path)
+	if !ok && path == clientEndpoint {
+		return xerrors.Errorf("-resource must be Superblink Events' public URL and %s; /mcp, the endpoint's old path, takes no new client", path)
+	}
 	if !ok {
-		return xerrors.Errorf("-resource must be Superblink Events' public URL and %s; /mcp, the endpoint's old path, takes no new client", clientEndpoint)
+		return xerrors.Errorf("-resource must be Superblink Events' public URL and %s, the endpoint that the grants are for", path)
 	}
 	if _, err := parseOrigin(origin); err != nil {
 		return xerrors.Errorf("-resource: %w", err)

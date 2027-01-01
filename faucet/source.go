@@ -87,6 +87,20 @@ func ValidateSourceName(name string) error {
 	return nil
 }
 
+// SourceMCPPath is the path of the MCP endpoint of the source that holds
+// name.
+func SourceMCPPath(name string) string { return "/" + name + "/mcp" }
+
+// SourceOfMCPPath returns the name that SourceMCPPath made path of, and "" for
+// any other path. A source can have that name, and need not exist.
+func SourceOfMCPPath(path string) string {
+	name := strings.TrimSuffix(strings.TrimPrefix(path, "/"), "/mcp")
+	if ValidateSourceName(name) != nil || SourceMCPPath(name) != path {
+		return ""
+	}
+	return name
+}
+
 // sourceKeyPrefix starts the DeliveryKey of every source's event and of no
 // GitHub event's.
 const sourceKeyPrefix = "source:"

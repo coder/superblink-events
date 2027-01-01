@@ -685,7 +685,7 @@ WITH mark AS (
   SELECT GREATEST(COALESCE(MAX(id), 0), (SELECT purged_through FROM mark))::bigint AS max_id
   FROM faucet_events
 ), page AS (
-  SELECT e.id, e.source, e.delivery_id, e.type, e.repo_id, e.prs, e.head_sha, e.data, e.received_at, e.owner_id, e.repo_name, e.repo_seq, e.owner_seq, e.source_id, e.source_seq, e.all_offset FROM faucet_events e
+  SELECT e.id FROM faucet_events e
   WHERE (
       ($1::text = 'repo' AND e.repo_id = $2::bigint)
       OR ($1::text = 'owner' AND e.owner_id = $3::bigint AND e.owner_id > 0)
@@ -711,9 +711,7 @@ WITH mark AS (
 SELECT
   head.max_id AS head,
   (SELECT purged_through FROM mark)::bigint AS purged_through,
-  page.id, page.source, page.delivery_id, page.type, page.repo_id, page.owner_id, page.repo_name, page.prs, page.head_sha,
-  COALESCE(page.data, 'null'::jsonb)::jsonb AS data,
-  page.received_at, page.repo_seq, page.owner_seq, page.source_id, page.source_seq, page.all_offset
+  page.id
 FROM head LEFT JOIN page ON true
 ORDER BY page.id
 `
@@ -740,21 +738,6 @@ type ScanEventsRow struct {
 	Head          int64
 	PurgedThrough int64
 	ID            sql.NullInt64
-	Source        sql.NullString
-	DeliveryID    sql.NullString
-	Type          sql.NullString
-	RepoID        sql.NullInt64
-	OwnerID       sql.NullInt64
-	RepoName      sql.NullString
-	Prs           []int32
-	HeadSha       sql.NullString
-	Data          json.RawMessage
-	ReceivedAt    sql.NullTime
-	RepoSeq       sql.NullInt64
-	OwnerSeq      sql.NullInt64
-	SourceID      sql.NullInt64
-	SourceSeq     sql.NullInt64
-	AllOffset     sql.NullInt64
 }
 
 // Each kind of target has a branch of its own, so each reads its own index:
@@ -787,26 +770,7 @@ func (q *Queries) ScanEvents(ctx context.Context, arg ScanEventsParams) ([]ScanE
 	var items []ScanEventsRow
 	for rows.Next() {
 		var i ScanEventsRow
-		if err := rows.Scan(
-			&i.Head,
-			&i.PurgedThrough,
-			&i.ID,
-			&i.Source,
-			&i.DeliveryID,
-			&i.Type,
-			&i.RepoID,
-			&i.OwnerID,
-			&i.RepoName,
-			pq.Array(&i.Prs),
-			&i.HeadSha,
-			&i.Data,
-			&i.ReceivedAt,
-			&i.RepoSeq,
-			&i.OwnerSeq,
-			&i.SourceID,
-			&i.SourceSeq,
-			&i.AllOffset,
-		); err != nil {
+		if err := rows.Scan(&i.Head, &i.PurgedThrough, &i.ID); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

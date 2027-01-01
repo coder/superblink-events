@@ -314,7 +314,7 @@ type loginHarness struct {
 	transport http.RoundTripper
 }
 
-func newLoginHarness(t *testing.T) *loginHarness {
+func newLoginHarness(t *testing.T, configure ...func(*oauth.ServerDeps)) *loginHarness {
 	t.Helper()
 	h := &loginHarness{
 		t: t, store: newFakeStore(), clock: quartz.NewMock(t), github: newLoginGitHub(t),
@@ -326,7 +326,7 @@ func newLoginHarness(t *testing.T) *loginHarness {
 	h.resource = h.issuer + "/github/mcp"
 	pool := x509.NewCertPool()
 	pool.AddCert(h.docs.Certificate())
-	server, err := oauth.NewServer(oauth.ServerDeps{
+	deps := oauth.ServerDeps{
 		Store: h.store, Clock: h.clock, Logger: slog.Make(sloghuman.Sink(h.logs)).Leveled(slog.LevelDebug),
 		Issuer: h.issuer, Resources: []string{h.resource},
 		Login: &oauth.BrowserLogin{
@@ -338,7 +338,11 @@ func newLoginHarness(t *testing.T) *loginHarness {
 			Documents: faucet.HTTPClientOptions{AllowInsecureLoopback: true, RootCAs: pool},
 		},
 		Repos: faucet.TokenAuthorizer{BaseURL: h.github.URL, Client: h.github.Client()},
-	})
+	}
+	for _, c := range configure {
+		c(&deps)
+	}
+	server, err := oauth.NewServer(deps)
 	require.NoError(t, err)
 	mux.Handle(oauth.AuthorizePath, server.AuthorizeHandler())
 	mux.Handle(oauth.GitHubCallbackPath, server.GitHubCallbackHandler())

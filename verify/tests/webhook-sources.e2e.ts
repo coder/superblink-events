@@ -1,5 +1,10 @@
 import { randomBytes } from 'node:crypto';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { ClientCredentialsProvider } from '@modelcontextprotocol/sdk/client/auth-extensions.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { Webhook } from 'standardwebhooks';
+import { deliverDue, endpoint, eventRequests, expectSigned, withDeliveryFaucet } from './delivery';
+import { createClient } from './services';
 import { describe, expect, type Faucet, newDeliveryId, type Reply, test } from './support';
 
 const newSecret = (): string => `whsec_${randomBytes(32).toString('base64')}`;
@@ -12,6 +17,14 @@ interface SourceRow {
   repo_id: number;
   data: unknown;
 }
+
+interface WaitResult {
+  isError?: boolean;
+  content?: { text: string }[];
+  structuredContent?: { events: { type: string; data: unknown }[]; cursor: string };
+}
+
+const WAIT = { name: 'wait_for_events', arguments: { cursor: 'v2.0', timeout_s: 1 } };
 
 // send posts payload as a sender does that signs with the official library.
 async function send(faucet: Faucet, name: string, secret: string, id: string, payload: object, sentAt = new Date()): Promise<Reply> {
@@ -32,7 +45,7 @@ async function send(faucet: Faucet, name: string, secret: string, id: string, pa
 async function add(faucet: Faucet, name: string, secret: string): Promise<number> {
   const added = await faucet.sources(['add', name], secret);
   expect(added.code, added.stderr).toBe(0);
-  expect(added.stdout).toContain(`url: ${faucet.baseUrl}/webhook/${name}\n`);
+  expect(added.stdout).toContain(`\nurl: ${faucet.baseUrl}/webhook/${name}\nmcp_url: ${faucet.baseUrl}/${name}/mcp\n`);
   expect(added.stdout + added.stderr).not.toContain(secret);
   const id = /^source_id: (\d+)$/m.exec(added.stdout)?.[1];
   expect(id).toBeDefined();
@@ -75,6 +88,82 @@ describe('webhook sources', () => {
     expect((await faucet.sources(['rotate', name, '-now'], third)).code).toBe(0);
     expect([await status(first), await status(second), await status(third)]).toEqual([401, 401, 200]);
     expect(await rows(faucet, sourceId)).toHaveLength(3);
+  });
+
+  // The TypeScript SDK finds the login server from the 401 of the endpoint, as a service's client does.
+  test('a service client of a source waits for its webhooks, and reads no other source', async ({ faucet }) => {
+    const [name, other, secret] = [newName(), newName(), newSecret()];
+    await add(faucet, name, secret);
+    await add(faucet, other, newSecret());
+    const id = `digest-${name}`;
+    const clientSecret = await createClient(faucet, id, `/${name}/mcp`, [`source:${name}`]);
+    const payload = { event_type: 'note.created', data: { id: 'n1' } };
+    expect((await send(faucet, name, secret, newDeliveryId(), payload)).status).toBe(200);
+
+    const connect = async (path: string): Promise<Client> => {
+      const authProvider = new ClientCredentialsProvider({ clientId: id, clientSecret, expectedIssuer: faucet.baseUrl });
+      const client = new Client({ name: 'ts-source-agent', version: '0' });
+      await client.connect(new StreamableHTTPClientTransport(new URL(`${faucet.baseUrl}${path}`), { authProvider }));
+      return client;
+    };
+    const client = await connect(`/${name}/mcp`);
+    try {
+      expect((await client.listTools()).tools.map((t) => t.name)).toEqual(['wait_for_events']);
+      const waited = (await client.callTool(WAIT)) as WaitResult;
+      expect(waited.isError, JSON.stringify(waited)).not.toBe(true);
+      expect(waited.structuredContent?.events).toEqual([expect.objectContaining({ type: name, data: payload })]);
+    } finally {
+      await client.close();
+    }
+    const refused = await connect(`/${other}/mcp`).then(() => '', String);
+    expect(refused, 'the client is for one endpoint').toContain(`the tokens of this client are for ${faucet.baseUrl}/${name}/mcp`);
+  });
+
+  test('an operator lets a person read a source, who waits, polls and subscribes, until the operator takes it away', async ({ faucet, receiver }) => {
+    await withDeliveryFaucet(faucet, async (started) => {
+      const [name, secret] = [newName(), newSecret()];
+      await add(started, name, secret);
+      const person = started.as('person');
+      const path = `/${name}/mcp` as const;
+      const wait = async (): Promise<WaitResult> => (await person.mcp<WaitResult>('tools/call', WAIT, { path })).result ?? {};
+
+      const early = await wait();
+      expect(early.isError, 'nobody reads a new source').toBe(true);
+      expect(early.content?.[0]?.text).toContain(`faucet sources allow ${name} -user verify-person`);
+      const allowed = await started.sources(['allow', name, '-user', 'verify-person']);
+      expect(allowed.stdout, allowed.stderr).toBe(`verify-person#4242 can read ${name} at ${started.baseUrl}${path}.\n`);
+
+      const at = await endpoint(receiver, 'ok');
+      const subscribed = await person.mcp<{ id: string }>('events/subscribe', { name, delivery: { url: at.url, secret: at.secret } }, { path });
+      expect(subscribed.error, subscribed.body).toBeNull();
+      const id = newDeliveryId();
+      expect((await send(started, name, secret, id, { n: 1 })).status).toBe(200);
+      expect((await wait()).structuredContent?.events).toEqual([expect.objectContaining({ type: name, data: { n: 1 } })]);
+      const polled = await person.mcp<{ events: object[] }>('events/poll', { name, cursor: 'v2.0' }, { path });
+      expect(polled.result?.events).toEqual([expect.objectContaining({ eventId: id, name, data: { n: 1 } })]);
+      expect((await deliverDue(started)).delivered).toBe(1);
+      const requests = await eventRequests(receiver, at);
+      expect(requests).toHaveLength(1);
+      expect(expectSigned(requests[0]!, subscribed.result!.id)).toMatchObject({ name, data: { n: 1 } });
+
+      const denied = await started.sources(['deny', name, '-user', 'verify-person']);
+      expect(denied.stdout, denied.stderr).toContain('1 subscriptions ended');
+      expect((await wait()).isError, 'the same token reads nothing now').toBe(true);
+    }, { browserLogin: true });
+  });
+
+  test('no MCP answer tells which sources there are', async ({ faucet }) => {
+    const [name, unknown] = [newName(), newName()];
+    await add(faucet, name, newSecret());
+    const answers = async (source: string): Promise<unknown[]> => {
+      const reply = await faucet.mcp('events/list', {}, { path: `/${source}/mcp`, token: null });
+      const metadata = await faucet.request(`/.well-known/oauth-protected-resource/${source}/mcp`);
+      return [reply.status, reply.body, reply.headers.get('www-authenticate'), metadata.status, metadata.body].map((v) => String(v).replaceAll(source, '<name>'));
+    };
+    const known = await answers(name);
+    expect(known[0]).toBe('401');
+    expect(known[3]).toBe('200');
+    expect(await answers(unknown)).toEqual(known);
   });
 
   test('no answer tells which sources there are', async ({ faucet }) => {

@@ -192,7 +192,7 @@ func (s *Store) PollEvents(ctx context.Context, q faucet.PollQuery) (_ faucet.Po
 	page := faucet.PollPage{Next: faucet.Position(min(rows[0].Head, int64(through))), PurgedThrough: faucet.Position(rows[0].PurgedThrough)}
 	for _, row := range rows {
 		if row.ID.Valid {
-			page.Events = append(page.Events, eventOf(database.ScanEventsRow(row)))
+			page.Events = append(page.Events, eventOf(row))
 		}
 	}
 	if len(page.Events) == int(q.Limit) {
@@ -246,11 +246,11 @@ func (s *Store) ScanEvents(ctx context.Context, q faucet.ScanQuery) (_ faucet.Sc
 	page := faucet.ScanPage{Next: max(min(rows[0].Head, through), q.After), PurgedThrough: rows[0].PurgedThrough}
 	for _, row := range rows {
 		if row.ID.Valid {
-			page.Events = append(page.Events, eventOf(row))
+			page.EventIDs = append(page.EventIDs, row.ID.Int64)
 		}
 	}
-	if len(page.Events) == int(q.Limit) {
-		page.Next = page.Events[len(page.Events)-1].ID
+	if len(page.EventIDs) == int(q.Limit) {
+		page.Next = page.EventIDs[len(page.EventIDs)-1]
 	}
 	return page, nil
 }
@@ -407,8 +407,8 @@ func (s *Store) upsertSubscriptionChecked(ctx context.Context, sub faucet.Subscr
 		}
 		return faucet.Subscription{}, err
 	}
-	if id := sub.Target.SourceID(); id > 0 {
-		if err := checkSourceAccess(ctx, q, id, sub.Principal); err != nil {
+	if sub.Target.SourceID() > 0 {
+		if err := checkSourceAccess(ctx, q, sub); err != nil {
 			return faucet.Subscription{}, err
 		}
 	}
@@ -541,7 +541,7 @@ func toSubscription(row database.FaucetSubscription) (faucet.Subscription, error
 	}, nil
 }
 
-func eventOf(row database.ScanEventsRow) faucet.Event {
+func eventOf(row database.PollLineRow) faucet.Event {
 	return faucet.Event{
 		ID:             row.ID.Int64,
 		Source:         row.Source.String,

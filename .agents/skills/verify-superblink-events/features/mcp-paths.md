@@ -1,6 +1,6 @@
 # MCP paths
 
-Superblink Events serves its GitHub events MCP endpoint at `POST /github/mcp`. `POST /mcp` is an alias for one release, so a client set up before the move keeps working. Superblink Events will serve one MCP endpoint per service, each at a path that names the service.
+Superblink Events serves its GitHub events MCP endpoint at `POST /github/mcp`. `POST /mcp` is an alias for one release, so a client set up before the move keeps working. Each [webhook source](webhook-sources.md) has an endpoint of its own, at a path that names it.
 
 ## Sub-features
 

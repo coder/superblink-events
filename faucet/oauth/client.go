@@ -42,7 +42,8 @@ type Client struct {
 	// for a client that has no secret.
 	SecretHash *TokenHash
 	// Resource is the one endpoint that the client's tokens are for, such as
-	// https://faucet.example.com/github/mcp.
+	// https://faucet.example.com/github/mcp, or the one of the webhook source
+	// that its grant names.
 	Resource string
 	// Grants name what the client may read: "repo:<owner>/<name>" one
 	// repository, "org:<login>#<account ID>" every repository of a user or
@@ -392,6 +393,24 @@ func movesAHeldGrant(g, bound string, heldByLogin map[string][]clientGrant) erro
 	keep := held[0].String()
 	return xerrors.Errorf("the client holds %s, and %s names account %d now: write %s to keep that grant, or %s for the account that holds the login now",
 		keep, login, now.accountID, keep, bound)
+}
+
+// SourceOfGrants returns the name of the webhook source that grants, as
+// BindGrants returns them, name, and "" when they name none. A client is for
+// one endpoint, and the endpoint of a source serves nothing else, so the grant
+// of a source goes with no other.
+func SourceOfGrants(grants []string) (string, error) {
+	name := ""
+	for _, g := range parseGrants(grants) {
+		if g.sourceID == 0 {
+			continue
+		}
+		if len(grants) > 1 {
+			return "", xerrors.Errorf("%s needs a client of its own, because a client is for one endpoint and each webhook source has its own", g)
+		}
+		name = g.sourceName
+	}
+	return name, nil
 }
 
 func errOperatorGrant(g string) error {

@@ -61,10 +61,12 @@ type sourceRig struct {
 	*lineRig
 	store SourceStore
 	sent  int
+	// users are the GitHub users who hold each login now.
+	users map[string]int64
 }
 
 func newSourceRig(t *testing.T, s SourceStore) *sourceRig {
-	return &sourceRig{lineRig: newLineRig(t, s), store: s}
+	return &sourceRig{lineRig: newLineRig(t, s), store: s, users: map[string]int64{}}
 }
 
 func (r *sourceRig) add(name string) faucet.Source {
@@ -96,11 +98,23 @@ func (r *sourceRig) allow(src faucet.Source, userID int64, login string) {
 	require.NoError(r.t, r.store.AllowSourceReader(r.ctx, src.ID, faucet.SourceReader{UserID: userID, Login: login, AddedAt: subscriptionBase}))
 }
 
+// login gives the GitHub user a browser login under login, which they then
+// hold in place of any other user.
+func (r *sourceRig) login(userID int64, login string) {
+	r.t.Helper()
+	require.NoError(r.t, r.store.Login(r.ctx, userID, login))
+	r.users[login] = userID
+}
+
 // subscribe stores a subscription of principal to target, at cursor 0.
 func (r *sourceRig) subscribe(principal, name string, target faucet.Target) (faucet.Subscription, error) {
 	r.t.Helper()
 	sub := newSubscription(principal, "https://hooks.example.test/"+name, subscriptionBase.Add(time.Hour))
 	sub.Target, sub.Cursor = target, 0
+	if userID, ok := r.users[principal]; ok {
+		sub.Arguments = json.RawMessage(fmt.Sprintf(`{"connection_id":"github:%d"}`, userID))
+		sub.KeyHash = faucet.NewSubscriptionKeyHash(principal, sub.CallbackURL, sub.EventType, sub.Arguments)
+	}
 	return r.s.UpsertSubscription(r.ctx, sub, subscriptionBase, 10)
 }
 
@@ -384,15 +398,11 @@ func startSubscriptionOfAllPassesOverTheEventsOfSources(t *testing.T, s SourceSt
 		start := r.start(faucet.StartQuery{Target: tt.target, Cursor: &tt.cursor})
 		require.Equal(t, tt.cursor, start.Position)
 		require.False(t, start.Truncated)
-		var got []int64
-		for _, ev := range r.scan(tt.target, start.After).Events {
-			got = append(got, ev.ID)
-		}
-		require.Equal(t, tt.want, got, "%s from %d", tt.target.Kind(), tt.cursor)
+		require.Equal(t, tt.want, r.scan(tt.target, start.After).EventIDs, "%s from %d", tt.target.Kind(), tt.cursor)
 	}
 	one := faucet.Position(1)
 	start := r.start(faucet.StartQuery{Target: faucet.SourceTarget(src.ID), Cursor: &one})
-	require.Len(t, r.scan(faucet.SourceTarget(src.ID), start.After).Events, 2)
+	require.Len(t, r.scan(faucet.SourceTarget(src.ID), start.After).EventIDs, 2)
 }
 
 func scanTargetsAndPurgeCountOnlyTheEventsThatTheTargetCovers(t *testing.T, s SourceStore) {
@@ -464,8 +474,8 @@ func aSubscriptionOfASourceNeedsAReaderOrAService(t *testing.T, s SourceStore) {
 	r := newSourceRig(t, s)
 	src := r.add("notes")
 	target := faucet.SourceTarget(src.ID)
-	require.NoError(t, s.Login(r.ctx, 5, "octocat"))
-	require.NoError(t, s.Login(r.ctx, 9, "hubot"))
+	r.login(5, "octocat")
+	r.login(9, "hubot")
 	_, err := r.subscribe("octocat", "o", target)
 	require.ErrorIs(t, err, faucet.ErrNoSourceAccess, "nobody reads a new source")
 	r.allow(src, 5, "octocat")
@@ -473,18 +483,25 @@ func aSubscriptionOfASourceNeedsAReaderOrAService(t *testing.T, s SourceStore) {
 	_, err = r.subscribe("hubot", "h", target)
 	require.ErrorIs(t, err, faucet.ErrNoSourceAccess)
 	r.mustSubscribe("svc:ci", "s", target)
+
+	r.login(6, "octocat")
+	_, err = r.subscribe("octocat", "later", target)
+	require.ErrorIs(t, err, faucet.ErrNoSourceAccess, "a later holder of a reader's login is no reader")
 }
 
 func denySourceReaderEndsTheUsersSubscriptionsUnderAnyLogin(t *testing.T, s SourceStore) {
 	r := newSourceRig(t, s)
 	src, other := r.add("notes"), r.add("security")
 	for id, login := range map[int64]string{5: "octocat", 9: "hubot"} {
-		require.NoError(t, s.Login(r.ctx, id, login))
+		r.login(id, login)
 		r.allow(src, id, login)
 		r.allow(other, id, login)
 	}
 	r.mustSubscribe("octocat", "before", faucet.SourceTarget(src.ID))
-	require.NoError(t, s.Login(r.ctx, 5, "octocat-2"))
+	r.login(5, "octocat-2")
+	r.login(6, "octocat")
+	r.allow(src, 6, "octocat")
+	r.mustSubscribe("octocat", "later", faucet.SourceTarget(src.ID))
 	r.mustSubscribe("octocat-2", "after", faucet.SourceTarget(src.ID))
 	r.mustSubscribe("octocat-2", "other", faucet.SourceTarget(other.ID))
 	r.mustSubscribe("hubot", "h", faucet.SourceTarget(src.ID))
@@ -495,9 +512,9 @@ func denySourceReaderEndsTheUsersSubscriptionsUnderAnyLogin(t *testing.T, s Sour
 	require.True(t, denied)
 	require.EqualValues(t, 2, ended)
 	r.send(src)
-	require.ElementsMatch(t, []string{"hubot", "svc:ci"}, r.live())
+	require.ElementsMatch(t, []string{"hubot", "svc:ci", "octocat"}, r.live(), "the later holder of the login is another reader")
 	r.send(other)
-	require.ElementsMatch(t, []string{"hubot", "svc:ci", "octocat-2"}, r.live(), "the other source keeps its reader")
+	require.ElementsMatch(t, []string{"hubot", "svc:ci", "octocat", "octocat-2"}, r.live(), "the other source keeps its reader")
 }
 
 func aReplacedKeyComesBackOnlyByUse(t *testing.T, s SourceStore) {

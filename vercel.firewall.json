@@ -4,8 +4,7 @@
     "description": "Per-IP limit on the MCP endpoints, which every caller reaches before faucet checks its token. See docs/deploy.md#firewall.",
     "active": true,
     "conditionGroup": [
-      { "conditions": [{ "type": "path", "op": "eq", "value": "/github/mcp" }] },
-      { "conditions": [{ "type": "path", "op": "eq", "value": "/mcp" }] }
+      { "conditions": [{ "type": "path", "op": "suf", "value": "/mcp" }] }
     ],
     "action": {
       "mitigate": {

@@ -105,16 +105,24 @@ func describeEvents(delivery []string) []eventDescriptor {
 	return descriptors
 }
 
-func (s *Service) registerEvents(srv *mcp.Server) {
+// eventMethods serves the methods of the Events extension.
+type eventMethods interface {
+	listEvents(context.Context, *mcp.ServerSession, *eventsListParams) (*eventsListResult, error)
+	pollEventsMethod(context.Context, *mcp.ServerSession, *eventsPollParams) (*eventsPollResult, error)
+	subscribeMethod(context.Context, *mcp.ServerSession, *subscriptionParams) (*eventsSubscribeResult, error)
+	unsubscribeMethod(context.Context, *mcp.ServerSession, *subscriptionParams) (*eventsUnsubscribeResult, error)
+}
+
+func registerEvents(srv *mcp.Server, m eventMethods) {
 	registered := func(method string, err error) {
 		if err != nil {
 			panic(fmt.Sprintf("register %s: %v", method, err))
 		}
 	}
-	registered(methodEventsList, mcp.AddReceivingCustomMethod(srv, methodEventsList, s.listEvents))
-	registered(methodEventsPoll, mcp.AddReceivingCustomMethod(srv, methodEventsPoll, s.pollEventsMethod))
-	registered(methodEventsSubscribe, mcp.AddReceivingCustomMethod(srv, methodEventsSubscribe, s.subscribeMethod))
-	registered(methodEventsUnsubscribe, mcp.AddReceivingCustomMethod(srv, methodEventsUnsubscribe, s.unsubscribeMethod))
+	registered(methodEventsList, mcp.AddReceivingCustomMethod(srv, methodEventsList, m.listEvents))
+	registered(methodEventsPoll, mcp.AddReceivingCustomMethod(srv, methodEventsPoll, m.pollEventsMethod))
+	registered(methodEventsSubscribe, mcp.AddReceivingCustomMethod(srv, methodEventsSubscribe, m.subscribeMethod))
+	registered(methodEventsUnsubscribe, mcp.AddReceivingCustomMethod(srv, methodEventsUnsubscribe, m.unsubscribeMethod))
 }
 
 func (s *Service) listEvents(_ context.Context, _ *mcp.ServerSession, p *eventsListParams) (*eventsListResult, error) {
@@ -125,9 +133,14 @@ func (s *Service) listEvents(_ context.Context, _ *mcp.ServerSession, p *eventsL
 }
 
 type pollRequest struct {
-	entry  *catalogEntry
-	args   pollArguments
-	query  PollQuery
+	entry *catalogEntry
+	args  pollArguments
+	query PollQuery
+	page  pageRequest
+}
+
+// pageRequest is which page of events a poll asks for.
+type pageRequest struct {
 	cursor *cursor
 	maxAge time.Duration
 	limit  int32
@@ -155,28 +168,34 @@ func parsePoll(p *eventsPollParams) (pollRequest, error) {
 			PR:        args.PR,
 			RepoNames: args.repoNames(),
 		}},
-		limit: pageLimit,
 	}
+	req.page, err = parsePageRequest(p, pageLimit)
+	return req, err
+}
+
+// parsePageRequest reads the page that p asks for, of at most limit events.
+func parsePageRequest(p *eventsPollParams, limit int32) (pageRequest, error) {
+	page := pageRequest{limit: limit}
 	if p.Cursor != nil {
 		c, ok := decodeCursor(*p.Cursor)
 		if !ok {
-			return pollRequest{}, invalidParams("cursor is not one this server returned")
+			return pageRequest{}, invalidParams("cursor is not one this server returned")
 		}
-		req.cursor = &c
+		page.cursor = &c
 	}
 	if p.MaxEvents != nil {
 		if *p.MaxEvents < 1 {
-			return pollRequest{}, invalidParams("maxEvents must be positive")
+			return pageRequest{}, invalidParams("maxEvents must be positive")
 		}
-		req.limit = min(*p.MaxEvents, pageLimit)
+		page.limit = min(*p.MaxEvents, limit)
 	}
 	if p.MaxAgeMs != nil {
 		if *p.MaxAgeMs < 1 {
-			return pollRequest{}, invalidParams("maxAgeMs must be positive")
+			return pageRequest{}, invalidParams("maxAgeMs must be positive")
 		}
-		req.maxAge = time.Duration(min(*p.MaxAgeMs, maxAgeLimitMs)) * time.Millisecond
+		page.maxAge = time.Duration(min(*p.MaxAgeMs, maxAgeLimitMs)) * time.Millisecond
 	}
-	return req, nil
+	return page, nil
 }
 
 func eventByName(name string) (*catalogEntry, error) {
@@ -190,15 +209,9 @@ func eventByName(name string) (*catalogEntry, error) {
 }
 
 func parsePollArguments(input *jsonschema.Resolved, raw json.RawMessage) (pollArguments, error) {
-	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
-		raw = json.RawMessage("{}")
-	}
-	var generic any
-	if err := json.Unmarshal(raw, &generic); err != nil {
-		return pollArguments{}, invalidParams("arguments are not valid JSON")
-	}
-	if err := input.Validate(generic); err != nil {
-		return pollArguments{}, invalidParams("arguments do not match the inputSchema: %v", err)
+	raw, err := validArguments(input, raw)
+	if err != nil {
+		return pollArguments{}, err
 	}
 	var args pollArguments
 	if err := json.Unmarshal(raw, &args); err != nil {
@@ -208,6 +221,22 @@ func parsePollArguments(input *jsonschema.Resolved, raw json.RawMessage) (pollAr
 		return pollArguments{}, invalidParams("%v", err)
 	}
 	return args, nil
+}
+
+// validArguments returns the arguments of an event, {} when there are none,
+// when they match input.
+func validArguments(input *jsonschema.Resolved, raw json.RawMessage) (json.RawMessage, error) {
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		raw = json.RawMessage("{}")
+	}
+	var generic any
+	if err := json.Unmarshal(raw, &generic); err != nil {
+		return nil, invalidParams("arguments are not valid JSON")
+	}
+	if err := input.Validate(generic); err != nil {
+		return nil, invalidParams("arguments do not match the inputSchema: %v", err)
+	}
+	return raw, nil
 }
 
 // readWindow is how many positions of the target's line, or event IDs for the
@@ -273,21 +302,27 @@ func (s *Service) pollEventsMethod(ctx context.Context, _ *mcp.ServerSession, p 
 		return nil, accessError(err)
 	}
 	req.query.Target = target
-	release, err := s.startPoll(ctx, logger, principal)
+	return s.answerPoll(ctx, logger, principal, req.entry.name, req.query, req.page)
+}
+
+// answerPoll answers a poll of the events of q, under the event name that the
+// caller gave, in one of p's places for a poll.
+func (s *Service) answerPoll(ctx context.Context, logger slog.Logger, p Principal, name string, q PollQuery, page pageRequest) (*eventsPollResult, error) {
+	release, err := s.startPoll(ctx, logger, p)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
 
-	res, err := s.readEvents(ctx, req)
+	res, err := s.readEvents(ctx, name, q, page)
 	if err != nil {
 		return nil, readError(storeError(ctx, logger, err))
 	}
 	return res, nil
 }
 
-func (s *Service) readEvents(ctx context.Context, req pollRequest) (*eventsPollResult, error) {
-	target := req.query.Target
+func (s *Service) readEvents(ctx context.Context, name string, q PollQuery, req pageRequest) (*eventsPollResult, error) {
+	target := q.Target
 	if req.cursor == nil || req.cursor.legacy {
 		head, err := s.store.PositionAt(ctx, target, s.clock.Now())
 		if err != nil {
@@ -299,7 +334,6 @@ func (s *Service) readEvents(ctx context.Context, req pollRequest) (*eventsPollR
 	if err != nil {
 		return nil, err
 	}
-	q := req.query
 	q.After = after
 	q.Through = windowThrough(after)
 	q.Limit = req.limit + 1
@@ -314,9 +348,14 @@ func (s *Service) readEvents(ctx context.Context, req pollRequest) (*eventsPollR
 		cursor = target.PositionOf(events[len(events)-1])
 		hasMore = true
 	}
+	if n := withinPageBytes(events); n < len(events) {
+		events = events[:n]
+		cursor = target.PositionOf(events[n-1])
+		hasMore = true
+	}
 	occurrences := make([]eventOccurrence, len(events))
 	for i, ev := range events {
-		if occurrences[i], err = occurrenceOf(req.entry.name, ev, target); err != nil {
+		if occurrences[i], err = occurrenceOf(name, ev, target); err != nil {
 			return nil, err
 		}
 	}
@@ -355,8 +394,12 @@ func newPollResult(events []eventOccurrence, cursor Position, truncated, hasMore
 // request numbers, the head SHA, the stored type and its action to the data,
 // because the store keeps them in columns and the payload schemas list them.
 // Read through target, an owner or all target, the data also names the
-// repository, as withRepository does.
+// repository, as withRepository does. The data of a webhook source's event is
+// the payload that the sender posted, with nothing added.
 func occurrenceOf(name string, ev Event, target Target) (eventOccurrence, error) {
+	if ev.SourceID != 0 {
+		return eventOccurrence{EventID: ev.DeliveryID, Name: name, Timestamp: ev.ReceivedAt.UTC(), Data: ev.Data}, nil
+	}
 	var data map[string]json.RawMessage
 	if err := json.Unmarshal(ev.Data, &data); err != nil || data == nil {
 		return eventOccurrence{}, xerrors.Errorf("data of event %d is not a JSON object", ev.ID)

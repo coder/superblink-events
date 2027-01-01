@@ -24,6 +24,9 @@ type Deps struct {
 	// ServiceGrants decides which owners, or whether every repository, a
 	// service may read. Nil refuses every owner and all target.
 	ServiceGrants ServiceGrants
+	// SourceAccess decides who may read which webhook source, for the
+	// servers that RegisterSource sets up. Nil refuses every source.
+	SourceAccess SourceAccess
 	// MemberOrg enables private membership filters for this organization's
 	// PR events. The store must match membership by ID and enforce the
 	// service grant on subscription writes and revocation, as pgstore does.
@@ -69,7 +72,7 @@ type Deps struct {
 	// GitHubClient sends those requests. Nil uses http.DefaultClient. The
 	// requests of one delivery end 4 seconds after the first one starts.
 	GitHubClient *http.Client
-	// MaxWaitsPerLogin caps how many wait_for_github_events calls one login
+	// MaxWaitsPerLogin caps how many calls of the wait tools one login
 	// holds open at once in this process, so a client that opens waits and
 	// drops its connection cannot pile them up. Zero means 10. A negative value
 	// removes the cap. The call over the cap fails at once.
@@ -122,6 +125,7 @@ type Service struct {
 	logger        slog.Logger
 	authorizer    Authorizer
 	grants        ServiceGrants
+	sources       SourceAccess
 	memberOrg     Owner
 	principalFrom func(context.Context) (Principal, error)
 	clock         quartz.Clock
@@ -131,7 +135,9 @@ type Service struct {
 	names         *githubNames
 	waits         *loginLimiter
 	polls         *loginLimiter
-	listed        []eventDescriptor
+	// delivery are the delivery modes that events/list names.
+	delivery []string
+	listed   []eventDescriptor
 }
 
 // New returns a Service for d. It starts no goroutines.
@@ -172,6 +178,7 @@ func New(d Deps) (*Service, error) {
 		logger:        d.Logger,
 		authorizer:    d.Authorizer,
 		grants:        d.ServiceGrants,
+		sources:       d.SourceAccess,
 		memberOrg:     d.MemberOrg,
 		principalFrom: d.PrincipalFrom,
 		clock:         d.Clock,
@@ -181,13 +188,13 @@ func New(d Deps) (*Service, error) {
 		waits:         newLoginLimiter(d.MaxWaitsPerLogin, defaultMaxWaitsPerLogin),
 		polls:         newLoginLimiter(d.MaxPollsPerLogin, defaultMaxPollsPerLogin),
 	}
-	delivery := []string{deliveryPoll}
+	svc.delivery = []string{deliveryPoll}
 	if d.Webhook != nil {
 		if svc.webhook, err = newWebhookState(*d.Webhook, d.Clock, d.Logger); err != nil {
 			return nil, xerrors.Errorf("webhook: %w", err)
 		}
-		delivery = []string{deliveryPoll, deliveryWebhook}
+		svc.delivery = []string{deliveryPoll, deliveryWebhook}
 	}
-	svc.listed = append(describeEvents(delivery), describeRawEvents(offered, delivery)...)
+	svc.listed = append(describeEvents(svc.delivery), describeRawEvents(offered, svc.delivery)...)
 	return svc, nil
 }

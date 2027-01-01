@@ -815,7 +815,7 @@ func TestPollAccessFailures(t *testing.T) {
 			name:     "GitHub unreachable",
 			mutate:   func(_ *faucet.Deps, a *fakeAuthorizer) { a.err = xerrors.New("dial tcp 10.1.2.3: refused") },
 			wantCode: codeInternal,
-			wantText: "could not verify repository access, try again",
+			wantText: "could not verify access, try again",
 		},
 	}
 	for _, tt := range tests {

@@ -164,7 +164,7 @@ func newBrowserServer(t *testing.T, configure ...func(*faucet.Deps)) *browserSer
 	tokens, login, checks, err := newLogin(publicURL, browser, store, githubAPI, clock, logger)
 	require.NoError(t, err)
 	deps := faucet.Deps{
-		Store: store, Secret: []byte(testSecret), Logger: logger, Authorizer: checks.authorizer, ServiceGrants: checks.grants,
+		Store: store, Secret: []byte(testSecret), Logger: logger, Authorizer: checks.authorizer, ServiceGrants: checks.grants, SourceAccess: checks.sources,
 		PrincipalFrom: principalFrom, Clock: clock,
 	}
 	for _, c := range configure {

@@ -25,6 +25,15 @@ func TestASourceNameIsAPathSegmentThatNoOtherEndpointUses(t *testing.T) {
 	}
 }
 
+func TestTheMCPPathOfASourceNamesIt(t *testing.T) {
+	t.Parallel()
+
+	require.Equal(t, "claude-security", faucet.SourceOfMCPPath(faucet.SourceMCPPath("claude-security")))
+	for _, path := range []string{"", "/", "/mcp", "/github/mcp", "notes/mcp", "/notes", "/notes/mcp/", "//notes/mcp", "/notes/mcp/mcp", "/notes//mcp"} {
+		require.Empty(t, faucet.SourceOfMCPPath(path), "%q", path)
+	}
+}
+
 func TestAnEventOfASourceNamesNothingOfGitHub(t *testing.T) {
 	t.Parallel()
 

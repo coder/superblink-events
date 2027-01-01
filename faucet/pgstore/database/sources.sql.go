@@ -119,7 +119,7 @@ WHERE s.source_id = $1::bigint AND s.source_id > 0
   AND NOT EXISTS (
     SELECT 1 FROM faucet_source_readers r
     JOIN faucet_connections c ON c.provider = 'github' AND c.upstream_user_id = r.user_id
-    WHERE r.source_id = s.source_id AND c.login = s.principal
+    WHERE r.source_id = s.source_id AND c.id = s.arguments ->> 'connection_id'
   )
 `
 
@@ -316,27 +316,6 @@ func (q *Queries) LockSource(ctx context.Context, id int64) (int64, error) {
 	return id_2, err
 }
 
-const principalReadsSource = `-- name: PrincipalReadsSource :one
-SELECT EXISTS (
-  SELECT 1 FROM faucet_source_readers r
-  JOIN faucet_connections c ON c.provider = 'github' AND c.upstream_user_id = r.user_id
-  WHERE r.source_id = $1 AND c.login = $2
-)
-`
-
-type PrincipalReadsSourceParams struct {
-	SourceID  int64
-	Principal string
-}
-
-// A browser login's principal is the login of its connection.
-func (q *Queries) PrincipalReadsSource(ctx context.Context, arg PrincipalReadsSourceParams) (bool, error) {
-	row := q.db.QueryRowContext(ctx, principalReadsSource, arg.SourceID, arg.Principal)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
-}
-
 const publishSourceKey = `-- name: PublishSourceKey :exec
 INSERT INTO faucet_source_keys (public_key, published_at)
 VALUES ($1, $2)
@@ -406,6 +385,28 @@ func (q *Queries) SourceByName(ctx context.Context, name string) (FaucetSource, 
 	var i FaucetSource
 	err := row.Scan(&i.ID, &i.Name, &i.CreatedAt)
 	return i, err
+}
+
+const subscriberReadsSource = `-- name: SubscriberReadsSource :one
+SELECT EXISTS (
+  SELECT 1 FROM faucet_source_readers r
+  JOIN faucet_connections c ON c.provider = 'github' AND c.upstream_user_id = r.user_id
+  WHERE r.source_id = $1 AND c.id = $2::text::jsonb ->> 'connection_id'
+)
+`
+
+type SubscriberReadsSourceParams struct {
+	SourceID  int64
+	Arguments string
+}
+
+// arguments are those of a subscription, which name the connection of its
+// user. The login does not identify the user: GitHub can give it to another.
+func (q *Queries) SubscriberReadsSource(ctx context.Context, arg SubscriberReadsSourceParams) (bool, error) {
+	row := q.db.QueryRowContext(ctx, subscriberReadsSource, arg.SourceID, arg.Arguments)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const upsertSourceReader = `-- name: UpsertSourceReader :exec

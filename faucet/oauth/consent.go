@@ -58,6 +58,19 @@ var scopeDescriptions = map[faucet.Scope]string{
 	"events:subscribe": "have Superblink Events send those events to a web address that the app chooses",
 }
 
+// describeScope says what scope lets a client do at the endpoint of source, or
+// at the one of GitHub's events when source is empty.
+func describeScope(scope faucet.Scope, source string) string {
+	description, ok := scopeDescriptions[scope]
+	switch {
+	case !ok:
+		return "a permission that Superblink Events has not described"
+	case source != "" && scope == faucet.ScopeEventsRead:
+		return "wait for and read everything that the webhook source " + source + " sends, if an operator lets you read it"
+	}
+	return description
+}
+
 // setLoginHeaders sets the headers of every answer of the browser login. No
 // cache keeps one, no other site frames a page, and Referrer-Policy
 // same-origin keeps the real Origin on the consent form: no-referrer makes a
@@ -94,18 +107,15 @@ type consentPage struct {
 	TokenMinutes int
 }
 
-func newConsentPage(r AuthRequest, sealed, formToken string) consentPage {
+func (s *Server) newConsentPage(r AuthRequest, sealed, formToken string) consentPage {
 	p := consentPage{
 		ClientHost: clientHost(r.ClientID), ClientName: r.ClientName, ClientID: r.ClientID, Resource: r.Resource,
 		RedirectURI: r.RedirectURI, Action: AuthorizePath, RequestID: r.ID, Request: sealed, FormToken: formToken,
 		Minutes: int(authRequestLifetime / time.Minute), TokenMinutes: int(accessTokenLifetime / time.Minute),
 	}
-	for _, s := range r.Scopes {
-		description, ok := scopeDescriptions[s]
-		if !ok {
-			description = "a permission that Superblink Events has not described"
-		}
-		p.Scopes = append(p.Scopes, consentScope{Name: string(s), Description: description})
+	source := s.sourceOf(r.Resource)
+	for _, scope := range r.Scopes {
+		p.Scopes = append(p.Scopes, consentScope{Name: string(scope), Description: describeScope(scope, source)})
 	}
 	return p
 }
