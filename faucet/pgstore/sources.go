@@ -236,6 +236,19 @@ func (s *Store) ReadsSource(ctx context.Context, sourceID, userID int64) (_ bool
 	return reads, nil
 }
 
+func (s *Store) SourcesOfReader(ctx context.Context, userID int64) (_ []faucet.Source, err error) {
+	defer func() { err = endedBy(ctx, err) }()
+	rows, err := s.q.ListSourcesOfReader(ctx, userID)
+	if err != nil {
+		return nil, xerrors.Errorf("list the sources of a reader: %w", err)
+	}
+	sources := make([]faucet.Source, len(rows))
+	for i, row := range rows {
+		sources[i] = faucet.Source(row)
+	}
+	return sources, nil
+}
+
 func (s *Store) PublishSourceKey(ctx context.Context, publicKey []byte, now time.Time) (err error) {
 	defer func() { err = endedBy(ctx, err) }()
 	if len(publicKey) == 0 {

@@ -45,7 +45,7 @@ var coreUses = map[string][]string{
 		"AllScopes", "Authorizer", "ErrInvalidToken", "ErrNoAccess", "ErrNoSourceAccess", "ErrUnknownOwner", "ErrUnknownRepository",
 		"ErrUnknownSource", "HTTPClientOptions", "NewHTTPClient", "NewOAuthUser", "NewPrincipal", "NewService", "OAuthSession", "Owner",
 		"ParseScope", "Principal", "Repository", "Scope", "ScopeEventsRead", "ServiceClient", "ServiceGrants", "Source", "SourceAccess",
-		"SourceMCPPath", "SourceOfMCPPath", "ValidateSourceName",
+		"SourceMCPPath", "SourceOfMCPPath", "SourcesMCPPath", "ValidateSourceName",
 	},
 	"redelivery": {"StoresDelivery"},
 }

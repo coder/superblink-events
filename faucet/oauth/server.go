@@ -71,8 +71,9 @@ type ServerDeps struct {
 	// Resources are the endpoints that this server serves. A client whose
 	// resource is not one of them gets no token.
 	Resources []string
-	// Sources adds the endpoint of every webhook source, at
-	// faucet.SourceMCPPath of its name, to Resources. Any name that a source
+	// Sources adds the endpoints of the webhook sources to Resources: the one
+	// of all of them at faucet.SourcesMCPPath, and the one of each at
+	// faucet.SourceMCPPath of its name. Any name that a source
 	// can have will do, so that no answer tells which sources there are:
 	// SourceAccess checks each call.
 	Sources bool
@@ -428,7 +429,7 @@ func (s *Server) clientCredentials(r *http.Request, form url.Values) (tokenRespo
 
 // serves reports whether resource is an endpoint of this server.
 func (s *Server) serves(resource string) bool {
-	return s.sourceOf(resource) != "" || slices.Contains(s.resources, resource)
+	return s.sourceOf(resource) != "" || s.servesEverySource(resource) || slices.Contains(s.resources, resource)
 }
 
 // endpoints are the resources that serves accepts, for a client's developer.
@@ -436,7 +437,13 @@ func (s *Server) endpoints() []string {
 	if !s.sources {
 		return s.resources
 	}
-	return append(slices.Clone(s.resources), s.issuer+faucet.SourceMCPPath("<webhook source>"))
+	return append(slices.Clone(s.resources), s.issuer+faucet.SourcesMCPPath, s.issuer+faucet.SourceMCPPath("<webhook source>"))
+}
+
+// servesEverySource reports whether resource is the endpoint of all webhook
+// sources.
+func (s *Server) servesEverySource(resource string) bool {
+	return s.sources && resource == s.issuer+faucet.SourcesMCPPath
 }
 
 // sourceOf returns the name of the webhook source whose endpoint resource is,

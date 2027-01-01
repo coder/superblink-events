@@ -2,6 +2,7 @@ package oauth_test
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -33,6 +34,16 @@ func (r fakeRepos) SourceByName(_ context.Context, name string) (faucet.Source, 
 
 func (r fakeRepos) ReadsSource(_ context.Context, sourceID, userID int64) (bool, error) {
 	return slices.Contains(r.readers[sourceID], userID), nil
+}
+
+func (r fakeRepos) SourcesOfReader(_ context.Context, userID int64) ([]faucet.Source, error) {
+	var sources []faucet.Source
+	for _, name := range slices.Sorted(maps.Keys(r.sources)) {
+		if src := r.sources[name]; slices.Contains(r.readers[src.ID], userID) {
+			sources = append(sources, src)
+		}
+	}
+	return sources, nil
 }
 
 func (r fakeRepos) RepositoryByName(_ context.Context, fullName string) (faucet.Repository, error) {

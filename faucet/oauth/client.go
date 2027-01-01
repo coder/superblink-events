@@ -42,8 +42,8 @@ type Client struct {
 	// for a client that has no secret.
 	SecretHash *TokenHash
 	// Resource is the one endpoint that the client's tokens are for, such as
-	// https://faucet.example.com/github/mcp, or the one of the webhook source
-	// that its grant names.
+	// https://faucet.example.com/github/mcp, or one that serves the webhook
+	// sources that its grants name.
 	Resource string
 	// Grants name what the client may read: "repo:<owner>/<name>" one
 	// repository, "org:<login>#<account ID>" every repository of a user or
@@ -395,22 +395,22 @@ func movesAHeldGrant(g, bound string, heldByLogin map[string][]clientGrant) erro
 		keep, login, now.accountID, keep, bound)
 }
 
-// SourceOfGrants returns the name of the webhook source that grants, as
-// BindGrants returns them, name, and "" when they name none. A client is for
-// one endpoint, and the endpoint of a source serves nothing else, so the grant
-// of a source goes with no other.
-func SourceOfGrants(grants []string) (string, error) {
-	name := ""
+// SourcesOfGrants returns the names of the webhook sources that grants, as
+// BindGrants returns them, name, in order, and none when they name none. A
+// client is for one endpoint, and no endpoint serves both sources and GitHub's
+// events, so the grant of a source goes only with others of sources.
+func SourcesOfGrants(grants []string) ([]string, error) {
+	var names []string
 	for _, g := range parseGrants(grants) {
-		if g.sourceID == 0 {
-			continue
+		if g.sourceID > 0 {
+			names = append(names, g.sourceName)
 		}
-		if len(grants) > 1 {
-			return "", xerrors.Errorf("%s needs a client of its own, because a client is for one endpoint and each webhook source has its own", g)
-		}
-		name = g.sourceName
 	}
-	return name, nil
+	if len(names) > 0 && len(names) < len(grants) {
+		return nil, xerrors.New("a source grant goes only with other source grants, because a client is for one endpoint and none serves both webhook sources and GitHub's events: make a client for each")
+	}
+	slices.Sort(names)
+	return slices.Compact(names), nil
 }
 
 func errOperatorGrant(g string) error {

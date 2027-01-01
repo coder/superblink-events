@@ -296,6 +296,19 @@ func (s *Service) wait(ctx context.Context, logger slog.Logger, p Principal, req
 // principal returns the caller of this request when it holds scope, the
 // scope of op, before any repository is looked up.
 func (s *Service) principal(ctx context.Context, logger slog.Logger, op string, scope Scope) (Principal, error) {
+	p, err := s.caller(ctx, logger, op)
+	if err != nil {
+		return Principal{}, err
+	}
+	if !p.HasScope(scope) {
+		logger.Info(ctx, op+" denied, scope missing", slog.F("login", p.Login), slog.F("scope", scope))
+		return Principal{}, xerrors.Errorf("the token does not grant the %s scope", scope)
+	}
+	return p, nil
+}
+
+// caller returns who calls, whatever scopes they hold.
+func (s *Service) caller(ctx context.Context, logger slog.Logger, op string) (Principal, error) {
 	p, err := s.principalFrom(ctx)
 	switch {
 	case err != nil:
@@ -304,9 +317,6 @@ func (s *Service) principal(ctx context.Context, logger slog.Logger, op string, 
 	case !p.Authenticated():
 		logger.Info(ctx, op+" by a principal of no kind")
 		return Principal{}, errAuthRequired
-	case !p.HasScope(scope):
-		logger.Info(ctx, op+" denied, scope missing", slog.F("login", p.Login), slog.F("scope", scope))
-		return Principal{}, xerrors.Errorf("the token does not grant the %s scope", scope)
 	}
 	return p, nil
 }

@@ -202,6 +202,22 @@ func readersAreKeptByUserID(t *testing.T, s SourceStore) {
 	require.NoError(t, s.AllowSourceReader(r.ctx, src.ID, faucet.SourceReader{UserID: 5, Login: "octocat-2", AddedAt: subscriptionBase.Add(time.Hour)}))
 	require.True(t, reads(src, 5))
 	require.False(t, reads(other, 5), "a reader reads the one source")
+	readsNow := func(userID int64) []string {
+		t.Helper()
+		sources, err := s.SourcesOfReader(r.ctx, userID)
+		require.NoError(t, err)
+		names := []string{}
+		for _, got := range sources {
+			require.NotZero(t, got.ID)
+			names = append(names, got.Name)
+		}
+		return names
+	}
+	require.Equal(t, []string{src.Name}, readsNow(5))
+	first := r.add("a-first")
+	r.allow(first, 5, "octocat")
+	require.Equal(t, []string{first.Name, src.Name}, readsNow(5), "in the order of their names")
+	require.Empty(t, readsNow(6))
 
 	readers, err := s.SourceReaders(r.ctx, src.ID)
 	require.NoError(t, err)
@@ -215,6 +231,7 @@ func readersAreKeptByUserID(t *testing.T, s SourceStore) {
 	require.NoError(t, err)
 	require.True(t, denied)
 	require.False(t, reads(src, 5))
+	require.Equal(t, []string{first.Name}, readsNow(5))
 	require.True(t, reads(src, 9))
 	denied, _, err = s.DenySourceReader(r.ctx, src.ID, 5)
 	require.NoError(t, err)

@@ -58,15 +58,19 @@ var scopeDescriptions = map[faucet.Scope]string{
 	"events:subscribe": "have Superblink Events send those events to a web address that the app chooses",
 }
 
-// describeScope says what scope lets a client do at the endpoint of source, or
-// at the one of GitHub's events when source is empty.
-func describeScope(scope faucet.Scope, source string) string {
+// describeScope says what scope lets a client do at the endpoint resource.
+func (s *Server) describeScope(scope faucet.Scope, resource string) string {
 	description, ok := scopeDescriptions[scope]
+	source := s.sourceOf(resource)
 	switch {
 	case !ok:
 		return "a permission that Superblink Events has not described"
-	case source != "" && scope == faucet.ScopeEventsRead:
+	case scope != faucet.ScopeEventsRead:
+		return description
+	case source != "":
 		return "wait for and read everything that the webhook source " + source + " sends, if an operator lets you read it"
+	case s.servesEverySource(resource):
+		return "wait for and read everything that the webhook sources send that an operator lets you read, now or later"
 	}
 	return description
 }
@@ -113,9 +117,8 @@ func (s *Server) newConsentPage(r AuthRequest, sealed, formToken string) consent
 		RedirectURI: r.RedirectURI, Action: AuthorizePath, RequestID: r.ID, Request: sealed, FormToken: formToken,
 		Minutes: int(authRequestLifetime / time.Minute), TokenMinutes: int(accessTokenLifetime / time.Minute),
 	}
-	source := s.sourceOf(r.Resource)
 	for _, scope := range r.Scopes {
-		p.Scopes = append(p.Scopes, consentScope{Name: string(scope), Description: describeScope(scope, source)})
+		p.Scopes = append(p.Scopes, consentScope{Name: string(scope), Description: s.describeScope(scope, r.Resource)})
 	}
 	return p
 }

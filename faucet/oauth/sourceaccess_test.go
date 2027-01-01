@@ -139,15 +139,68 @@ func TestAUserReadsTheSourcesWhoseReadersHoldTheirGitHubID(t *testing.T) {
 	require.ErrorIs(t, err, faucet.ErrNoSourceAccess, "a deny counts from the next call")
 }
 
-func TestTheGrantOfASourceGoesWithNoOther(t *testing.T) {
+func TestTheGrantOfASourceGoesOnlyWithOthersOfSources(t *testing.T) {
 	t.Parallel()
-	for name, grants := range map[string][]string{"": {"repo:coder/faucet", "org:coder#7", "members:7", "all"}, "notes": {"source:notes#3"}} {
-		got, err := oauth.SourceOfGrants(grants)
+	for _, tt := range []struct{ grants, want []string }{
+		{[]string{"repo:coder/faucet", "org:coder#7", "members:7", "all"}, nil},
+		{[]string{"source:notes#3"}, []string{"notes"}},
+		{[]string{"source:security#4", "source:notes#3", "source:notes#3"}, []string{"notes", "security"}},
+	} {
+		got, err := oauth.SourcesOfGrants(tt.grants)
 		require.NoError(t, err)
-		require.Equal(t, name, got)
+		require.Equal(t, tt.want, got)
 	}
-	for _, grants := range [][]string{{"source:notes#3", "all"}, {"all", "source:notes#3"}, {"source:notes#3", "source:security#4"}} {
-		_, err := oauth.SourceOfGrants(grants)
-		require.ErrorContains(t, err, "source:notes#3 needs a client of its own", "%v", grants)
+	for _, grants := range [][]string{{"source:notes#3", "all"}, {"all", "source:notes#3"}, {"source:notes#3", "source:security#4", "members:7"}} {
+		_, err := oauth.SourcesOfGrants(grants)
+		require.ErrorContains(t, err, "goes only with other source grants")
 	}
+}
+
+func TestSourceNamesAreThoseThatTheCallerReadsNow(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	names := sourceNames()
+	names.sources["alerts"] = faucet.Source{ID: 5, Name: "alerts"}
+	names.readers[5] = []int64{583231}
+	store := newFakeStore()
+	access, err := oauth.NewSourceAccess(store, names)
+	require.NoError(t, err)
+	listed := func(p faucet.Principal) []string {
+		t.Helper()
+		got, err := access.SourceNames(ctx, p)
+		require.NoError(t, err)
+		return got
+	}
+	user := func(id int64) faucet.Principal {
+		t.Helper()
+		p, err := faucet.NewOAuthUser("octocat", faucet.OAuthSession{SessionID: "s", ConnectionID: oauth.ConnectionID(oauth.ProviderGitHub, id)}, bothScopes)
+		require.NoError(t, err)
+		return p
+	}
+	service := func(id string, grants ...string) faucet.Principal {
+		t.Helper()
+		c, err := oauth.NewSecretlessClient(id, resource, bothScopes, grants, time.Now())
+		require.NoError(t, err)
+		require.NoError(t, store.InsertClient(ctx, c))
+		p, err := oauth.ServiceResolver(store)(ctx, id, bothScopes)
+		require.NoError(t, err)
+		return p
+	}
+
+	require.Equal(t, []string{"alerts", "notes"}, listed(user(583231)))
+	require.Empty(t, listed(user(583232)))
+	token, err := faucet.NewPrincipal("octocat", "")
+	require.NoError(t, err)
+	require.Empty(t, listed(token))
+	require.Equal(t, []string{"notes", "security"}, listed(service("both", "source:security#4", "source:notes#3")))
+	require.Empty(t, listed(service("gone", "source:notes#1", "source:unknown#9")), "the sources of these grants are gone")
+	require.Empty(t, listed(service("github", "all")))
+
+	names.readers[3] = nil
+	require.Equal(t, []string{"alerts"}, listed(user(583231)))
+	disabled := service("disabled", "source:notes#3")
+	_, err = store.DisableClient(ctx, "disabled", time.Now())
+	require.NoError(t, err)
+	_, err = access.SourceNames(ctx, disabled)
+	require.ErrorIs(t, err, faucet.ErrInvalidToken)
 }

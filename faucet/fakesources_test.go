@@ -167,6 +167,16 @@ func (s *fakeStore) SourceReaders(_ context.Context, sourceID int64) ([]faucet.S
 	return readers, nil
 }
 
+func (s *fakeStore) SourcesOfReader(ctx context.Context, userID int64) ([]faucet.Source, error) {
+	sources, err := s.Sources(ctx)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.DeleteFunc(sources, func(src faucet.Source) bool {
+		_, reads := s.sources[src.ID].readers[userID]
+		return !reads
+	}), err
+}
+
 func (s *fakeStore) ReadsSource(_ context.Context, sourceID, userID int64) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

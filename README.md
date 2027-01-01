@@ -51,7 +51,7 @@ A caller of `/github/mcp` proves who it is in one of three ways, each of which g
 - **A client ID and secret** that an operator made for a service agent, which holds no GitHub token (see [docs/service-accounts.md](docs/service-accounts.md)).
 - **A workload's own token.** A Vercel function or a Kubernetes pod trades the token that its platform signs for it for a token of a service client, with no stored secret (see [docs/service-accounts.md](docs/service-accounts.md#log-in-with-a-workload-identity)).
 
-It can also take the webhooks of other products that sign them as [Standard Webhooks](https://www.standardwebhooks.com) says. An operator adds each one by name, with no redeploy and no code for it, and agents read it at an MCP endpoint of its own, `/{source}/mcp` (see [docs/webhook-sources.md](docs/webhook-sources.md)).
+It can also take the webhooks of other products that sign them as [Standard Webhooks](https://www.standardwebhooks.com) says. An operator adds each one by name, with no redeploy and no code for it, and agents read it at an MCP endpoint of its own, `/{source}/mcp`, or read all their sources at `/webhooks/mcp` (see [docs/webhook-sources.md](docs/webhook-sources.md)).
 
 Superblink Events takes no GitHub token as a bearer token. It answers one as it answers a request with no token, with a 401 whose challenge leads the client to Superblink Events' login server, and never sends it to GitHub (see [docs/upgrading.md](docs/upgrading.md#github-tokens-are-refused)).
 

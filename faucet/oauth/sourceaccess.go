@@ -14,6 +14,7 @@ import (
 type SourceReaders interface {
 	Sources
 	ReadsSource(ctx context.Context, sourceID, userID int64) (bool, error)
+	SourcesOfReader(ctx context.Context, userID int64) ([]faucet.Source, error)
 }
 
 // SourceAccess is the faucet.SourceAccess of services and of users who logged
@@ -40,7 +41,7 @@ func NewSourceAccess(clients Store, sources SourceReaders) (SourceAccess, error)
 // SourceID implements faucet.SourceAccess. A service whose client is gone or
 // disabled is faucet.ErrInvalidToken.
 func (a SourceAccess) SourceID(ctx context.Context, p faucet.Principal, name string) (int64, error) {
-	reads, err := a.readerOf(ctx, p)
+	r, err := a.readerOf(ctx, p)
 	if err != nil {
 		return 0, err
 	}
@@ -51,38 +52,84 @@ func (a SourceAccess) SourceID(ctx context.Context, p faucet.Principal, name str
 	case err != nil:
 		return 0, xerrors.Errorf("look up the source: %w", err)
 	}
-	ok, err := reads(src.ID)
+	if r.userID == 0 {
+		if !r.granted(src) {
+			return 0, faucet.ErrNoSourceAccess
+		}
+		return src.ID, nil
+	}
+	ok, err := a.sources.ReadsSource(ctx, src.ID, r.userID)
 	switch {
 	case err != nil:
-		return 0, err
+		return 0, xerrors.Errorf("read the readers of the source: %w", err)
 	case !ok:
 		return 0, faucet.ErrNoSourceAccess
 	}
 	return src.ID, nil
 }
 
-// readerOf returns the check of whether p reads the source with an ID.
-func (a SourceAccess) readerOf(ctx context.Context, p faucet.Principal) (func(int64) (bool, error), error) {
+// SourceNames implements faucet.SourceAccess. A service whose client is gone
+// or disabled is faucet.ErrInvalidToken.
+func (a SourceAccess) SourceNames(ctx context.Context, p faucet.Principal) ([]string, error) {
+	r, err := a.readerOf(ctx, p)
+	switch {
+	case xerrors.Is(err, faucet.ErrNoSourceAccess):
+		return nil, nil
+	case err != nil:
+		return nil, err
+	}
+	var names []string
+	if r.userID != 0 {
+		sources, err := a.sources.SourcesOfReader(ctx, r.userID)
+		if err != nil {
+			return nil, xerrors.Errorf("look up the sources of the reader: %w", err)
+		}
+		for _, src := range sources {
+			names = append(names, src.Name)
+		}
+		return names, nil
+	}
+	for _, g := range r.grants {
+		if g.sourceID == 0 {
+			continue
+		}
+		src, err := a.sources.SourceByName(ctx, g.sourceName)
+		switch {
+		case xerrors.Is(err, faucet.ErrUnknownSource):
+		case err != nil:
+			return nil, xerrors.Errorf("look up the source: %w", err)
+		case r.granted(src):
+			names = append(names, src.Name)
+		}
+	}
+	slices.Sort(names)
+	return slices.Compact(names), nil
+}
+
+// sourceReader is who reads sources: the GitHub user with an ID, or with
+// userID zero a service with its grants.
+type sourceReader struct {
+	userID int64
+	grants []clientGrant
+}
+
+// granted reports whether a grant of the service names src.
+func (r sourceReader) granted(src faucet.Source) bool {
+	return slices.ContainsFunc(r.grants, func(g clientGrant) bool { return g.sourceID > 0 && g.sourceID == src.ID })
+}
+
+func (a SourceAccess) readerOf(ctx context.Context, p faucet.Principal) (sourceReader, error) {
 	if client, ok := p.ServiceClient(); ok {
 		c, err := liveClient(ctx, a.clients, client.ClientID)
 		if err != nil {
-			return nil, err
+			return sourceReader{}, err
 		}
-		grants := parseGrants(c.Grants)
-		return func(id int64) (bool, error) {
-			return slices.ContainsFunc(grants, func(g clientGrant) bool { return g.sourceID > 0 && g.sourceID == id }), nil
-		}, nil
+		return sourceReader{grants: parseGrants(c.Grants)}, nil
 	}
 	if session, ok := p.OAuthSession(); ok {
 		if userID, ok := gitHubUserID(session.ConnectionID); ok {
-			return func(id int64) (bool, error) {
-				reads, err := a.sources.ReadsSource(ctx, id, userID)
-				if err != nil {
-					return false, xerrors.Errorf("read the readers of the source: %w", err)
-				}
-				return reads, nil
-			}, nil
+			return sourceReader{userID: userID}, nil
 		}
 	}
-	return nil, faucet.ErrNoSourceAccess
+	return sourceReader{}, faucet.ErrNoSourceAccess
 }

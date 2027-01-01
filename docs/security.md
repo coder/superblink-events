@@ -104,7 +104,7 @@ A workload logs in as a service client with a token that its platform signed, so
 
 An unknown source, a source without a secret and a wrong signature get the same answer, so a guess doesn't tell which products you use. How long the answer takes can still hint at it.
 
-`/{source}/mcp` doesn't tell either. Every name that a source can have gets the same 401, the same metadata and the same login. The check comes after the login, at every call, and refuses an unknown source as it refuses one that the caller may not read. It reads the operator's list of readers, or the grants of the service, from the database each time, so an access that you take away ends with the caller's next request. A wait that runs then can go on for up to 50 more seconds. What a user can read on GitHub has no part in it.
+`/{source}/mcp` and `/webhooks/mcp` don't tell either. Every name that a source can have gets the same 401, the same metadata and the same login, and `/webhooks/mcp` names only the sources that the caller may read. The check comes after the login, at every call, and refuses an unknown source as it refuses one that the caller may not read. It reads the operator's list of readers, or the grants of the service, from the database each time, so an access that you take away ends with the caller's next request. A wait that runs then can go on for up to 50 more seconds. What a user can read on GitHub has no part in it.
 
 **The payloads are untrusted text**, and a signature only proves which product sent them. The wait tool tells the agent so, and that stops no planted instruction by itself: don't give an agent that reads a source more rights than you would trust the authors of its content with.
 
