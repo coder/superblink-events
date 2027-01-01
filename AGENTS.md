@@ -27,6 +27,7 @@ Each rule names the check that fails when a change breaks it. A rule marked "rev
 | Feature compartments under `faucet/` | `TestCompartments` |
 | Generated queries are committed | CI `generate` job (`go -C tools tool sqlc generate -f ../sqlc.yaml`) |
 | Migrations are numbered 1 to N with no gap | `TestTheMigrationsAreNumberedOneToNWithNoGap` |
+| A migration takes an exclusive lock on at most one table that existed before it, because a running instance locks the tables in more than one order and a deadlock leaves the schema dirty | `TestAMigrationLocksOneExistingTableAtMost`, for migrations above 24 |
 | Every list in a tool's input schema declares `maxItems` | `TestEveryListInAnInputSchemaDeclaresMaxItems` |
 | Logging goes through `cdr.dev/slog/v3`, never `log/slog` | depguard in `.golangci.yaml` |
 | Redelivery takes read positions and bounds from GitHub's times, never from Superblink Events' clock | the types in `faucet/redelivery/time.go`, `TestOnlyRedeliverTimeMakesTheTimesThatTheScanKeepsApart` |

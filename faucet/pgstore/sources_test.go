@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"slices"
 	"testing"
 	"time"
 
@@ -35,6 +36,22 @@ func TestSourceStore(t *testing.T) {
 		db := newDatabase(t, adminURL)
 		return sourceStore{Store: pgstore.New(db), db: db}
 	})
+}
+
+var sourceMigrations = []string{"000025_webhook_sources", "000026_source_line_marks", "000027_source_events"}
+
+func sourcesUp(t *testing.T, db *sql.DB) {
+	t.Helper()
+	for _, name := range sourceMigrations {
+		runMigrationFile(t, db, name+".up.sql")
+	}
+}
+
+func sourcesDown(t *testing.T, db *sql.DB) {
+	t.Helper()
+	for _, name := range slices.Backward(sourceMigrations) {
+		runMigrationFile(t, db, name+".down.sql")
+	}
 }
 
 // TestASubscribeThatWaitsForADenyIsRefused: the check of the reader reads the
@@ -79,16 +96,16 @@ func TestASubscribeThatWaitsForADenyIsRefused(t *testing.T) {
 	require.ErrorIs(t, <-refused, faucet.ErrNoSourceAccess)
 }
 
-// TestTheSourcesMigrationKeepsTheCursorsOfAll: a cursor of the all target
-// from before the migration names the same place after it, also once sources
+// TestTheSourcesMigrationsKeepTheCursorsOfAll: a cursor of the all target
+// from before the migrations names the same place after them, also once sources
 // have sent events, and the build before keeps inserting and purging during a
 // rolling deploy.
-func TestTheSourcesMigrationKeepsTheCursorsOfAll(t *testing.T) {
+func TestTheSourcesMigrationsKeepTheCursorsOfAll(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	db := newDatabase(t, pgtest.URL(t))
 	store := pgstore.New(db)
-	runMigrationFile(t, db, "000025_webhook_sources.down.sql")
+	sourcesDown(t, db)
 	_, err := db.ExecContext(ctx, `SELECT setval('faucet_events_id_seq', 100)`)
 	require.NoError(t, err)
 	insertAsBefore := func(delivery string) int64 {
@@ -104,7 +121,7 @@ func TestTheSourcesMigrationKeepsTheCursorsOfAll(t *testing.T) {
 	last := insertAsBefore("c")
 	_, err = db.ExecContext(ctx, `UPDATE faucet_purge_mark SET purged_through = 100`)
 	require.NoError(t, err)
-	runMigrationFile(t, db, "000025_webhook_sources.up.sql")
+	sourcesUp(t, db)
 
 	all := func(after int64) faucet.PollPage {
 		t.Helper()
@@ -143,9 +160,9 @@ func TestTheSourcesMigrationKeepsTheCursorsOfAll(t *testing.T) {
 	require.EqualValues(t, last+1, page.Next)
 }
 
-// TestTheSourcesMigrationGoesDownWithSourcesInUse: the down migration takes
-// what the build before cannot read and leaves the rest.
-func TestTheSourcesMigrationGoesDownWithSourcesInUse(t *testing.T) {
+// TestTheSourcesMigrationsGoDownWithSourcesInUse: the down migrations take
+// what the build before cannot read and leave the rest.
+func TestTheSourcesMigrationsGoDownWithSourcesInUse(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	db := newDatabase(t, pgtest.URL(t))
@@ -173,12 +190,12 @@ func TestTheSourcesMigrationGoesDownWithSourcesInUse(t *testing.T) {
 VALUES ('ci', 'https://faucet.example.com/github/mcp', '{repo:coder/faucet,source:notes#1,all}', '{events:read}', now())`)
 	require.NoError(t, err)
 
-	runMigrationFile(t, db, "000025_webhook_sources.down.sql")
+	sourcesDown(t, db)
 	var events, subscriptions, grants string
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT (SELECT string_agg(delivery_id, ',') FROM faucet_events),
   (SELECT string_agg(target_kind, ',') FROM faucet_subscriptions), (SELECT array_to_string(grants, ',') FROM faucet_service_clients)`).Scan(&events, &subscriptions, &grants))
 	require.Equal(t, "g1", events)
 	require.Equal(t, "all", subscriptions)
 	require.Equal(t, "repo:coder/faucet,all", grants)
-	runMigrationFile(t, db, "000025_webhook_sources.up.sql")
+	sourcesUp(t, db)
 }
