@@ -39,7 +39,7 @@ func TestSourceStore(t *testing.T) {
 	})
 }
 
-var sourceMigrations = []string{"000025_webhook_sources", "000026_source_line_marks", "000027_source_events"}
+var sourceMigrations = []string{"000025_webhook_sources", "000026_source_line_marks", "000027_source_events", "000028_source_secrets"}
 
 func sourcesUp(t *testing.T, db *sql.DB) {
 	t.Helper()
@@ -173,8 +173,9 @@ func TestARemovalThatFailedHalfwayCanBeFinished(t *testing.T) {
 	require.NoError(t, err)
 	bounded, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	defer cancel()
-	_, err = store.RemoveSource(bounded, old.ID)
+	failed, err := store.RemoveSource(bounded, old.ID)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.True(t, failed.EventsLeft)
 	require.NotErrorIs(t, err, faucet.ErrUnknownSource)
 	require.ErrorContains(t, err, fmt.Sprintf("remove source %d again", old.ID), "the name no longer finds it")
 	require.NoError(t, slow.Rollback())

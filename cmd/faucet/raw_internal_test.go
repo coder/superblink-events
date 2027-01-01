@@ -96,7 +96,7 @@ func newRawServer(t *testing.T) *rawServer {
 			return faucet.NewService(faucet.ServiceClient{ClientID: id, Grants: testGrants[id]}, scopes)
 		},
 	}, logger)
-	cron := cronRoutes{secret: []byte(cfg.cronSecret), svc: svc, retention: cfg.retention, redeliverer: redeliverer, login: login, clock: clock, logger: logger}
+	cron := cronRoutes{secret: []byte(cfg.cronSecret), svc: svc, retention: cfg.retention, redeliverer: redeliverer, login: login, sources: pgstore.New(db), clock: clock, logger: logger}
 	srv := httptest.NewServer(newRouter(svc, b, login, cron, logger))
 	t.Cleanup(srv.Close)
 	return &rawServer{

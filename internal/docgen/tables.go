@@ -83,7 +83,7 @@ var settings = []setting{
 	{"FAUCET_GITHUB_API_URL", "no", "GitHub API base URL. Default `{defaultAPIURL}`."},
 	{"CRON_SECRET", "for cron routes", "Bearer token for `/cron/*`: {minCronSecretBytes} to {maxTokenBytes} printable ASCII characters, no spaces. Unset turns the cron routes off."},
 	{"FAUCET_RETENTION_DAYS", "no", "How many days events are kept, from 1 to {maxRetentionDays}. Default {defaultRetentionDays}."},
-	{"FAUCET_WEBHOOK_KEY", "for webhooks", "{faucet.webhookKeyBytes} random bytes, base64. Seals subscriber secrets at rest."},
+	{"FAUCET_WEBHOOK_KEY", "for webhooks", "{faucet.webhookKeyBytes} random bytes, base64. Seals subscriber secrets at rest, and opens the secrets of [webhook sources](docs/webhook-sources.md)."},
 	{"FAUCET_WEBHOOK_CALLBACK_VERIFICATION", "no", "How webhook mode checks callback URLs: `{verifyAllowlist}` (default) or `{verifyHandshake}`."},
 	{"FAUCET_WEBHOOK_ALLOWED_ORIGINS", "in `{verifyAllowlist}` mode", "Comma-separated `https://host[:port]` origins that may receive webhooks. Must be unset in `{verifyHandshake}` mode."},
 	{"FAUCET_WEBHOOK_SEND_ON_INGEST", "no", "`{sendOnIngestOn}` (default) or `{sendOnIngestOff}`. With `{sendOnIngestOn}` the GitHub webhook request sends the deliveries that it queued before it answers, at most {faucet.maxIngestClaims}, each started in the first second, so a subscriber does not wait for `/cron/deliver`. GitHub's answer then waits for those sends, up to {faucet.ingestRunTimeout} after the request arrived. Set `{sendOnIngestOff}` to answer GitHub without that wait, or when `/cron/deliver` runs often enough to need no help."},

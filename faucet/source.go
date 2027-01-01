@@ -114,6 +114,9 @@ func IsServiceLogin(login string) bool { return strings.HasPrefix(login, service
 type RemovedSource struct {
 	Events        int64
 	Subscriptions int64
+	// EventsLeft is true with an error that came after the source was gone
+	// and before its events were.
+	EventsLeft bool
 }
 
 // SourceStore keeps the webhook sources and who may read them.
@@ -152,6 +155,28 @@ type SourceStore interface {
 	SourceReaders(ctx context.Context, sourceID int64) ([]SourceReader, error)
 	// ReadsSource reports whether the user is a reader of the source now.
 	ReadsSource(ctx context.Context, sourceID, userID int64) (bool, error)
+	// PublishSourceKey makes publicKey, the SourcePublicKey of a server, the
+	// current key, unless it was published before. So an old deployment that
+	// starts again does not bring back the key that a newer one replaced.
+	PublishSourceKey(ctx context.Context, publicKey []byte, now time.Time) error
+	// SourceKeys returns the published keys. The first is the current one,
+	// which secrets are sealed to.
+	SourceKeys(ctx context.Context) ([]SourceKey, error)
+	// UseSourceKey makes a published key the current one again, or returns
+	// ErrUnknownSourceKey.
+	UseSourceKey(ctx context.Context, publicKey []byte) error
+	// SetSourceSecret makes sealed the current secret of the source. The one
+	// that it replaces counts until now plus keep, and those that an earlier
+	// rotation replaced until the time that it gave them. With keep zero, no
+	// other secret counts from then on. It calls sealed.Validate, and returns
+	// ErrUnknownSource when the source is gone.
+	SetSourceSecret(ctx context.Context, sourceID int64, sealed SealedSourceSecret, now time.Time, keep time.Duration) error
+	// SourceSecrets returns the secrets of the source that count at now, the
+	// newest first.
+	SourceSecrets(ctx context.Context, sourceID int64, now time.Time) ([]SourceSecret, error)
+	// PurgeSourceSecrets deletes the secrets of every source that count no
+	// more at now, and returns how many.
+	PurgeSourceSecrets(ctx context.Context, now time.Time) (int64, error)
 }
 
 // SourceAccess decides which webhook sources a caller may read. It answers

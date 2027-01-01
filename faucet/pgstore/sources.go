@@ -149,6 +149,7 @@ func (s *Store) RemoveSource(ctx context.Context, id int64) (removed faucet.Remo
 	removed.Events, err = s.deleteSourceEvents(ctx, id)
 	switch {
 	case err != nil:
+		removed.EventsLeft = true
 		return removed, xerrors.Errorf("the source is gone, but events of it can be left; remove source %d again to delete them: %w", id, err)
 	case gone && removed.Events == 0:
 		return faucet.RemovedSource{}, faucet.ErrUnknownSource
@@ -232,4 +233,90 @@ func (s *Store) ReadsSource(ctx context.Context, sourceID, userID int64) (_ bool
 		return false, xerrors.Errorf("read reader: %w", err)
 	}
 	return reads, nil
+}
+
+func (s *Store) PublishSourceKey(ctx context.Context, publicKey []byte, now time.Time) (err error) {
+	defer func() { err = endedBy(ctx, err) }()
+	if len(publicKey) == 0 {
+		return xerrors.New("the public key is empty")
+	}
+	if err := s.q.PublishSourceKey(ctx, database.PublishSourceKeyParams{PublicKey: publicKey, PublishedAt: now}); err != nil {
+		return xerrors.Errorf("publish the key of source secrets: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) SourceKeys(ctx context.Context) (_ []faucet.SourceKey, err error) {
+	defer func() { err = endedBy(ctx, err) }()
+	rows, err := s.q.ListSourceKeys(ctx)
+	if err != nil {
+		return nil, xerrors.Errorf("list the keys of source secrets: %w", err)
+	}
+	keys := make([]faucet.SourceKey, len(rows))
+	for i, row := range rows {
+		keys[i] = faucet.SourceKey(row)
+	}
+	return keys, nil
+}
+
+func (s *Store) UseSourceKey(ctx context.Context, publicKey []byte) (err error) {
+	defer func() { err = endedBy(ctx, err) }()
+	rows, err := s.q.UseSourceKey(ctx, publicKey)
+	switch {
+	case err != nil:
+		return xerrors.Errorf("use the key of source secrets: %w", err)
+	case rows == 0:
+		return faucet.ErrUnknownSourceKey
+	}
+	return nil
+}
+
+func (s *Store) SetSourceSecret(ctx context.Context, sourceID int64, sealed faucet.SealedSourceSecret, now time.Time, keep time.Duration) (err error) {
+	defer func() { err = endedBy(ctx, err) }()
+	if err := sealed.Validate(); err != nil {
+		return err
+	}
+	return s.changeSource(ctx, sourceID, func(q *database.Queries) error {
+		if keep <= 0 {
+			if err := q.DeleteSourceSecrets(ctx, sourceID); err != nil {
+				return xerrors.Errorf("delete the other secrets: %w", err)
+			}
+		} else {
+			if err := q.DeleteEndedSourceSecrets(ctx, database.DeleteEndedSourceSecretsParams{SourceID: sourceID, Now: now}); err != nil {
+				return xerrors.Errorf("delete the secrets that ended: %w", err)
+			}
+			if err := q.EndSourceSecret(ctx, database.EndSourceSecretParams{SourceID: sourceID, ExpiresAt: now.Add(keep)}); err != nil {
+				return xerrors.Errorf("give the replaced secret its end: %w", err)
+			}
+		}
+		if err := q.InsertSourceSecret(ctx, database.InsertSourceSecretParams{SourceID: sourceID, PublicKey: sealed.PublicKey, Sealed: sealed.Sealed, AddedAt: now}); err != nil {
+			return xerrors.Errorf("insert secret: %w", err)
+		}
+		return nil
+	})
+}
+
+func (s *Store) SourceSecrets(ctx context.Context, sourceID int64, now time.Time) (_ []faucet.SourceSecret, err error) {
+	defer func() { err = endedBy(ctx, err) }()
+	rows, err := s.q.ListSourceSecrets(ctx, database.ListSourceSecretsParams{SourceID: sourceID, Now: now})
+	if err != nil {
+		return nil, xerrors.Errorf("list secrets: %w", err)
+	}
+	secrets := make([]faucet.SourceSecret, len(rows))
+	for i, row := range rows {
+		secrets[i] = faucet.SourceSecret{
+			SealedSourceSecret: faucet.SealedSourceSecret{PublicKey: row.PublicKey, Sealed: row.Sealed},
+			AddedAt:            row.AddedAt, ExpiresAt: row.ExpiresAt.Time,
+		}
+	}
+	return secrets, nil
+}
+
+func (s *Store) PurgeSourceSecrets(ctx context.Context, now time.Time) (_ int64, err error) {
+	defer func() { err = endedBy(ctx, err) }()
+	deleted, err := s.q.PurgeSourceSecrets(ctx, now)
+	if err != nil {
+		return 0, xerrors.Errorf("purge the secrets of sources: %w", err)
+	}
+	return deleted, nil
 }

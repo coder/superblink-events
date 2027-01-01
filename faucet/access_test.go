@@ -436,3 +436,38 @@ func TestOnlyAServiceHasALoginWithAColon(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "svc:bot", p.Login)
 }
+
+func TestUserByLoginFindsTheUserWhoHoldsTheLogin(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct {
+		status int
+		body   string
+		want   string
+	}{
+		"a user":                {http.StatusOK, `{"id":583231,"login":"Octocat","type":"User"}`, ""},
+		"an organization":       {http.StatusOK, `{"id":7,"login":"octocat","type":"Organization"}`, "there is no GitHub user octocat"},
+		"nobody":                {http.StatusNotFound, `{}`, "there is no GitHub user octocat"},
+		"an answer without ID":  {http.StatusOK, `{"login":"octocat","type":"User"}`, "without an ID"},
+		"a GitHub that is down": {http.StatusBadGateway, ``, "502"},
+		"the rate limit":        {http.StatusTooManyRequests, `{}`, "rate limit"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			stub := newGitHubStub(t, func(w http.ResponseWriter, r *http.Request) {
+				require.Equal(t, "/users/octocat", r.URL.Path)
+				reply(tt.status, tt.body)(w, r)
+			})
+			id, login, err := faucet.TokenAuthorizer{BaseURL: stub.URL, Client: stub.Client()}.UserByLogin(context.Background(), "octocat")
+			require.Empty(t, <-stub.tokens, "the lookup sends no token")
+			if tt.want != "" {
+				require.ErrorContains(t, err, tt.want)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, int64(583231), id)
+			require.Equal(t, "Octocat", login)
+		})
+	}
+	_, _, err := faucet.TokenAuthorizer{BaseURL: "https://api.github.test"}.UserByLogin(context.Background(), "../repos/a")
+	require.ErrorContains(t, err, "is no GitHub login")
+}

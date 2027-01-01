@@ -35,8 +35,15 @@ type cronRoutes struct {
 	members     *membership.Syncer
 	memberStore membership.Store
 	login       *oauth.Server
+	sources     sourceSecretPurger
 	clock       quartz.Clock
 	logger      slog.Logger
+}
+
+// sourceSecretPurger deletes the secrets of webhook sources that a rotation
+// replaced and whose time is over. pgstore.Store is one.
+type sourceSecretPurger interface {
+	PurgeSourceSecrets(ctx context.Context, now time.Time) (int64, error)
 }
 
 func (c cronRoutes) mount(r chi.Router) {
@@ -81,6 +88,15 @@ func (c cronRoutes) purge(w http.ResponseWriter, r *http.Request) {
 		c.logger.Error(r.Context(), "cron purge of the login server failed", slog.Error(err))
 		http.Error(w, "purge failed", http.StatusInternalServerError)
 		return
+	}
+	secrets, err := c.sources.PurgeSourceSecrets(r.Context(), c.clock.Now())
+	if err != nil {
+		c.logger.Error(r.Context(), "cron purge of the secrets of webhook sources failed", slog.Error(err))
+		http.Error(w, "purge failed", http.StatusInternalServerError)
+		return
+	}
+	if secrets > 0 {
+		c.logger.Info(r.Context(), "replaced secrets of webhook sources deleted", slog.F("count", secrets))
 	}
 	writeJSON(w, struct {
 		Deleted              int64 `json:"deleted"`

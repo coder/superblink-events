@@ -1,11 +1,14 @@
 package faucet_test
 
 import (
+	"bytes"
 	"context"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/xerrors"
 
 	"github.com/coder/superblink-events/faucet"
 	"github.com/coder/superblink-events/faucet/storetest"
@@ -14,6 +17,7 @@ import (
 type fakeSource struct {
 	source  faucet.Source
 	readers map[int64]faucet.SourceReader
+	secrets []faucet.SourceSecret
 }
 
 // Login records the login that a user's browser login gave.
@@ -170,6 +174,93 @@ func (s *fakeStore) ReadsSource(_ context.Context, sourceID, userID int64) (bool
 	}
 	_, reads := src.readers[userID]
 	return reads, nil
+}
+
+func (s *fakeStore) PublishSourceKey(_ context.Context, publicKey []byte, now time.Time) error {
+	if len(publicKey) == 0 {
+		return xerrors.New("the public key is empty")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.sourceKeyLocked(publicKey) < 0 {
+		s.sourceKeys = slices.Insert(s.sourceKeys, 0, faucet.SourceKey{PublicKey: slices.Clone(publicKey), PublishedAt: now})
+	}
+	return nil
+}
+
+func (s *fakeStore) sourceKeyLocked(publicKey []byte) int {
+	return slices.IndexFunc(s.sourceKeys, func(k faucet.SourceKey) bool { return bytes.Equal(k.PublicKey, publicKey) })
+}
+
+func (s *fakeStore) SourceKeys(context.Context) ([]faucet.SourceKey, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.sourceKeys), nil
+}
+
+func (s *fakeStore) UseSourceKey(_ context.Context, publicKey []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := s.sourceKeyLocked(publicKey)
+	if i < 0 {
+		return faucet.ErrUnknownSourceKey
+	}
+	key := s.sourceKeys[i]
+	s.sourceKeys = slices.Insert(slices.Delete(s.sourceKeys, i, i+1), 0, key)
+	return nil
+}
+
+func (s *fakeStore) SetSourceSecret(_ context.Context, sourceID int64, sealed faucet.SealedSourceSecret, now time.Time, keep time.Duration) error {
+	if err := sealed.Validate(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	src := s.sources[sourceID]
+	if src == nil {
+		return faucet.ErrUnknownSource
+	}
+	secrets := []faucet.SourceSecret{{SealedSourceSecret: sealed, AddedAt: now}}
+	for _, old := range src.secrets {
+		if old.ExpiresAt.IsZero() {
+			old.ExpiresAt = now.Add(keep)
+		}
+		if keep > 0 && old.ExpiresAt.After(now) {
+			secrets = append(secrets, old)
+		}
+	}
+	src.secrets = secrets
+	return nil
+}
+
+func (s *fakeStore) SourceSecrets(_ context.Context, sourceID int64, now time.Time) ([]faucet.SourceSecret, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	secrets := []faucet.SourceSecret{}
+	if src := s.sources[sourceID]; src != nil {
+		for _, secret := range src.secrets {
+			if secret.ExpiresAt.IsZero() || secret.ExpiresAt.After(now) {
+				secrets = append(secrets, secret)
+			}
+		}
+	}
+	return secrets, nil
+}
+
+func (s *fakeStore) PurgeSourceSecrets(_ context.Context, now time.Time) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var deleted int64
+	for _, src := range s.sources {
+		src.secrets = slices.DeleteFunc(src.secrets, func(secret faucet.SourceSecret) bool {
+			ended := !secret.ExpiresAt.IsZero() && !secret.ExpiresAt.After(now)
+			if ended {
+				deleted++
+			}
+			return ended
+		})
+	}
+	return deleted, nil
 }
 
 func TestFakeStoreMeetsTheSourceContract(t *testing.T) {

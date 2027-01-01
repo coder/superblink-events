@@ -292,6 +292,33 @@ func (a TokenAuthorizer) Validate() error {
 	return err
 }
 
+// UserByLogin returns the ID of the GitHub user who holds login now, and the
+// login as GitHub writes it, with GET {BaseURL}/users/{login}. It sends no
+// token. An organization is no user, and gets the error of a login that
+// nobody holds.
+func (a TokenAuthorizer) UserByLogin(ctx context.Context, login string) (id int64, name string, err error) {
+	if !githubapi.ValidOwner(login) {
+		return 0, "", xerrors.Errorf("%q is no GitHub login", login)
+	}
+	var body struct {
+		ID    int64  `json:"id"`
+		Login string `json:"login"`
+		Type  string `json:"type"`
+	}
+	status, err := a.getWith(ctx, "", "/users/"+url.PathEscape(login), &body)
+	switch {
+	case err != nil:
+		return 0, "", err
+	case status == http.StatusNotFound || status == http.StatusOK && body.Type != "User":
+		return 0, "", xerrors.Errorf("there is no GitHub user %s", login)
+	case status != http.StatusOK:
+		return 0, "", xerrors.Errorf("GitHub answered %d to the lookup of %s", status, login)
+	case body.ID <= 0 || body.Login == "":
+		return 0, "", xerrors.New("GitHub returned a user without an ID or a login")
+	}
+	return body.ID, body.Login, nil
+}
+
 // RepoIDFresh implements Authorizer. TokenAuthorizer remembers nothing, so
 // it is RepoID.
 func (a TokenAuthorizer) RepoIDFresh(ctx context.Context, p Principal, repo string) (int64, error) {
@@ -331,12 +358,18 @@ func (a TokenAuthorizer) RepoID(ctx context.Context, p Principal, repo string) (
 	}
 }
 
-// get decodes a 200 response into out. For any other status it returns the
-// status and leaves out alone, except that a rate limit answer is githubapi.ErrRateLimited.
+// get is getWith for a principal, who must have a token: an answer to nobody
+// says nothing about what the principal can read.
 func (a TokenAuthorizer) get(ctx context.Context, token, path string, out any) (int, error) {
 	if token == "" {
 		return 0, xerrors.New("principal has no token")
 	}
+	return a.getWith(ctx, token, path, out)
+}
+
+// getWith decodes a 200 response into out. For any other status it returns the
+// status and leaves out alone, except that a rate limit answer is githubapi.ErrRateLimited.
+func (a TokenAuthorizer) getWith(ctx context.Context, token, path string, out any) (int, error) {
 	base, err := githubapi.ParseBaseURL(a.BaseURL)
 	if err != nil {
 		return 0, err

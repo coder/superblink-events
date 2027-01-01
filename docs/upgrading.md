@@ -2,6 +2,15 @@
 
 The server applies every schema change at start (on Vercel, in production only, see [deploy.md](deploy.md#previews-are-off-on-purpose)). This page lists what else an upgrade asks of you.
 
+## To the commands for webhook sources (migration 28)
+
+`faucet sources` adds and manages [webhook sources](webhook-sources.md). Nothing receives or serves them yet, and settings, routes and answers do not change.
+
+- **The migration** `000028_source_secrets` makes two new tables and waits for no request. An instance of the build before that starts after it can't (`no migration found for version 28`).
+- **At start, a server with `FAUCET_WEBHOOK_KEY`** writes the public key for the secrets of sources to the database, and a Vercel preview doesn't. Servers that share a database must share `FAUCET_WEBHOOK_KEY`: the newest key counts, and a server with another one can't read the secrets set since (see [deploy.md](deploy.md#rotating-faucet_webhook_key)).
+- **A rollback** past the migration must also apply its down file (see [deploy.md](deploy.md#rolling-back)), which deletes the secrets of every source.
+- **A host that embeds Superblink Events:** `faucet.SourceStore` has new methods for the keys and the secrets, and `storetest.RunSources` checks them.
+
 ## To storage for webhook sources (migrations 25 to 27)
 
 This prepares the store for webhooks of other senders than GitHub. Nothing receives or serves them yet, and settings, routes and answers do not change. Every cursor stays good, those of `all` included.

@@ -246,11 +246,26 @@ type FaucetSource struct {
 	CreatedAt time.Time
 }
 
+type FaucetSourceKey struct {
+	ID          int64
+	PublicKey   []byte
+	PublishedAt time.Time
+}
+
 type FaucetSourceReader struct {
 	SourceID int64
 	UserID   int64
 	Login    string
 	AddedAt  time.Time
+}
+
+type FaucetSourceSecret struct {
+	ID        int64
+	SourceID  int64
+	PublicKey []byte
+	Sealed    []byte
+	AddedAt   time.Time
+	ExpiresAt sql.NullTime
 }
 
 type FaucetSubscription struct {

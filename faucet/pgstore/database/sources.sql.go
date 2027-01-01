@@ -29,6 +29,21 @@ func (q *Queries) AddSource(ctx context.Context, arg AddSourceParams) (FaucetSou
 	return i, err
 }
 
+const deleteEndedSourceSecrets = `-- name: DeleteEndedSourceSecrets :exec
+DELETE FROM faucet_source_secrets
+WHERE source_id = $1 AND expires_at <= $2::timestamptz
+`
+
+type DeleteEndedSourceSecretsParams struct {
+	SourceID int64
+	Now      time.Time
+}
+
+func (q *Queries) DeleteEndedSourceSecrets(ctx context.Context, arg DeleteEndedSourceSecretsParams) error {
+	_, err := q.db.ExecContext(ctx, deleteEndedSourceSecrets, arg.SourceID, arg.Now)
+	return err
+}
+
 const deleteSource = `-- name: DeleteSource :exec
 DELETE FROM faucet_sources WHERE id = $1
 `
@@ -76,6 +91,15 @@ func (q *Queries) DeleteSourceReader(ctx context.Context, arg DeleteSourceReader
 	return result.RowsAffected()
 }
 
+const deleteSourceSecrets = `-- name: DeleteSourceSecrets :exec
+DELETE FROM faucet_source_secrets WHERE source_id = $1
+`
+
+func (q *Queries) DeleteSourceSecrets(ctx context.Context, sourceID int64) error {
+	_, err := q.db.ExecContext(ctx, deleteSourceSecrets, sourceID)
+	return err
+}
+
 const deleteSourceSubscriptions = `-- name: DeleteSourceSubscriptions :execrows
 DELETE FROM faucet_subscriptions WHERE source_id = $1::bigint AND source_id > 0
 `
@@ -112,6 +136,75 @@ func (q *Queries) DeleteSubscriptionsWithoutReader(ctx context.Context, arg Dele
 	return result.RowsAffected()
 }
 
+const endSourceSecret = `-- name: EndSourceSecret :exec
+UPDATE faucet_source_secrets SET expires_at = $1::timestamptz
+WHERE source_id = $2 AND expires_at IS NULL
+`
+
+type EndSourceSecretParams struct {
+	ExpiresAt time.Time
+	SourceID  int64
+}
+
+func (q *Queries) EndSourceSecret(ctx context.Context, arg EndSourceSecretParams) error {
+	_, err := q.db.ExecContext(ctx, endSourceSecret, arg.ExpiresAt, arg.SourceID)
+	return err
+}
+
+const insertSourceSecret = `-- name: InsertSourceSecret :exec
+INSERT INTO faucet_source_secrets (source_id, public_key, sealed, added_at)
+VALUES ($1, $2, $3, $4)
+`
+
+type InsertSourceSecretParams struct {
+	SourceID  int64
+	PublicKey []byte
+	Sealed    []byte
+	AddedAt   time.Time
+}
+
+func (q *Queries) InsertSourceSecret(ctx context.Context, arg InsertSourceSecretParams) error {
+	_, err := q.db.ExecContext(ctx, insertSourceSecret,
+		arg.SourceID,
+		arg.PublicKey,
+		arg.Sealed,
+		arg.AddedAt,
+	)
+	return err
+}
+
+const listSourceKeys = `-- name: ListSourceKeys :many
+SELECT public_key, published_at FROM faucet_source_keys ORDER BY id DESC
+`
+
+type ListSourceKeysRow struct {
+	PublicKey   []byte
+	PublishedAt time.Time
+}
+
+func (q *Queries) ListSourceKeys(ctx context.Context) ([]ListSourceKeysRow, error) {
+	rows, err := q.db.QueryContext(ctx, listSourceKeys)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListSourceKeysRow
+	for rows.Next() {
+		var i ListSourceKeysRow
+		if err := rows.Scan(&i.PublicKey, &i.PublishedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSourceReaders = `-- name: ListSourceReaders :many
 SELECT source_id, user_id, login, added_at FROM faucet_source_readers WHERE source_id = $1 ORDER BY user_id
 `
@@ -130,6 +223,47 @@ func (q *Queries) ListSourceReaders(ctx context.Context, sourceID int64) ([]Fauc
 			&i.UserID,
 			&i.Login,
 			&i.AddedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSourceSecrets = `-- name: ListSourceSecrets :many
+SELECT id, source_id, public_key, sealed, added_at, expires_at FROM faucet_source_secrets
+WHERE source_id = $1 AND (expires_at IS NULL OR expires_at > $2::timestamptz)
+ORDER BY id DESC
+`
+
+type ListSourceSecretsParams struct {
+	SourceID int64
+	Now      time.Time
+}
+
+func (q *Queries) ListSourceSecrets(ctx context.Context, arg ListSourceSecretsParams) ([]FaucetSourceSecret, error) {
+	rows, err := q.db.QueryContext(ctx, listSourceSecrets, arg.SourceID, arg.Now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []FaucetSourceSecret
+	for rows.Next() {
+		var i FaucetSourceSecret
+		if err := rows.Scan(
+			&i.ID,
+			&i.SourceID,
+			&i.PublicKey,
+			&i.Sealed,
+			&i.AddedAt,
+			&i.ExpiresAt,
 		); err != nil {
 			return nil, err
 		}
@@ -203,6 +337,34 @@ func (q *Queries) PrincipalReadsSource(ctx context.Context, arg PrincipalReadsSo
 	return exists, err
 }
 
+const publishSourceKey = `-- name: PublishSourceKey :exec
+INSERT INTO faucet_source_keys (public_key, published_at)
+VALUES ($1, $2)
+ON CONFLICT (public_key) DO NOTHING
+`
+
+type PublishSourceKeyParams struct {
+	PublicKey   []byte
+	PublishedAt time.Time
+}
+
+func (q *Queries) PublishSourceKey(ctx context.Context, arg PublishSourceKeyParams) error {
+	_, err := q.db.ExecContext(ctx, publishSourceKey, arg.PublicKey, arg.PublishedAt)
+	return err
+}
+
+const purgeSourceSecrets = `-- name: PurgeSourceSecrets :execrows
+DELETE FROM faucet_source_secrets WHERE expires_at <= $1::timestamptz
+`
+
+func (q *Queries) PurgeSourceSecrets(ctx context.Context, now time.Time) (int64, error) {
+	result, err := q.db.ExecContext(ctx, purgeSourceSecrets, now)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const readsSource = `-- name: ReadsSource :one
 SELECT EXISTS (
   SELECT 1 FROM faucet_source_readers WHERE source_id = $1 AND user_id = $2
@@ -267,4 +429,16 @@ func (q *Queries) UpsertSourceReader(ctx context.Context, arg UpsertSourceReader
 		arg.AddedAt,
 	)
 	return err
+}
+
+const useSourceKey = `-- name: UseSourceKey :execrows
+UPDATE faucet_source_keys SET id = DEFAULT WHERE public_key = $1
+`
+
+func (q *Queries) UseSourceKey(ctx context.Context, publicKey []byte) (int64, error) {
+	result, err := q.db.ExecContext(ctx, useSourceKey, publicKey)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }

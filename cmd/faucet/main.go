@@ -144,12 +144,9 @@ func loadConfig(getenv func(string) string) (config, error) {
 		return config{}, xerrors.Errorf("%s must be a number from 1 to 65535", envPort)
 	}
 
-	githubAPI := getenv(envAPIURL)
-	if githubAPI == "" {
-		githubAPI = defaultAPIURL
-	}
-	if err := (faucet.TokenAuthorizer{BaseURL: githubAPI}).Validate(); err != nil {
-		return config{}, xerrors.Errorf("%s: %w", envAPIURL, err)
+	githubAPI, err := loadGitHubAPI(getenv)
+	if err != nil {
+		return config{}, err
 	}
 	cfg := config{databaseURL: getenv(envDatabaseURL), deployment: deploymentOf(getenv), secret: getenv(envSecret), port: port, githubAPI: githubAPI}
 	cfg.migrateURL, cfg.migrateVar = cfg.databaseURL, envDatabaseURL
@@ -187,6 +184,17 @@ func loadConfig(getenv func(string) string) (config, error) {
 		cfg.rawEvents = events
 	}
 	return cfg, nil
+}
+
+func loadGitHubAPI(getenv func(string) string) (string, error) {
+	githubAPI := getenv(envAPIURL)
+	if githubAPI == "" {
+		githubAPI = defaultAPIURL
+	}
+	if err := (faucet.TokenAuthorizer{BaseURL: githubAPI}).Validate(); err != nil {
+		return "", xerrors.Errorf("%s: %w", envAPIURL, err)
+	}
+	return githubAPI, nil
 }
 
 // loadPublicURL reads faucet's public URL: FAUCET_PUBLIC_URL, or on Vercel
@@ -280,11 +288,20 @@ func newHookAdmin(githubAPI, token, org, repo, rawID string) (redelivery.HookAdm
 
 func main() {
 	var err error
-	if len(os.Args) > 1 && os.Args[1] == "clients" {
+	command := ""
+	if len(os.Args) > 1 {
+		command = os.Args[1]
+	}
+	switch command {
+	case "clients", "sources":
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		err = runClients(ctx, os.Args[2:], os.Getenv, os.Stdout, os.Stderr)
+		if command == "clients" {
+			err = runClients(ctx, os.Args[2:], os.Getenv, os.Stdout, os.Stderr)
+		} else {
+			err = runSources(ctx, os.Args[2:], os.Getenv, os.Stdin, os.Stdout, os.Stderr)
+		}
 		stop()
-	} else {
+	default:
 		err = run()
 	}
 	if err != nil {
@@ -331,10 +348,16 @@ func run() error {
 	if err := migrateSchema(ctx, cfg, db); err != nil {
 		return err
 	}
+	// A preview that reaches production's database must not publish its key.
+	if cfg.webhook != nil && cfg.deployment.migrates() {
+		if err := publishSourceKey(ctx, cfg.webhook.Key, store, clock.Now(), logger); err != nil {
+			return err
+		}
+	}
 	cron := cronRoutes{
 		members: cfg.members, memberStore: store,
 		secret: []byte(cfg.cronSecret), svc: svc, retention: cfg.retention, delivers: cfg.webhook != nil, redeliverer: redeliverer, login: login,
-		clock: clock, logger: logger,
+		sources: store, clock: clock, logger: logger,
 	}
 	return serve(ctx, logger, cfg.port, newRouter(svc, tokens, login, cron, logger))
 }
