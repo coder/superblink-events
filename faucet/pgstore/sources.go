@@ -129,7 +129,8 @@ func (s *Store) inTx(ctx context.Context, run func(*database.Queries) error) err
 
 // RemoveSource deletes the source in a short transaction of its own, and then
 // its events, which can take long: an event or a subscribe that comes
-// meanwhile finds no source and waits for nothing.
+// meanwhile finds no source and waits for nothing. When the source is gone,
+// the call finishes a removal that failed between the two.
 func (s *Store) RemoveSource(ctx context.Context, id int64) (removed faucet.RemovedSource, err error) {
 	defer func() { err = endedBy(ctx, err) }()
 	err = s.changeSource(ctx, id, func(q *database.Queries) (err error) {
@@ -141,11 +142,16 @@ func (s *Store) RemoveSource(ctx context.Context, id int64) (removed faucet.Remo
 		}
 		return nil
 	})
-	if err != nil {
+	gone := xerrors.Is(err, faucet.ErrUnknownSource)
+	if err != nil && !gone {
 		return faucet.RemovedSource{}, err
 	}
-	if removed.Events, err = s.deleteSourceEvents(ctx, id); err != nil {
-		return removed, xerrors.Errorf("the source is gone, and its events stay until the retention ends: %w", err)
+	removed.Events, err = s.deleteSourceEvents(ctx, id)
+	switch {
+	case err != nil:
+		return removed, xerrors.Errorf("the source is gone, but events of it can be left; remove source %d again to delete them: %w", id, err)
+	case gone && removed.Events == 0:
+		return faucet.RemovedSource{}, faucet.ErrUnknownSource
 	}
 	return removed, nil
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -145,6 +146,51 @@ func TestALongRemovalOfASourceMakesNoEventWait(t *testing.T) {
 	got := <-done
 	require.NoError(t, got.err)
 	require.Equal(t, faucet.RemovedSource{Events: 1}, got.removed)
+}
+
+// TestARemovalThatFailedHalfwayCanBeFinished: a source can be removed because
+// it sent what must not be kept, so what a failed removal leaves must not have
+// to wait for the retention.
+func TestARemovalThatFailedHalfwayCanBeFinished(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := newDatabase(t, pgtest.URL(t))
+	store := pgstore.New(db)
+	send := func(src faucet.Source) faucet.Event {
+		t.Helper()
+		ev, _, err := store.InsertEvent(ctx, faucet.Event{Source: src.Name, SourceID: src.ID, DeliveryID: "m1", Type: "notes", Data: json.RawMessage(`{}`)})
+		require.NoError(t, err)
+		return ev
+	}
+	old, err := store.AddSource(ctx, "notes", time.Now())
+	require.NoError(t, err)
+	stored := send(old)
+
+	slow, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer func() { _ = slow.Rollback() }()
+	_, err = slow.ExecContext(ctx, `SELECT 1 FROM faucet_events WHERE id = $1 FOR UPDATE`, stored.ID)
+	require.NoError(t, err)
+	bounded, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	_, err = store.RemoveSource(bounded, old.ID)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.NotErrorIs(t, err, faucet.ErrUnknownSource)
+	require.ErrorContains(t, err, fmt.Sprintf("remove source %d again", old.ID), "the name no longer finds it")
+	require.NoError(t, slow.Rollback())
+
+	again, err := store.AddSource(ctx, "notes", time.Now())
+	require.NoError(t, err)
+	send(again)
+	removed, err := store.RemoveSource(ctx, old.ID)
+	require.NoError(t, err)
+	require.Equal(t, faucet.RemovedSource{Events: 1}, removed)
+	_, err = store.RemoveSource(ctx, old.ID)
+	require.ErrorIs(t, err, faucet.ErrUnknownSource, "nothing is left")
+
+	page, err := store.PollEvents(ctx, faucet.PollQuery{EventFilter: faucet.EventFilter{Target: faucet.SourceTarget(again.ID)}, Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, page.Events, 1, "the later source of the name keeps its events")
 }
 
 // TestASubscribeThatWaitsForADenyIsRefused: the check of the reader reads the

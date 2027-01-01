@@ -131,8 +131,10 @@ type SourceStore interface {
 	// of it in one transaction, or returns ErrUnknownSource. From then on no
 	// event and no subscription of it is stored. Then it deletes the events of
 	// the source, which no insert waits for. An error from that step leaves
-	// the source removed: nobody can read the events that are left, and Purge
-	// deletes them with the others of their time.
+	// the source removed, and nobody can read the events that are left. A
+	// call with the same ID then deletes those, and returns ErrUnknownSource
+	// only when there are none. Until then Purge deletes them with the others
+	// of their time.
 	RemoveSource(ctx context.Context, id int64) (RemovedSource, error)
 	// AllowSourceReader lets a GitHub user read the source, and gives a
 	// reader that it has already the new Login. It calls r.Validate, and
