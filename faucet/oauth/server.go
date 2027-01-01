@@ -71,6 +71,11 @@ type ServerDeps struct {
 	// Resources are the endpoints that this server serves. A client whose
 	// resource is not one of them gets no token.
 	Resources []string
+	// Sources adds the endpoint of every webhook source, at
+	// faucet.SourceMCPPath of its name, to Resources. Any name that a source
+	// can have will do, so that no answer tells which sources there are:
+	// SourceAccess checks each call.
+	Sources bool
 	// Login turns on the browser login. Nil leaves it off: the server then
 	// takes service clients only.
 	Login *BrowserLogin
@@ -94,6 +99,7 @@ type Server struct {
 	logger    slog.Logger
 	issuer    string
 	resources []string
+	sources   bool
 	// grants is the grant table of this server.
 	grants    map[string]grant
 	workloads *workloadChecker
@@ -117,7 +123,7 @@ func NewServer(d ServerDeps) (*Server, error) {
 	}
 	s := &Server{
 		store: d.Store, clock: d.Clock, logger: d.Logger, issuer: d.Issuer,
-		resources: slices.Clone(d.Resources), grants: maps.Clone(grants),
+		resources: slices.Clone(d.Resources), sources: d.Sources, grants: maps.Clone(grants),
 		workloads: newWorkloadChecker(faucet.NewHTTPClient(d.WorkloadKeys), d.Clock),
 	}
 	if d.WorkloadKeys.AllowInsecureLoopback {
@@ -420,8 +426,31 @@ func (s *Server) clientCredentials(r *http.Request, form url.Values) (tokenRespo
 	return resp, nil
 }
 
+// serves reports whether resource is an endpoint of this server.
+func (s *Server) serves(resource string) bool {
+	return s.sourceOf(resource) != "" || slices.Contains(s.resources, resource)
+}
+
+// endpoints are the resources that serves accepts, for a client's developer.
+func (s *Server) endpoints() []string {
+	if !s.sources {
+		return s.resources
+	}
+	return append(slices.Clone(s.resources), s.issuer+faucet.SourceMCPPath("<webhook source>"))
+}
+
+// sourceOf returns the name of the webhook source whose endpoint resource is,
+// and "" for any other resource.
+func (s *Server) sourceOf(resource string) string {
+	path, ok := strings.CutPrefix(resource, s.issuer)
+	if !ok || !s.sources {
+		return ""
+	}
+	return faucet.SourceOfMCPPath(path)
+}
+
 func (s *Server) checkServed(ctx context.Context, c Client) error {
-	if slices.Contains(s.resources, c.Resource) {
+	if s.serves(c.Resource) {
 		return nil
 	}
 	s.logger.Warn(ctx, "a client is for an endpoint that this server does not serve", slog.F("client_id", c.ID), slog.F("resource", c.Resource))

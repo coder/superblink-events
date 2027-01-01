@@ -51,6 +51,8 @@ A caller of `/github/mcp` proves who it is in one of three ways, each of which g
 - **A client ID and secret** that an operator made for a service agent, which holds no GitHub token (see [docs/service-accounts.md](docs/service-accounts.md)).
 - **A workload's own token.** A Vercel function or a Kubernetes pod trades the token that its platform signs for it for a token of a service client, with no stored secret (see [docs/service-accounts.md](docs/service-accounts.md#log-in-with-a-workload-identity)).
 
+It can also take the webhooks of other products that sign them as [Standard Webhooks](https://www.standardwebhooks.com) says. An operator adds each one by name, with no redeploy and no code for it, and agents read it at an MCP endpoint of its own, `/{source}/mcp` (see [docs/webhook-sources.md](docs/webhook-sources.md)).
+
 Superblink Events takes no GitHub token as a bearer token. It answers one as it answers a request with no token, with a 401 whose challenge leads the client to Superblink Events' login server, and never sends it to GitHub (see [docs/upgrading.md](docs/upgrading.md#github-tokens-are-refused)).
 
 Redelivery and [organization membership filters](docs/events.md#membership-filters) are optional. Each uses separate GitHub credentials.
@@ -146,7 +148,7 @@ The packages:
 
 - [docs/events.md](docs/events.md): the event names, their actions and filters, and the GitHub webhook to set up.
 - [docs/webhooks.md](docs/webhooks.md): the contract for a callback receiver (signatures, retries, cursors, control messages, secret rotation).
-- [docs/webhook-sources.md](docs/webhook-sources.md): how an operator adds senders other than GitHub, changes their secrets and decides who reads them.
+- [docs/webhook-sources.md](docs/webhook-sources.md): how an operator adds senders other than GitHub, changes their secrets and decides who reads them, and how agents read them.
 - [docs/redelivery.md](docs/redelivery.md): how failed GitHub deliveries are recovered, with the sweep's guarantees, capacity and known limits.
 - [docs/security.md](docs/security.md): the three kinds of caller, the access checks, what protects the browser login and workload logins, the callback URL guard and secret handling.
 - [docs/deploy.md](docs/deploy.md): deploying and operating Superblink Events, and what each scheduled route answers.

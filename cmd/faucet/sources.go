@@ -35,10 +35,11 @@ const sourcesUsage = `usage:
   faucet sources keys [-use <fingerprint>]
 
 A source is a sender of Standard Webhooks, such as a SaaS product. Its name is
-a part of the URL that the sender posts to.
+a part of the URL that the sender posts to, and of the MCP endpoint that
+agents read it at.
 The commands read DATABASE_URL and Superblink Events' public URL as the server does:
 FAUCET_PUBLIC_URL, or on Vercel production https://$VERCEL_PROJECT_PRODUCTION_URL.
-add prints the URL to register at the sender, and then asks for the signing
+add prints both URLs: url is the one to register at the sender. Then it asks for the signing
 secret that the sender shows, which starts with whsec_. With no secret yet,
 press Enter and set it later with rotate. Both read the secret from standard
 input when that is no terminal. They encrypt it so that only the server can
@@ -147,10 +148,10 @@ func (c sourcesCommand) add(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintf(c.stdout, "source_id: %d\nurl: %s\n", src.ID, c.sourceURL(src)); err != nil {
+	if _, err := fmt.Fprintf(c.stdout, "source_id: %d\nurl: %s\nmcp_url: %s\n", src.ID, c.sourceURL(src), c.at(faucet.SourceMCPPath(src.Name))); err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintf(c.stderr, "Register the URL at the sender, which then shows its signing secret.\nNobody can read %s yet: let a user with faucet sources allow %s -user <GitHub login>.\n", name, name); err != nil {
+	if _, err := fmt.Fprintf(c.stderr, "Register url at the sender, which then shows its signing secret.\nNobody can read %s yet: let a user with faucet sources allow %s -user <GitHub login>, or a service with faucet clients create -grant source:%s <client-id>.\n", name, name, name); err != nil {
 		return err
 	}
 	later := "set the secret with faucet sources rotate " + name
@@ -271,7 +272,7 @@ func (c sourcesCommand) allow(ctx context.Context, args []string) error {
 	if err := c.store.AllowSourceReader(ctx, src.ID, faucet.SourceReader{UserID: id, Login: login, AddedAt: c.now}); err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(c.stdout, "%s#%d can read %s.\n", login, id, src.Name)
+	_, err = fmt.Fprintf(c.stdout, "%s#%d can read %s at %s.\n", login, id, src.Name, c.at(faucet.SourceMCPPath(src.Name)))
 	return err
 }
 
@@ -449,8 +450,10 @@ func (c sourcesCommand) parse(ctx context.Context, flags *flag.FlagSet, args []s
 	return src, err
 }
 
-func (c sourcesCommand) sourceURL(src faucet.Source) string {
-	path := "/webhook/" + src.Name
+func (c sourcesCommand) sourceURL(src faucet.Source) string { return c.at("/webhook/" + src.Name) }
+
+// at is the URL of path on the server.
+func (c sourcesCommand) at(path string) string {
 	if c.publicURL == nil {
 		return "<public URL>" + path
 	}

@@ -14,7 +14,7 @@ One file per user-facing behavior of the Superblink Events server at PR 8b, from
 | [Ping](ingest-ping.md) | `POST /webhook/github` | `tests/ingest-ping.e2e.ts` | tested |
 | [Oversize body](ingest-oversize.md) | `POST /webhook/github` | `tests/ingest-oversize.e2e.ts` | tested |
 | [Wrong method](ingest-wrong-method.md) | `/webhook/github` | `tests/ingest-wrong-method.e2e.ts` | tested |
-| [Webhook sources](webhook-sources.md) | `faucet sources`, then `POST /webhook/{source}` and the events table | `tests/webhook-sources.e2e.ts` | tested |
+| [Webhook sources](webhook-sources.md) | `faucet sources`, then `POST /webhook/{source}` and the MCP endpoint `/<name>/mcp` | `tests/webhook-sources.e2e.ts` | tested |
 | [Startup configuration](startup.md) | the `faucet` process, before it listens | `tests/startup.e2e.ts` | tested |
 | [MCP paths](mcp-paths.md) | `POST /github/mcp` and its alias `POST /mcp` | `tests/mcp-paths.e2e.ts` | tested |
 | [Wait tool](wait-tool.md) | `POST /github/mcp` | `tests/wait-tool.e2e.ts` | tested |

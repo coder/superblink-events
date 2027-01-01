@@ -122,7 +122,7 @@ func (s *Server) workloadClient(ctx context.Context, id string) (Client, []Trust
 		return Client{}, nil, xerrors.Errorf("read the client: %w", err)
 	case !c.Live():
 		return Client{}, nil, clientRefusalError("the client is disabled")
-	case !slices.Contains(s.resources, c.Resource):
+	case !s.serves(c.Resource):
 		return Client{}, nil, clientRefusalError("the client is for " + c.Resource + ", which this server does not serve")
 	}
 	stored, err := s.store.TrustRules(ctx, c.ID)

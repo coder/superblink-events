@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 	"time"
 
@@ -152,7 +151,7 @@ func (s *Server) endSession(ctx context.Context, id string, now time.Time, answe
 // 8707) name another endpoint than the login's. A request that names none
 // asks for the login's.
 func (s *Server) servedResource(form url.Values, login string) error {
-	if !slices.Contains(s.resources, login) {
+	if !s.serves(login) {
 		return badRequest("invalid_grant", "the login is for "+login+", which this server does not serve: log in again")
 	}
 	for _, resource := range form["resource"] {

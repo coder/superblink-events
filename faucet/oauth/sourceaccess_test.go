@@ -138,3 +138,16 @@ func TestAUserReadsTheSourcesWhoseReadersHoldTheirGitHubID(t *testing.T) {
 	_, err = access.SourceID(ctx, octocat, "notes")
 	require.ErrorIs(t, err, faucet.ErrNoSourceAccess, "a deny counts from the next call")
 }
+
+func TestTheGrantOfASourceGoesWithNoOther(t *testing.T) {
+	t.Parallel()
+	for name, grants := range map[string][]string{"": {"repo:coder/faucet", "org:coder#7", "members:7", "all"}, "notes": {"source:notes#3"}} {
+		got, err := oauth.SourceOfGrants(grants)
+		require.NoError(t, err)
+		require.Equal(t, name, got)
+	}
+	for _, grants := range [][]string{{"source:notes#3", "all"}, {"all", "source:notes#3"}, {"source:notes#3", "source:security#4"}} {
+		_, err := oauth.SourceOfGrants(grants)
+		require.ErrorContains(t, err, "source:notes#3 needs a client of its own", "%v", grants)
+	}
+}

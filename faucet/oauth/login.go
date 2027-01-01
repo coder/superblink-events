@@ -10,7 +10,6 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 	"time"
 
@@ -170,7 +169,7 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request) {
 	}
 	http.SetCookie(w, loginCookie(browserCookieName(id), browser, http.SameSiteStrictMode))
 	s.logger.Debug(ctx, "consent page shown", host, slog.F("request_id", id))
-	writePage(w, http.StatusOK, "consent", newConsentPage(request, sealed, derive(consentFormLabel, browser)))
+	writePage(w, http.StatusOK, "consent", s.newConsentPage(request, sealed, derive(consentFormLabel, browser)))
 }
 
 // readAuthorization parses an authorization request into the fields of a
@@ -219,8 +218,8 @@ func (s *Server) readAuthorization(ctx context.Context, rawQuery string) (AuthRe
 		reason = "code_challenge must be a PKCE challenge made with S256: 43 base64url characters"
 	case q.Get("code_challenge_method") != "S256":
 		reason = "code_challenge_method must be S256"
-	case !slices.Contains(s.resources, resource):
-		reason = "resource must be an endpoint of this Superblink Events server: " + strings.Join(s.resources, ", ")
+	case !s.serves(resource):
+		reason = "resource must be an endpoint of this Superblink Events server: " + strings.Join(s.endpoints(), ", ")
 	case len(state) > maxClientStateBytes:
 		reason = fmt.Sprintf("state must be at most %d bytes", maxClientStateBytes)
 	}

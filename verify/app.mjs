@@ -306,6 +306,8 @@ async function startGitHubStub({ hookToken, control, revoked, app }) {
       }
       // GitHub answers 404 for a private repository to a request with no token.
       if (/^\/repositories\/\d+$/.test(url.pathname)) return reply(res, 404, { message: 'Not Found', status: '404' });
+      // Anyone can look a user up by login.
+      if (url.pathname === `/users/${PERSON.login}`) return reply(res, 200, { ...PERSON, type: 'User' });
       if (!isPerson(req.headers.authorization)) return reply(res, 401, { message: 'Bad credentials' });
       if (url.pathname === '/user') return reply(res, 200, PERSON);
       const repo = /^\/repos\/verify\/r(\d+)$/.exec(url.pathname);

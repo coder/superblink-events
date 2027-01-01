@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/xerrors"
 
@@ -34,11 +35,33 @@ func principalFrom(ctx context.Context) (faucet.Principal, error) {
 	return p, nil
 }
 
-func newMCPHandler(svc *faucet.Service) http.Handler {
-	srv := mcp.NewServer(&mcp.Implementation{Name: mcpServerName, Title: mcpServerTitle, Version: mcpServerVersion}, &mcp.ServerOptions{
-		Capabilities: faucet.ServerCapabilities(),
-	})
+func newGitHubMCPHandler(svc *faucet.Service) http.Handler {
+	srv := newMCPServer(mcpServerTitle, nil)
 	svc.Register(srv)
+	return newMCPHandler(srv)
+}
+
+// newSourceMCPHandler serves the MCP endpoint of every webhook source, for a
+// route that perSource serves.
+func newSourceMCPHandler(svc *faucet.Service) http.Handler {
+	// Every source has the same schemas, and each request makes a server.
+	schemas := mcp.NewSchemaCache()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		name := chi.URLParam(r, "source")
+		srv := newMCPServer(mcpServerTitle+": "+name, schemas)
+		svc.RegisterSource(srv, name)
+		newMCPHandler(srv).ServeHTTP(w, r)
+	})
+}
+
+func newMCPServer(title string, schemas *mcp.SchemaCache) *mcp.Server {
+	return mcp.NewServer(&mcp.Implementation{Name: mcpServerName, Title: title, Version: mcpServerVersion}, &mcp.ServerOptions{
+		Capabilities: faucet.ServerCapabilities(),
+		SchemaCache:  schemas,
+	})
+}
+
+func newMCPHandler(srv *mcp.Server) http.Handler {
 	return faucet.RequireEventName(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{
 		Stateless:                    true,
 		JSONResponse:                 true,

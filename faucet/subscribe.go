@@ -183,8 +183,14 @@ type eventsUnsubscribeResult struct {
 }
 
 type subscribeRequest struct {
-	entry       *catalogEntry
-	arguments   pollArguments
+	entry     *catalogEntry
+	arguments pollArguments
+	terms     subscribeTerms
+}
+
+// subscribeTerms are what a subscribe asks for beside the events: where they
+// go, from where they start, and for how long.
+type subscribeTerms struct {
 	callbackURL string
 	secret      subscriberSecret
 	cursor      *cursor
@@ -224,9 +230,31 @@ func (s *Service) subscribeMethod(ctx context.Context, _ *mcp.ServerSession, p *
 	if err != nil {
 		return nil, accessError(err)
 	}
-	canonical := canonicalArguments(req.arguments.eventArguments, membership)
-	key := NewSubscriptionKeyHash(principal.Login, req.callbackURL, req.entry.name, canonical)
-	target, err := s.authorizeFreshTarget(ctx, logger, principal, "subscribe", req.arguments.targetArguments)
+	return s.subscribe(ctx, logger, wh, principal, subscribedEvents{
+		name:      req.entry.name,
+		types:     req.entry.types(req.arguments.Actions),
+		arguments: canonicalArguments(req.arguments.eventArguments, membership),
+		authorize: func() (Target, error) {
+			return s.authorizeFreshTarget(ctx, logger, principal, "subscribe", req.arguments.targetArguments)
+		},
+	}, req.terms)
+}
+
+// subscribedEvents are the events that a subscription asks for.
+type subscribedEvents struct {
+	name string
+	// types are the stored types of name.
+	types []string
+	// arguments are in their one spelling.
+	arguments json.RawMessage
+	// authorize returns the target when the caller may read it now.
+	authorize func() (Target, error)
+}
+
+// subscribe makes or renews the subscription of principal to ev.
+func (s *Service) subscribe(ctx context.Context, logger slog.Logger, wh *webhookState, principal Principal, ev subscribedEvents, req subscribeTerms) (*eventsSubscribeResult, error) {
+	key := NewSubscriptionKeyHash(principal.Login, req.callbackURL, ev.name, ev.arguments)
+	target, err := ev.authorize()
 	if err != nil {
 		if xerrors.Is(err, ErrNoAccess) {
 			s.endRevokedSubscription(ctx, logger, wh, principal, key)
@@ -255,9 +283,9 @@ func (s *Service) subscribeMethod(ctx context.Context, _ *mcp.ServerSession, p *
 		KeyHash:     key,
 		Principal:   principal.Login,
 		CallbackURL: req.callbackURL,
-		EventType:   req.entry.name,
-		EventTypes:  req.entry.types(req.arguments.Actions),
-		Arguments:   canonical,
+		EventType:   ev.name,
+		EventTypes:  ev.types,
+		Arguments:   ev.arguments,
 		Target:      target,
 		SecretEnc:   sealed,
 		Cursor:      start.After,
@@ -273,6 +301,10 @@ func (s *Service) subscribeMethod(ctx context.Context, _ *mcp.ServerSession, p *
 			s.sendTerminated(ctx, logger, wh, row)
 		}
 		return nil, accessError(ErrMembershipAccess)
+	case xerrors.Is(err, ErrNoSourceAccess):
+		// The source was removed or the user denied since the check above,
+		// which deleted the subscriptions too.
+		return nil, accessError(ErrNoSourceAccess)
 	case xerrors.Is(err, ErrSubscriptionLimit):
 		logger.Info(ctx, "subscribe refused, limit reached", slog.F("login", principal.Login))
 		return nil, rpcError(codeResourceExhausted, "subscription limit reached",
@@ -315,11 +347,7 @@ func (s *Service) unsubscribeMethod(ctx context.Context, _ *mcp.ServerSession, p
 	if err != nil {
 		return nil, err
 	}
-	d, err := decodeDelivery(p.fields.Delivery)
-	if err != nil {
-		return nil, err
-	}
-	callbackURL, err := d.callbackURL(wh.allowInsecureLoopback)
+	callbackURL, err := parseUnsubscribeURL(p, wh.allowInsecureLoopback)
 	if err != nil {
 		return nil, err
 	}
@@ -335,6 +363,15 @@ func (s *Service) unsubscribeMethod(ctx context.Context, _ *mcp.ServerSession, p
 	}
 	key := NewSubscriptionKeyHash(principal.Login, callbackURL, entry.name, canonicalArguments(args.eventArguments, membership))
 	return s.endSubscription(ctx, logger, principal, key)
+}
+
+// parseUnsubscribeURL reads the callback URL of the subscription to end.
+func parseUnsubscribeURL(p *subscriptionParams, allowInsecureLoopback bool) (string, error) {
+	d, err := decodeDelivery(p.fields.Delivery)
+	if err != nil {
+		return "", err
+	}
+	return d.callbackURL(allowInsecureLoopback)
 }
 
 // endSubscription deletes the caller's live subscription of key.
@@ -395,7 +432,7 @@ func (wh *webhookState) verifyCallback(ctx context.Context, logger slog.Logger, 
 // so does a legacy cursor. A cursor below the oldest event the store can
 // still serve, which is the purge mark or the maxAgeMs floor, is moved up to
 // it and reported as truncated.
-func startQuery(now time.Time, target Target, req subscribeRequest) StartQuery {
+func startQuery(now time.Time, target Target, req subscribeTerms) StartQuery {
 	if req.cursor == nil || req.cursor.legacy {
 		return StartQuery{Target: target, Since: now}
 	}
@@ -422,35 +459,40 @@ func parseSubscribe(p *subscriptionParams, allowInsecureLoopback bool) (subscrib
 	if err != nil {
 		return subscribeRequest{}, err
 	}
+	terms, err := parseSubscribeTerms(p, allowInsecureLoopback)
+	return subscribeRequest{entry: entry, arguments: args, terms: terms}, err
+}
+
+func parseSubscribeTerms(p *subscriptionParams, allowInsecureLoopback bool) (subscribeTerms, error) {
 	d, err := decodeDelivery(p.fields.Delivery)
 	if err != nil {
-		return subscribeRequest{}, err
+		return subscribeTerms{}, err
 	}
 	callbackURL, err := d.callbackURL(allowInsecureLoopback)
 	if err != nil {
-		return subscribeRequest{}, err
+		return subscribeTerms{}, err
 	}
 	secret, err := d.subscriberSecret()
 	if err != nil {
-		return subscribeRequest{}, err
+		return subscribeTerms{}, err
 	}
-	req := subscribeRequest{entry: entry, arguments: args, callbackURL: callbackURL, secret: secret}
+	req := subscribeTerms{callbackURL: callbackURL, secret: secret}
 	if req.ttl, err = parseTTL(p.fields.TTLMs); err != nil {
-		return subscribeRequest{}, err
+		return subscribeTerms{}, err
 	}
 	if !isAbsent(p.fields.Cursor) {
 		var cursor string
 		if json.Unmarshal(p.fields.Cursor, &cursor) != nil {
-			return subscribeRequest{}, invalidParams("cursor must be a string")
+			return subscribeTerms{}, invalidParams("cursor must be a string")
 		}
 		c, ok := decodeCursor(cursor)
 		if !ok {
-			return subscribeRequest{}, invalidParams("cursor is not one this server returned")
+			return subscribeTerms{}, invalidParams("cursor is not one this server returned")
 		}
 		req.cursor = &c
 	}
 	if req.maxAge, err = parseMaxAge(p.fields.MaxAgeMs); err != nil {
-		return subscribeRequest{}, err
+		return subscribeTerms{}, err
 	}
 	return req, nil
 }
@@ -499,13 +541,21 @@ func parseInteger(raw json.RawMessage) (int64, error) {
 	return int64(f), nil
 }
 
-func parseSubscriptionName(rawName, arguments json.RawMessage, input func(*catalogEntry) *jsonschema.Resolved) (*catalogEntry, pollArguments, error) {
+func parseEventName(raw json.RawMessage) (string, error) {
 	var name string
-	if !isAbsent(rawName) && json.Unmarshal(rawName, &name) != nil {
-		return nil, pollArguments{}, invalidParams("name must be a string")
+	if !isAbsent(raw) && json.Unmarshal(raw, &name) != nil {
+		return "", invalidParams("name must be a string")
 	}
 	if name == "" {
-		return nil, pollArguments{}, invalidParams("name is required")
+		return "", invalidParams("name is required")
+	}
+	return name, nil
+}
+
+func parseSubscriptionName(rawName, arguments json.RawMessage, input func(*catalogEntry) *jsonschema.Resolved) (*catalogEntry, pollArguments, error) {
+	name, err := parseEventName(rawName)
+	if err != nil {
+		return nil, pollArguments{}, err
 	}
 	entry, err := eventByName(name)
 	if err != nil {

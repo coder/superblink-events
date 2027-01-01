@@ -97,7 +97,7 @@ func (s *Service) Register(srv *mcp.Server) {
 			"a filter that no name in types offers is an error. Membership filters require only PR names. Field filters: " + fieldFiltersOffered() + ".",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, Title: "Wait for GitHub events"},
 	}, s.waitForEvents)
-	s.registerEvents(srv)
+	registerEvents(srv, s)
 }
 
 type waitRequest struct {
@@ -196,20 +196,9 @@ func (in waitInput) parse() (waitRequest, error) {
 	if in.PR != 0 && !slices.ContainsFunc(types, func(t string) bool { return !storedTypes[t].family.noPRs }) {
 		return waitRequest{}, xerrors.New("pr matches none of these types, because GitHub names no pull request in them; filter by sha")
 	}
-	var start *cursor
-	if in.Cursor != nil {
-		c, ok := decodeCursor(*in.Cursor)
-		if !ok {
-			return waitRequest{}, xerrors.New("cursor is not one this server returned")
-		}
-		start = &c
-	}
-	seconds := defaultWaitSeconds
-	if in.TimeoutS != nil {
-		seconds = *in.TimeoutS
-	}
-	if seconds < 1 || seconds > maxWaitSeconds {
-		return waitRequest{}, xerrors.Errorf("timeout_s must be from 1 to %d", maxWaitSeconds)
+	start, timeout, err := parseWaitStart(in.Cursor, in.TimeoutS)
+	if err != nil {
+		return waitRequest{}, err
 	}
 
 	slices.Sort(types)
@@ -225,8 +214,28 @@ func (in waitInput) parse() (waitRequest, error) {
 			Limit: pageLimit,
 		},
 		cursor:  start,
-		timeout: time.Duration(seconds) * time.Second,
+		timeout: timeout,
 	}, nil
+}
+
+// parseWaitStart reads the cursor and the timeout_s of a wait.
+func parseWaitStart(after *string, timeoutS *int) (*cursor, time.Duration, error) {
+	var start *cursor
+	if after != nil {
+		c, ok := decodeCursor(*after)
+		if !ok {
+			return nil, 0, xerrors.New("cursor is not one this server returned")
+		}
+		start = &c
+	}
+	seconds := defaultWaitSeconds
+	if timeoutS != nil {
+		seconds = *timeoutS
+	}
+	if seconds < 1 || seconds > maxWaitSeconds {
+		return nil, 0, xerrors.Errorf("timeout_s must be from 1 to %d", maxWaitSeconds)
+	}
+	return start, time.Duration(seconds) * time.Second, nil
 }
 
 func (s *Service) waitForEvents(ctx context.Context, _ *mcp.CallToolRequest, in waitInput) (*mcp.CallToolResult, waitOutput, error) {
@@ -249,30 +258,39 @@ func (s *Service) waitForEvents(ctx context.Context, _ *mcp.CallToolRequest, in 
 		return nil, waitOutput{}, err
 	}
 
-	release, ok := s.waits.acquire(p.Login)
-	if !ok {
-		logger.Info(ctx, "wait refused, too many open", slog.F("login", p.Login))
-		return nil, waitOutput{}, errTooManyWaits
-	}
-	defer release()
-
-	req.query.After, err = s.startCursor(ctx, req)
+	page, truncated, err := s.wait(ctx, logger, p, req)
 	if err != nil {
-		return nil, waitOutput{}, storeError(ctx, logger, err)
+		return nil, waitOutput{}, err
 	}
-	page, truncated, err := s.poll(ctx, req)
-	if err != nil {
-		return nil, waitOutput{}, storeError(ctx, logger, err)
-	}
-
-	legacy := req.cursor != nil && req.cursor.legacy
-	out := waitOutput{Events: make([]waitEvent, len(page.Events)), Cursor: encodeCursor(page.Next), Truncated: truncated || legacy}
+	out := waitOutput{Events: make([]waitEvent, len(page.Events)), Cursor: encodeCursor(page.Next), Truncated: truncated}
 	for i, ev := range page.Events {
 		if out.Events[i], err = toWaitEvent(ev, req.query.Target); err != nil {
 			return nil, waitOutput{}, storeError(ctx, logger, err)
 		}
 	}
 	return nil, out, nil
+}
+
+// wait holds one of p's places for a wait until a page has events or the
+// timeout of req passes. truncated says that events may be missing between
+// the cursor of req and the page.
+func (s *Service) wait(ctx context.Context, logger slog.Logger, p Principal, req waitRequest) (page PollPage, truncated bool, err error) {
+	release, ok := s.waits.acquire(p.Login)
+	if !ok {
+		logger.Info(ctx, "wait refused, too many open", slog.F("login", p.Login))
+		return PollPage{}, false, errTooManyWaits
+	}
+	defer release()
+
+	req.query.After, err = s.startCursor(ctx, req)
+	if err != nil {
+		return PollPage{}, false, storeError(ctx, logger, err)
+	}
+	page, truncated, err = s.poll(ctx, req)
+	if err != nil {
+		return PollPage{}, false, storeError(ctx, logger, err)
+	}
+	return page, truncated || req.cursor != nil && req.cursor.legacy, nil
 }
 
 // principal returns the caller of this request when it holds scope, the

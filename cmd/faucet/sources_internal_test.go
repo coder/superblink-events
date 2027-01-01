@@ -115,7 +115,7 @@ func TestTheSourcesCommandAddsRotatesAndRemovesASource(t *testing.T) {
 
 	out, notice, err := r.run(first+"\n", "add", "notes")
 	require.NoError(t, err)
-	require.Equal(t, "source_id: 1\nurl: https://faucet.example.com/webhook/notes\n", out)
+	require.Equal(t, "source_id: 1\nurl: https://faucet.example.com/webhook/notes\nmcp_url: https://faucet.example.com/notes/mcp\n", out)
 	require.Contains(t, notice, "Nobody can read notes yet")
 	require.NotContains(t, out+notice, first)
 	require.Equal(t, []string{first}, r.secrets("notes"))
@@ -262,7 +262,7 @@ func TestTheSourcesCommandAllowsAndDeniesGitHubUsers(t *testing.T) {
 		return ids
 	}
 
-	require.Equal(t, "Octocat#583231 can read notes.\n", r.mustRun("", "allow", "notes", "-user", "octocat"))
+	require.Equal(t, "Octocat#583231 can read notes at https://faucet.example.com/notes/mcp.\n", r.mustRun("", "allow", "notes", "-user", "octocat"))
 	require.Equal(t, []int64{583231}, readers())
 	require.Contains(t, r.mustRun("", "list"), "Octocat#583231")
 	for name, user := range map[string]string{"an organization": "coder", "nobody": "ghost-user", "no login": "../repos", "no user": ""} {

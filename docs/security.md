@@ -2,7 +2,7 @@
 
 ## Three kinds of caller
 
-Superblink Events returns events only for repositories that the caller may read. A caller of `/github/mcp` is one of three kinds:
+Superblink Events returns events only for repositories that the caller may read, and of [webhook sources](#webhooks-of-sources) that an operator let them read. A caller of `/github/mcp`, or of the endpoint of a source, is one of three kinds:
 
 | Caller | Its bearer token | Who decides what it may read | GitHub token that Superblink Events keeps for it |
 | --- | --- | --- | --- |
@@ -103,6 +103,10 @@ A workload logs in as a service client with a token that its platform signed, so
 `POST /webhook/{source}` is open to anyone, as every webhook receiver is. Superblink Events stores nothing before one of the source's secrets has verified the signature, which covers the ID, the time and the whole body. It refuses a time more than 5 minutes from its own, and drops a repeated ID, so a captured request can't be replayed. A request with well-formed headers costs at most two database lookups, and its body is at most 256 KiB.
 
 An unknown source, a source without a secret and a wrong signature get the same answer, so a guess doesn't tell which products you use. How long the answer takes can still hint at it.
+
+`/{source}/mcp` doesn't tell either. Every name that a source can have gets the same 401, the same metadata and the same login. The check comes after the login, at every call, and refuses an unknown source as it refuses one that the caller may not read. It reads the operator's list of readers, or the grants of the service, from the database each time, so an access that you take away ends with the caller's next request. A wait that runs then can go on for up to 50 more seconds. What a user can read on GitHub has no part in it.
+
+**The payloads are untrusted text**, and a signature only proves which product sent them. The wait tool tells the agent so, and that stops no planted instruction by itself: don't give an agent that reads a source more rights than you would trust the authors of its content with.
 
 ## Callback URLs
 
