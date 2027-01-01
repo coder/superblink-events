@@ -65,9 +65,9 @@ func requireWaitForSource(t *testing.T, db *sql.DB) {
 	}, 10*time.Second, 5*time.Millisecond, "nothing waits for the lock of the source")
 }
 
-// TestAnEventThatWaitsForTheRemovalOfItsSourceHoldsUpNoOther: a removal can
-// take long, and GitHub waits 10 seconds for an answer.
-func TestAnEventThatWaitsForTheRemovalOfItsSourceHoldsUpNoOther(t *testing.T) {
+// TestAnEventThatWaitsForAChangeOfItsSourceHoldsUpNoOther: GitHub waits 10
+// seconds for an answer, whatever holds up another sender's event.
+func TestAnEventThatWaitsForAChangeOfItsSourceHoldsUpNoOther(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	db := newDatabase(t, pgtest.URL(t))
@@ -96,6 +96,55 @@ func TestAnEventThatWaitsForTheRemovalOfItsSourceHoldsUpNoOther(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, removal.Commit())
 	require.ErrorIs(t, <-late, faucet.ErrUnknownSource)
+}
+
+// TestALongRemovalOfASourceMakesNoEventWait: an event that waited would keep
+// one of the few connections of the server, and a busy source would take them
+// all.
+func TestALongRemovalOfASourceMakesNoEventWait(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := newDatabase(t, pgtest.URL(t))
+	store := pgstore.New(db)
+	src, err := store.AddSource(ctx, "notes", time.Now())
+	require.NoError(t, err)
+	event := func(id string) faucet.Event {
+		return faucet.Event{Source: src.Name, SourceID: src.ID, DeliveryID: id, Type: "notes", Data: json.RawMessage(`{}`)}
+	}
+	stored, _, err := store.InsertEvent(ctx, event("m1"))
+	require.NoError(t, err)
+
+	slow, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer func() { _ = slow.Rollback() }()
+	_, err = slow.ExecContext(ctx, `SELECT 1 FROM faucet_events WHERE id = $1 FOR UPDATE`, stored.ID)
+	require.NoError(t, err)
+	type result struct {
+		removed faucet.RemovedSource
+		err     error
+	}
+	done := make(chan result, 1)
+	go func() {
+		removed, err := store.RemoveSource(ctx, src.ID)
+		done <- result{removed, err}
+	}()
+	require.Eventually(t, func() bool {
+		var deleting bool
+		err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%DELETE FROM faucet_events%')`).Scan(&deleting)
+		return err == nil && deleting
+	}, 10*time.Second, 5*time.Millisecond, "the removal does not get to the events")
+
+	bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	_, _, err = store.InsertEvent(bounded, event("m2"))
+	require.ErrorIs(t, err, faucet.ErrUnknownSource, "a late event is refused at once")
+	_, err = store.SourceByName(bounded, src.Name)
+	require.ErrorIs(t, err, faucet.ErrUnknownSource, "nobody finds the source while its events go")
+
+	require.NoError(t, slow.Rollback())
+	got := <-done
+	require.NoError(t, got.err)
+	require.Equal(t, faucet.RemovedSource{Events: 1}, got.removed)
 }
 
 // TestASubscribeThatWaitsForADenyIsRefused: the check of the reader reads the

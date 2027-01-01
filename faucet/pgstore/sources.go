@@ -97,27 +97,28 @@ func (s *Store) Sources(ctx context.Context) (_ []faucet.Source, err error) {
 }
 
 // changeSource runs change in a transaction that holds the lock of the
-// source, which every insert of its events and subscriptions shares.
-func (s *Store) changeSource(ctx context.Context, id int64, before, change func(*database.Queries) error) error {
+// source, which every insert of its events and subscriptions shares. An insert
+// waits for it with a connection of the pool, so change must be short.
+func (s *Store) changeSource(ctx context.Context, id int64, change func(*database.Queries) error) error {
+	return s.inTx(ctx, func(q *database.Queries) error {
+		_, err := q.LockSource(ctx, id)
+		switch {
+		case xerrors.Is(err, sql.ErrNoRows):
+			return faucet.ErrUnknownSource
+		case err != nil:
+			return xerrors.Errorf("lock source: %w", err)
+		}
+		return change(q)
+	})
+}
+
+func (s *Store) inTx(ctx context.Context, run func(*database.Queries) error) error {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return xerrors.Errorf("begin transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	q := s.q.WithTx(tx)
-	if before != nil {
-		if err := before(q); err != nil {
-			return err
-		}
-	}
-	_, err = q.LockSource(ctx, id)
-	switch {
-	case xerrors.Is(err, sql.ErrNoRows):
-		return faucet.ErrUnknownSource
-	case err != nil:
-		return xerrors.Errorf("lock source: %w", err)
-	}
-	if err := change(q); err != nil {
+	if err := run(s.q.WithTx(tx)); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -126,27 +127,14 @@ func (s *Store) changeSource(ctx context.Context, id int64, before, change func(
 	return nil
 }
 
-// RemoveSource takes the lock of the purge mark first, as Purge does, because
-// both delete events and mark the lines that lost them. It leaves the purge
-// mark of the event IDs alone: only subscriptions of the source, which go with
-// it, could have read what it deletes.
+// RemoveSource deletes the source in a short transaction of its own, and then
+// its events, which can take long: an event or a subscribe that comes
+// meanwhile finds no source and waits for nothing.
 func (s *Store) RemoveSource(ctx context.Context, id int64) (removed faucet.RemovedSource, err error) {
 	defer func() { err = endedBy(ctx, err) }()
-	lockMark := func(q *database.Queries) error {
-		if err := q.LockPurgeMark(ctx); err != nil {
-			return xerrors.Errorf("lock purge mark: %w", err)
-		}
-		return nil
-	}
-	err = s.changeSource(ctx, id, lockMark, func(q *database.Queries) (err error) {
+	err = s.changeSource(ctx, id, func(q *database.Queries) (err error) {
 		if removed.Subscriptions, err = q.DeleteSourceSubscriptions(ctx, id); err != nil {
 			return xerrors.Errorf("delete the subscriptions of the source: %w", err)
-		}
-		if removed.Events, err = q.DeleteSourceEvents(ctx, id); err != nil {
-			return xerrors.Errorf("delete the events of the source: %w", err)
-		}
-		if err := q.DeleteSourceLine(ctx, id); err != nil {
-			return xerrors.Errorf("delete the line of the source: %w", err)
 		}
 		if err := q.DeleteSource(ctx, id); err != nil {
 			return xerrors.Errorf("delete source: %w", err)
@@ -156,7 +144,33 @@ func (s *Store) RemoveSource(ctx context.Context, id int64) (removed faucet.Remo
 	if err != nil {
 		return faucet.RemovedSource{}, err
 	}
+	if removed.Events, err = s.deleteSourceEvents(ctx, id); err != nil {
+		return removed, xerrors.Errorf("the source is gone, and its events stay until the retention ends: %w", err)
+	}
 	return removed, nil
+}
+
+// deleteSourceEvents takes the lock of the purge mark first, as Purge does,
+// because both delete events and mark the lines that lost them. It leaves the
+// purge mark of the event IDs alone: only subscriptions of the source, which
+// are gone, could have read what it deletes.
+func (s *Store) deleteSourceEvents(ctx context.Context, id int64) (deleted int64, err error) {
+	err = s.inTx(ctx, func(q *database.Queries) (err error) {
+		if err := q.LockPurgeMark(ctx); err != nil {
+			return xerrors.Errorf("lock purge mark: %w", err)
+		}
+		if deleted, err = q.DeleteSourceEvents(ctx, id); err != nil {
+			return xerrors.Errorf("delete the events of the source: %w", err)
+		}
+		if err := q.DeleteSourceLine(ctx, id); err != nil {
+			return xerrors.Errorf("delete the line of the source: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return deleted, nil
 }
 
 func (s *Store) AllowSourceReader(ctx context.Context, sourceID int64, r faucet.SourceReader) (err error) {
@@ -164,7 +178,7 @@ func (s *Store) AllowSourceReader(ctx context.Context, sourceID int64, r faucet.
 	if err := r.Validate(); err != nil {
 		return xerrors.Errorf("validate reader: %w", err)
 	}
-	return s.changeSource(ctx, sourceID, nil, func(q *database.Queries) error {
+	return s.changeSource(ctx, sourceID, func(q *database.Queries) error {
 		if err := q.UpsertSourceReader(ctx, database.UpsertSourceReaderParams{SourceID: sourceID, UserID: r.UserID, Login: r.Login, AddedAt: r.AddedAt}); err != nil {
 			return xerrors.Errorf("add reader: %w", err)
 		}
@@ -174,7 +188,7 @@ func (s *Store) AllowSourceReader(ctx context.Context, sourceID int64, r faucet.
 
 func (s *Store) DenySourceReader(ctx context.Context, sourceID, userID int64) (denied bool, subscriptions int64, err error) {
 	defer func() { err = endedBy(ctx, err) }()
-	err = s.changeSource(ctx, sourceID, nil, func(q *database.Queries) error {
+	err = s.changeSource(ctx, sourceID, func(q *database.Queries) error {
 		rows, err := q.DeleteSourceReader(ctx, database.DeleteSourceReaderParams{SourceID: sourceID, UserID: userID})
 		if err != nil {
 			return xerrors.Errorf("delete reader: %w", err)
