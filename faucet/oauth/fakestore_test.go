@@ -179,6 +179,11 @@ func (s *fakeStore) UpdateClient(_ context.Context, id string, u oauth.ClientUpd
 	if u.Grants != nil {
 		s.clients[i].Grants = slices.Clone(u.Grants)
 	}
+	for _, g := range u.AddGrants {
+		if !slices.Contains(s.clients[i].Grants, g) {
+			s.clients[i].Grants = append(s.clients[i].Grants, g)
+		}
+	}
 	if u.Scopes != nil {
 		s.clients[i].Scopes = slices.Clone(u.Scopes)
 	}

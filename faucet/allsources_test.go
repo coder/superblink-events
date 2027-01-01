@@ -58,6 +58,11 @@ func TestTheEndpointOfAllSourcesServesThoseThatTheCallerReads(t *testing.T) {
 	own := h.wait(map[string]any{"cursor": "v2.0"}).success(t)
 	h.openAll()
 
+	tools, err := h.session.ListTools(h.ctx, nil)
+	require.NoError(t, err)
+	require.Len(t, tools.Tools, 2)
+	require.Contains(t, tools.Tools[1].Description, "One account can hold 10 waits open at once")
+
 	require.Equal(t, []string{"notes"}, h.listed())
 	got := h.wait(map[string]any{"source": "notes", "cursor": "v2.0"}).success(t)
 	require.Equal(t, own, got, "the endpoint of the source gives the same events and cursor")

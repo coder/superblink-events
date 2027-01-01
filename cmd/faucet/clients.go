@@ -302,15 +302,19 @@ func updateClient(ctx context.Context, args []string, store clientStore, stdout,
 			return err
 		}
 	}
-	if set["grant"] || set["add-grant"] {
-		if u.Grants, err = oauth.RebindGrants(ctx, store, c.Grants, append(grants, added...)); err != nil {
+	if set["grant"] {
+		if u.Grants, err = oauth.RebindGrants(ctx, store, c.Grants, grants); err != nil {
 			return err
 		}
-		if set["add-grant"] {
-			more := slices.DeleteFunc(u.Grants, func(g string) bool { return slices.Contains(c.Grants, g) })
-			u.Grants = slices.Concat(c.Grants, more)
-		}
 		if err := checkEndpoint(c, u.Grants); err != nil {
+			return err
+		}
+	}
+	if set["add-grant"] {
+		if u.AddGrants, err = oauth.RebindGrants(ctx, store, c.Grants, added); err != nil {
+			return err
+		}
+		if err := checkEndpoint(c, slices.Concat(c.Grants, u.AddGrants)); err != nil {
 			return err
 		}
 	}

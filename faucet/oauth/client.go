@@ -128,14 +128,23 @@ func NewSecretlessClient(id, resource string, scopes []faucet.Scope, grants []st
 type ClientUpdate struct {
 	// Grants are as BindGrants or RebindGrants returns them.
 	Grants []string
-	Scopes []faucet.Scope
+	// AddGrants, written as Grants are and not set beside it, go after the
+	// grants that the client holds at the write, unless it holds them. So an
+	// update that adds a grant does not bring back one that another update
+	// took away meanwhile.
+	AddGrants []string
+	Scopes    []faucet.Scope
 }
 
 // Validate reports whether a store may apply u.
 func (u ClientUpdate) Validate() error {
 	switch {
-	case u.Grants == nil && u.Scopes == nil:
+	case u.Grants == nil && u.AddGrants == nil && u.Scopes == nil:
 		return xerrors.New("an update sets the grants, the scopes or both")
+	case u.Grants != nil && u.AddGrants != nil:
+		return xerrors.New("an update replaces the grants or adds to them, and not both")
+	case u.AddGrants != nil && len(u.AddGrants) == 0:
+		return xerrors.New("name at least one grant to add")
 	case u.Grants != nil && len(u.Grants) == 0:
 		return xerrors.New("a client needs at least one grant, or it can read nothing")
 	case u.Scopes != nil && len(u.Scopes) == 0:
@@ -146,7 +155,7 @@ func (u ClientUpdate) Validate() error {
 			return err
 		}
 	}
-	for _, g := range u.Grants {
+	for _, g := range slices.Concat(u.Grants, u.AddGrants) {
 		if _, err := parseGrant(g); err != nil {
 			return err
 		}

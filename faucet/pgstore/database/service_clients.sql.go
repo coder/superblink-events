@@ -142,15 +142,19 @@ func (q *Queries) LockSubscriptionGrants(ctx context.Context, clientID string) (
 
 const updateServiceClient = `-- name: UpdateServiceClient :one
 UPDATE faucet_service_clients
-SET grants = CASE WHEN $1::boolean THEN $2::text[] ELSE grants END,
-    scopes = CASE WHEN $3::boolean THEN $4::text[] ELSE scopes END
-WHERE client_id = $5 AND disabled_at IS NULL
+SET grants = CASE WHEN $1::boolean THEN $2::text[] ELSE grants || ARRAY(
+      SELECT a.g FROM unnest($3::text[]) WITH ORDINALITY AS a(g, n)
+      WHERE a.g <> ALL(grants) GROUP BY a.g ORDER BY min(a.n)
+    ) END,
+    scopes = CASE WHEN $4::boolean THEN $5::text[] ELSE scopes END
+WHERE client_id = $6 AND disabled_at IS NULL
 RETURNING client_id, secret_hash, resource, grants, scopes, created_at, disabled_at
 `
 
 type UpdateServiceClientParams struct {
 	SetGrants bool
 	Grants    []string
+	AddGrants []string
 	SetScopes bool
 	Scopes    []string
 	ClientID  string
@@ -160,6 +164,7 @@ func (q *Queries) UpdateServiceClient(ctx context.Context, arg UpdateServiceClie
 	row := q.db.QueryRowContext(ctx, updateServiceClient,
 		arg.SetGrants,
 		pq.Array(arg.Grants),
+		pq.Array(arg.AddGrants),
 		arg.SetScopes,
 		pq.Array(arg.Scopes),
 		arg.ClientID,

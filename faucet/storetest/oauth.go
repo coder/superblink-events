@@ -384,6 +384,11 @@ func updateClientSetsWhatItNamesOnly(t *testing.T, s oauth.Store) {
 	require.NoError(t, err)
 	want.Grants, want.Scopes = []string{"all", "repo:coder/faucet"}, []faucet.Scope{faucet.ScopeEventsRead}
 	requireSameClient(t, want, got)
+
+	got, err = s.UpdateClient(ctx, "ci-watcher", oauth.ClientUpdate{AddGrants: []string{"repo:coder/new", "all", "members:7", "repo:coder/new"}})
+	require.NoError(t, err)
+	want.Grants = []string{"all", "repo:coder/faucet", "repo:coder/new", "members:7"}
+	requireSameClient(t, want, got)
 	again, err := s.Client(ctx, "ci-watcher")
 	require.NoError(t, err)
 	requireSameClient(t, want, again)
@@ -419,6 +424,9 @@ func updateClientValidatesInput(t *testing.T, s oauth.Store) {
 	for name, u := range map[string]oauth.ClientUpdate{
 		"nothing":          {},
 		"no grant":         {Grants: []string{}},
+		"no grant to add":  {AddGrants: []string{}},
+		"a bad grant more": {AddGrants: []string{"org:coder"}},
+		"set and add":      {Grants: []string{"all"}, AddGrants: []string{"repo:coder/faucet"}},
 		"no scope":         {Scopes: []faucet.Scope{}},
 		"an unknown scope": {Scopes: []faucet.Scope{"events:everything"}},
 		"a bad grant":      {Grants: []string{"org:coder/faucet"}},

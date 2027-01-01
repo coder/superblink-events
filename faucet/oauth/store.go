@@ -125,7 +125,8 @@ type Store interface {
 	DisableClient(ctx context.Context, id string, now time.Time) (Client, error)
 	// UpdateClient sets the grants, the scopes or both of the live client
 	// with this ID as u says, keeps the rest of the client as it is, and
-	// returns the client. It fails when u is not valid, and returns
+	// returns the client. It reads the grants that u.AddGrants go after in the
+	// same step as it writes. It fails when u is not valid, and returns
 	// ErrUnknownClient when there is no such client or it is disabled.
 	UpdateClient(ctx context.Context, id string, u ClientUpdate) (Client, error)
 

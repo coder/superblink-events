@@ -63,6 +63,7 @@ func TestDocsStateTheNumbersThatTheConstantsGive(t *testing.T) {
 		{"docs/events.md", "A delivery waited for over %d minutes", []any{minutes(rawLeaseTTL)}},
 		{"docs/events.md", "A raw subscription holds %d unsent deliveries", []any{MaxPendingDeliveries}},
 		{"docs/security.md", "A wait that runs then can go on for up to %d more seconds", []any{maxWaitSeconds}},
+		{"docs/webhook-sources.md", "One login can hold %d waits open at once", []any{defaultMaxWaitsPerLogin}},
 		{"docs/webhook-sources.md", "A page holds at most %d events", []any{sourcePageLimit}},
 		{"docs/webhook-sources.md", "takes its payloads to %d MiB", []any{sourcePageBytes >> 20}},
 		{"docs/webhook-sources.md", "would be over %d KiB with the payload in it", []any{kib(maxEventBodyBytes)}},

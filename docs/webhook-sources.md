@@ -31,7 +31,7 @@ Before you let someone read a source, a login for it works and every call answer
 
 `https://<your host>/webhooks/mcp` serves every source that the caller may read, with one login. The `list_sources` tool and `events/list` name them, and each call names one:
 
-- `wait_for_events` takes the name as `source`. To wait for several sources, an agent makes one call for each at the same time.
+- `wait_for_events` takes the name as `source`. To wait for several sources, an agent makes one call for each at the same time. One login can hold 10 waits open at once [per process](security.md), over all its agents, and the next one fails at once. Use `events/subscribe` for more sources than that.
 - `events/poll`, `events/subscribe` and `events/unsubscribe` take it as the event name.
 
 The event names, the cursors and the subscriptions are the same as at the endpoint of the source, so an agent can move from one to the other and go on where it was. A person who logs in there reads each source that you allow them later, too. If an agent should read one source and no other, whatever its user may read, point it at the endpoint of that source: its token works only there.
@@ -65,4 +65,6 @@ If webhooks of a source get 401 and the log says that a secret does not open, `F
 
 `faucet sources remove <name>` deletes the source with its events, secrets and subscriptions, and can't be undone. If the delete of the events fails, the source is gone already and its name finds nothing: run the command again with the `-id` that the error names. A new source of the same name starts with no reader, secret or event of the old one.
 
-`faucet sources deny <name> -user <GitHub login>` takes one reader off and ends that user's subscriptions of the source at once. Their next request is refused. If the user was renamed, name them as `faucet sources list` shows them. To end a service's access, use `faucet clients disable <client-id>`.
+`faucet sources deny <name> -user <GitHub login>` takes one reader off and ends that user's subscriptions of the source at once. Their next request is refused. If the user was renamed, name them as `faucet sources list` shows them.
+
+To end a service's access to every source, use `faucet clients disable <client-id>`, which is for good. To take away one source of several, run `faucet clients update <client-id>` with a `-grant` for each source that stays. The service's next request for the other source is refused, and a subscription to it can still deliver until it expires, 10 minutes at most.

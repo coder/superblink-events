@@ -40,6 +40,10 @@ type sourcesWaitInput struct {
 // RegisterSource.
 func (s *Service) RegisterSources(srv *mcp.Server) {
 	e := sourcesEndpoint{svc: s}
+	several := "To wait for several sources, make one call for each at the same time. "
+	if s.waits.limit > 0 {
+		several += fmt.Sprintf("One account can hold %d waits open at once, over all its agents; events/subscribe takes more sources than that. ", s.waits.limit)
+	}
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        sourceListToolName,
 		Description: "List the webhook sources that you may read now. " + sourceToolName + " takes one of their names. An operator decides who reads which source.",
@@ -47,7 +51,7 @@ func (s *Service) RegisterSources(srv *mcp.Server) {
 	}, e.listSources)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        sourceToolName,
-		Description: "Wait for events of one webhook source and return them as soon as they arrive. To wait for several sources, make one call for each at the same time. A cursor counts for its source alone. " + sourceWaitDescription,
+		Description: "Wait for events of one webhook source and return them as soon as they arrive. " + several + "A cursor counts for its source alone. " + sourceWaitDescription,
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, Title: "Wait for events of a webhook source"},
 	}, e.waitForEvents)
 	registerEvents(srv, e)
