@@ -21,13 +21,13 @@ A sender posts to `POST /webhook/{source}`, where `{source}` is the name. Any se
 | Answer | When | What the sender should do |
 | --- | --- | --- |
 | 200 `stored` or `duplicate` | The event is kept. A `webhook-id` counts once per source, for as long as its event is kept. | Nothing |
-| 400 | A `webhook-*` header is missing or malformed, `webhook-timestamp` is more than 5 minutes from the server's clock, or the payload is not a JSON object | Fix the request |
+| 400 | A `webhook-*` header is missing or malformed, `webhook-timestamp` is more than 5 minutes from the server's clock, or the payload is not a JSON object or holds a number that takes more than 1,000 digits to write out | Fix the request |
 | 401 `invalid signature` | No secret of the source made the signature, the source has no secret, or there is no such source. The answer doesn't say which, so that nobody can find out which sources exist. The server's log does. | Check the name and the secret |
 | 413 | The payload is over 256 KiB | Send less |
 | 500 | The store failed | Send it again, with the same `webhook-id` |
 | 503 | The server has no `FAUCET_WEBHOOK_KEY`, so it can't check any source | Send it again later |
 
-The server keeps the payload as the sender wrote it and reads nothing from it, not even an event type, because senders disagree on where that is. It changes only what Postgres can't store: NUL characters and broken Unicode become U+FFFD.
+The server keeps every value of the payload and reads nothing from it, not even an event type, because senders disagree on where that is. It changes only what Postgres can't store: NUL characters and broken Unicode become U+FFFD. It doesn't keep the exact text: whitespace, the order of keys and all but the last of a repeated key are lost, so nobody can check the sender's signature again on a stored payload.
 
 **A payload is untrusted text.** The signature proves which product sent it, and not who wrote the words in it: a meeting note or a ticket can hold instructions that someone planted for an agent.
 

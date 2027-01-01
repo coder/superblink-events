@@ -4,10 +4,16 @@ import (
 	"bytes"
 	"encoding/json"
 	"strconv"
+	"strings"
 	"unicode/utf16"
 )
 
-const replacementEscape = "fffd"
+const (
+	replacementEscape = "fffd"
+	// maxNumberLength is how long a number of a payload can be when it is
+	// written out in full, as Postgres does.
+	maxNumberLength = 1000
+)
 
 // storable changes what Postgres refuses in a jsonb, and JSON allows, to
 // U+FFFD: NUL characters, UTF-16 surrogates without their other half, and
@@ -51,4 +57,41 @@ func escapedUnit(b []byte) (rune, bool) {
 	}
 	unit, err := strconv.ParseUint(string(b[2:6]), 16, 16)
 	return rune(unit), err == nil
+}
+
+// numbersFit reports whether Postgres can hold the numbers of data, which is
+// valid JSON. It writes each one out in full, so a few bytes such as 1e-16000
+// take 16,000, and it refuses more digits after the point than 16,383. All
+// exponents together can add as much as a payload can hold.
+func numbersFit(data json.RawMessage) bool {
+	added := 0
+	for i := 0; i < len(data); i++ {
+		switch c := data[i]; {
+		case c == '"':
+			for i++; data[i] != '"'; i++ {
+				if data[i] == '\\' {
+					i++
+				}
+			}
+		case c == '-' || '0' <= c && c <= '9':
+			start := i
+			for i+1 < len(data) && strings.IndexByte("+-.eE0123456789", data[i+1]) >= 0 {
+				i++
+			}
+			literal := string(data[start : i+1])
+			exponent := 0
+			if e := strings.IndexAny(literal, "eE"); e >= 0 {
+				var err error
+				if exponent, err = strconv.Atoi(literal[e+1:]); err != nil {
+					return false
+				}
+			}
+			exponent = max(exponent, -exponent)
+			added += min(exponent, maxBodyBytes+1)
+			if exponent > maxNumberLength || len(literal)+exponent > maxNumberLength || added > maxBodyBytes {
+				return false
+			}
+		}
+	}
+	return true
 }

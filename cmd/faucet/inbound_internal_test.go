@@ -124,8 +124,18 @@ func TestPostgresTakesEveryPayloadThatTheReceiverDoes(t *testing.T) {
 	for _, ev := range s.events(t) {
 		require.True(t, json.Valid(ev.Data))
 	}
-	status, answer := s.send(t, "notes", "too-deep", deep(20_000))
-	require.Equal(t, http.StatusBadRequest, status, answer)
+	// Postgres writes a number out in full, and takes no more than 16,383
+	// digits after the point.
+	for name, body := range map[string]string{
+		"too-deep":       deep(20_000),
+		"tiny":           `{"a":1e-20000}`,
+		"long-fraction":  `{"a":0.` + strings.Repeat("1", 20_000) + `}`,
+		"long-and-small": `{"a":` + strings.Repeat("1", 20_000) + `e-20000}`,
+		"many-tiny":      `{"a":[` + strings.TrimSuffix(strings.Repeat("1e-900,", 30_000), ",") + `]}`,
+	} {
+		status, answer := s.send(t, "notes", name, body)
+		require.Equal(t, http.StatusBadRequest, status, name+": "+answer)
+	}
 }
 
 func TestWithoutAWebhookKeyEverySourceAnswers503(t *testing.T) {

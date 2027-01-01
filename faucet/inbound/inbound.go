@@ -59,7 +59,7 @@ type Deps struct {
 //	405 not a POST
 //	400 a webhook-id, webhook-timestamp or webhook-signature header that is
 //	    missing or malformed, a timestamp more than 5 minutes from now, or a
-//	    signed payload that is no JSON object
+//	    signed payload that is no JSON object or that the store cannot hold
 //	413 body over 256 KiB
 //	401 a signature that no secret of the source made
 //	200 a stored event, or one that was already stored
@@ -163,6 +163,9 @@ func (rc *Receiver) receive(w http.ResponseWriter, r *http.Request, logger slog.
 	ev := faucet.Event{Source: src.Name, SourceID: src.ID, DeliveryID: msg.id, Type: src.Name, Data: storable(body)}
 	if !isObject(ev.Data) {
 		return "", badRequest("the payload is not a JSON object")
+	}
+	if !numbersFit(ev.Data) {
+		return "", badRequest("the payload holds a number that is too long")
 	}
 	if err := ev.Validate(); err != nil {
 		return "", badRequest("malformed payload: " + err.Error())

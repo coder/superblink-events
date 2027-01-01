@@ -242,7 +242,7 @@ func TestOnlyAJSONObjectOfAtMost256KiBIsStored(t *testing.T) {
 	for _, body := range []string{"", "null", "[{}]", `"a"`, "a=b", `{"a":1`, `{} {}`} {
 		r.require(http.StatusBadRequest, "the payload is not a JSON object", "notes", sign(body), body)
 	}
-	status, answer := r.post("notes", sign(`{"n":1e999}`), `{"n":1e999}`)
+	status, answer := r.post("notes", sign(`{"n":1e400}`), `{"n":1e400}`)
 	require.Equal(t, http.StatusBadRequest, status)
 	require.Contains(t, answer, "malformed payload")
 
@@ -250,6 +250,38 @@ func TestOnlyAJSONObjectOfAtMost256KiBIsStored(t *testing.T) {
 	r.require(http.StatusOK, "stored", "notes", sign(full), full)
 	r.require(http.StatusRequestEntityTooLarge, "body too large", "notes", sign(full+" "), full+" ")
 	require.Len(t, r.events, 1)
+}
+
+func TestANumberMustFitWhenItIsWrittenOutInFull(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, secretOf(1))
+	many := func(number string, n int) string {
+		return `{"a":[` + strings.TrimSuffix(strings.Repeat(number+",", n), ",") + `]}`
+	}
+	for i, tt := range []struct {
+		body string
+		fits bool
+	}{
+		{`{"a":-12.50E+2,"b":[0,1e-400,1e308],"c":123456789012345678901234567890}`, true},
+		{`{"a":1e-994}`, true},
+		{`{"a":1e-995}`, false},
+		{`{"a":1e-20000}`, false},
+		{`{"a":1e-99999999999999999999}`, false},
+		{`{"a":0.` + strings.Repeat("1", 990) + `}`, true},
+		{`{"a":0.` + strings.Repeat("1", 1000) + `}`, false},
+		{many("1e-262", 1000), true},
+		{many("1e-263", 1000), false},
+		{`{"1e-20000":"1e-20000 \"1e-20000\\"}`, true},
+		{`{"a":"\\","b":1e-20000}`, false},
+	} {
+		status, answer := r.post("notes", r.signed(secretOf(1), fmt.Sprintf("m%d", i), r.clock.Now(), tt.body), tt.body)
+		if tt.fits {
+			require.Equal(t, "stored", answer, i)
+			continue
+		}
+		require.Equal(t, http.StatusBadRequest, status, i)
+		require.Equal(t, "the payload holds a number that is too long", answer, i)
+	}
 }
 
 func TestTheSenderTriesAgainWhenTheStoreFails(t *testing.T) {
