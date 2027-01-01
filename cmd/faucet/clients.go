@@ -17,10 +17,8 @@ import (
 
 	"golang.org/x/xerrors"
 
-	"github.com/coder/superblink-events/cmd/faucet/internal/dbconn"
 	"github.com/coder/superblink-events/faucet"
 	"github.com/coder/superblink-events/faucet/oauth"
-	"github.com/coder/superblink-events/faucet/pgstore"
 )
 
 const (
@@ -76,36 +74,12 @@ func runClients(ctx context.Context, args []string, getenv func(string) string, 
 	if len(args) == 0 || !isClientsCommand(args[0]) {
 		return xerrors.New(clientsUsage)
 	}
-	databaseURL := getenv(envDatabaseURL)
-	if databaseURL == "" {
-		return xerrors.Errorf("missing required environment variable %s", envDatabaseURL)
-	}
-	publicURL, derived, err := loadPublicURL(getenv, deploymentOf(getenv))
+	op, err := openOperator(ctx, getenv, stderr)
 	if err != nil {
 		return err
 	}
-	if derived {
-		if _, err := fmt.Fprintf(stderr, "public URL taken from %s: %s\n", envVercelProductionURL, publicURL); err != nil {
-			return err
-		}
-	}
-	// DATABASE_URL can be a transaction-mode pooler, as on Vercel with Neon.
-	db, err := dbconn.OpenPooled(databaseURL)
-	if err != nil {
-		return xerrors.Errorf("%s: %w", envDatabaseURL, err)
-	}
-	defer func() { _ = db.Close() }()
-	if err := pgstore.CheckSchema(ctx, db); err != nil {
-		return xerrors.Errorf("check the schema: %w", err)
-	}
-	pinned := publicURL
-	if derived {
-		// Production may set FAUCET_PUBLIC_URL to another domain, and an
-		// environment pulled from Vercel lacks it when it is sensitive, so
-		// the derived URL is only the default.
-		pinned = nil
-	}
-	return clientsCommand(ctx, args, pgstore.New(db), publicURL, pinned, time.Now(), stdout, stderr)
+	defer op.close()
+	return clientsCommand(ctx, args, op.store, op.publicURL, op.pinned, time.Now(), stdout, stderr)
 }
 
 // clientStore holds the clients and the subscriptions that services make,

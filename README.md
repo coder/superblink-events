@@ -89,7 +89,7 @@ Point an MCP client at `https://<your host>/github/mcp`. A coding agent connects
 | `FAUCET_GITHUB_API_URL` | no | GitHub API base URL. Default `https://api.github.com`. |
 | `CRON_SECRET` | for cron routes | Bearer token for `/cron/*`: 16 to 1024 printable ASCII characters, no spaces. Unset turns the cron routes off. |
 | `FAUCET_RETENTION_DAYS` | no | How many days events are kept, from 1 to 3650. Default 30. |
-| `FAUCET_WEBHOOK_KEY` | for webhooks | 32 random bytes, base64. Seals subscriber secrets at rest. |
+| `FAUCET_WEBHOOK_KEY` | for webhooks | 32 random bytes, base64. Seals subscriber secrets at rest, and opens the secrets of [webhook sources](docs/webhook-sources.md). |
 | `FAUCET_WEBHOOK_CALLBACK_VERIFICATION` | no | How webhook mode checks callback URLs: `allowlist` (default) or `handshake`. |
 | `FAUCET_WEBHOOK_ALLOWED_ORIGINS` | in `allowlist` mode | Comma-separated `https://host[:port]` origins that may receive webhooks. Must be unset in `handshake` mode. |
 | `FAUCET_WEBHOOK_SEND_ON_INGEST` | no | `true` (default) or `false`. With `true` the GitHub webhook request sends the deliveries that it queued before it answers, at most 8, each started in the first second, so a subscriber does not wait for `/cron/deliver`. GitHub's answer then waits for those sends, up to 8 seconds after the request arrived. Set `false` to answer GitHub without that wait, or when `/cron/deliver` runs often enough to need no help. |
@@ -146,6 +146,7 @@ The packages:
 
 - [docs/events.md](docs/events.md): the event names, their actions and filters, and the GitHub webhook to set up.
 - [docs/webhooks.md](docs/webhooks.md): the contract for a callback receiver (signatures, retries, cursors, control messages, secret rotation).
+- [docs/webhook-sources.md](docs/webhook-sources.md): how an operator adds senders other than GitHub, changes their secrets and decides who reads them.
 - [docs/redelivery.md](docs/redelivery.md): how failed GitHub deliveries are recovered, with the sweep's guarantees, capacity and known limits.
 - [docs/security.md](docs/security.md): the three kinds of caller, the access checks, what protects the browser login and workload logins, the callback URL guard and secret handling.
 - [docs/deploy.md](docs/deploy.md): deploying and operating Superblink Events, and what each scheduled route answers.
