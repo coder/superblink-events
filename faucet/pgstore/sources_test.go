@@ -54,6 +54,50 @@ func sourcesDown(t *testing.T, db *sql.DB) {
 	}
 }
 
+// requireWaitForSource returns once a transaction waits for the lock of a
+// source.
+func requireWaitForSource(t *testing.T, db *sql.DB) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		var waiting bool
+		err := db.QueryRowContext(context.Background(), `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%FOR SHARE%')`).Scan(&waiting)
+		return err == nil && waiting
+	}, 10*time.Second, 5*time.Millisecond, "nothing waits for the lock of the source")
+}
+
+// TestAnEventThatWaitsForTheRemovalOfItsSourceHoldsUpNoOther: a removal can
+// take long, and GitHub waits 10 seconds for an answer.
+func TestAnEventThatWaitsForTheRemovalOfItsSourceHoldsUpNoOther(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := newDatabase(t, pgtest.URL(t))
+	store := pgstore.New(db)
+	src, err := store.AddSource(ctx, "notes", time.Now())
+	require.NoError(t, err)
+	removal, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer func() { _ = removal.Rollback() }()
+	_, err = removal.ExecContext(ctx, `SELECT 1 FROM faucet_sources WHERE id = $1 FOR UPDATE`, src.ID)
+	require.NoError(t, err)
+	late := make(chan error, 1)
+	go func() {
+		_, _, err := store.InsertEvent(ctx, faucet.Event{Source: src.Name, SourceID: src.ID, DeliveryID: "m1", Type: "notes", Data: json.RawMessage(`{}`)})
+		late <- err
+	}()
+	requireWaitForSource(t, db)
+
+	bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	_, inserted, err := store.InsertEvent(bounded, faucet.Event{Source: "github", DeliveryID: "g1", Type: "ci.run_completed", RepoID: 42, OwnerID: 7, Data: json.RawMessage(`{}`)})
+	require.NoError(t, err, "a GitHub event does not wait for the removal")
+	require.True(t, inserted)
+
+	_, err = removal.ExecContext(ctx, `DELETE FROM faucet_sources WHERE id = $1`, src.ID)
+	require.NoError(t, err)
+	require.NoError(t, removal.Commit())
+	require.ErrorIs(t, <-late, faucet.ErrUnknownSource)
+}
+
 // TestASubscribeThatWaitsForADenyIsRefused: the check of the reader reads the
 // readers as the deny left them, and not as they were when the subscribe
 // began to wait for it.
@@ -85,11 +129,7 @@ func TestASubscribeThatWaitsForADenyIsRefused(t *testing.T) {
 		}, now, 10)
 		refused <- err
 	}()
-	require.Eventually(t, func() bool {
-		var waiting bool
-		err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%FOR SHARE%')`).Scan(&waiting)
-		return err == nil && waiting
-	}, 10*time.Second, 5*time.Millisecond, "the subscribe waits for the lock of the source")
+	requireWaitForSource(t, db)
 	_, err = deny.ExecContext(ctx, `DELETE FROM faucet_source_readers WHERE source_id = $1`, src.ID)
 	require.NoError(t, err)
 	require.NoError(t, deny.Commit())

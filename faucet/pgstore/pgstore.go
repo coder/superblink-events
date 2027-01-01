@@ -96,13 +96,16 @@ func (s *Store) InsertEvent(ctx context.Context, ev faucet.Event) (_ faucet.Even
 	defer func() { _ = tx.Rollback() }()
 	q := s.q.WithTx(tx)
 
-	if err := q.LockEvents(ctx, eventsLockKey); err != nil {
-		return faucet.Event{}, false, xerrors.Errorf("lock events: %w", err)
-	}
+	// Before eventsLockKey, because RemoveSource holds the source while it
+	// deletes all its events: an insert that waited for that with the events
+	// locked would hold up every other sender.
 	if ev.SourceID > 0 {
 		if err := shareSource(ctx, q, ev.SourceID); err != nil {
 			return faucet.Event{}, false, err
 		}
+	}
+	if err := q.LockEvents(ctx, eventsLockKey); err != nil {
+		return faucet.Event{}, false, xerrors.Errorf("lock events: %w", err)
 	}
 	row, err := q.InsertEvent(ctx, database.InsertEventParams{
 		Source:     ev.Source,
