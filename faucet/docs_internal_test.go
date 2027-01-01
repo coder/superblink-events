@@ -93,6 +93,7 @@ func TestDocsStateTheNumbersThatTheConstantsGive(t *testing.T) {
 		{"docs/webhooks.md", "GitHub's answer waits for the sends, up to %d seconds after the request arrived", []any{seconds(ingestRunTimeout)}},
 		{"README.md", "the deliveries past its first %d", []any{maxIngestClaims}},
 		{"docs/deploy.md", "and lasts as long as those sends, up to %d seconds", []any{seconds(ingestRunTimeout)}},
+		{"docs/webhook-sources.md", "for up to %d seconds after the request arrived", []any{seconds(ingestRunTimeout)}},
 		{"docs/upgrading.md", "GitHub's answer waits for the sends,** up to %d seconds after the request arrived", []any{seconds(ingestRunTimeout)}},
 		{"docs/diagrams/source.html", "waits up to %d s<", []any{maxWaitSeconds}},
 		{"docs/diagrams/source.html", ">within %d min<", []any{minutes(maxSubscriptionTTL)}},

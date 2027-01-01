@@ -27,6 +27,8 @@ A sender posts to `POST /webhook/{source}`, where `{source}` is the name. Any se
 | 500 | The store failed | Send it again, with the same `webhook-id` |
 | 503 | The server has no `FAUCET_WEBHOOK_KEY`, so it can't check any source | Send it again later |
 
+An answer can take a while: before it answers a new event, the server sends webhooks that are due to subscribers, for up to 8 seconds after the request arrived. The event is stored before that, so a sender that gives up earlier and tries again gets `duplicate`, and nothing is lost. `FAUCET_WEBHOOK_SEND_ON_INGEST=false` turns this off, for GitHub's webhooks too.
+
 The server keeps every value of the payload and reads nothing from it, not even an event type, because senders disagree on where that is. It changes only what Postgres can't store: NUL characters and broken Unicode become U+FFFD. It doesn't keep the exact text: whitespace, the order of keys and all but the last of a repeated key are lost, so nobody can check the sender's signature again on a stored payload.
 
 **A payload is untrusted text.** The signature proves which product sent it, and not who wrote the words in it: a meeting note or a ticket can hold instructions that someone planted for an agent.
