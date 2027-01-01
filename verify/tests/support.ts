@@ -861,10 +861,22 @@ export class Faucet {
 
   // clients runs `faucet clients` with args against this faucet's database, as an operator does.
   async clients(args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+    return this.#operate('clients', args, {});
+  }
+
+  // sources runs `faucet sources` with args, with secret on its standard input, as an operator does who has the public URL
+  // and not the webhook key.
+  async sources(args: string[], secret = ''): Promise<{ code: number; stdout: string; stderr: string }> {
+    return this.#operate('sources', args, { FAUCET_PUBLIC_URL: this.baseUrl }, secret);
+  }
+
+  async #operate(command: string, args: string[], extra: Record<string, string>, stdin = ''): Promise<{ code: number; stdout: string; stderr: string }> {
     const { dbHost, dbPort } = this.#state;
-    const env = { DATABASE_URL: `postgres://postgres@/${this.#target.database}?${new URLSearchParams({ host: dbHost, port: String(dbPort), sslmode: 'disable' })}` };
+    const databaseUrl = `postgres://postgres@/${this.#target.database}?${new URLSearchParams({ host: dbHost, port: String(dbPort), sslmode: 'disable' })}`;
     try {
-      const { stdout, stderr } = await execFileAsync(this.#state.binary, ['clients', ...args], { env });
+      const running = execFileAsync(this.#state.binary, [command, ...args], { env: { DATABASE_URL: databaseUrl, ...extra } });
+      running.child.stdin?.end(stdin);
+      const { stdout, stderr } = await running;
       return { code: 0, stdout, stderr };
     } catch (err) {
       const failure = err as { code?: unknown; stdout?: string; stderr?: string };

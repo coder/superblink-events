@@ -97,7 +97,7 @@ func newRawServer(t *testing.T) *rawServer {
 		},
 	}, logger)
 	cron := cronRoutes{secret: []byte(cfg.cronSecret), svc: svc, retention: cfg.retention, redeliverer: redeliverer, login: login, sources: pgstore.New(db), clock: clock, logger: logger}
-	srv := httptest.NewServer(newRouter(svc, b, login, cron, logger))
+	srv := httptest.NewServer(newRouter(svc, http.NotFoundHandler(), b, login, cron, logger))
 	t.Cleanup(srv.Close)
 	return &rawServer{
 		testServer:  &testServer{Server: srv, tokens: tokens, clock: tokenClock, mcpPath: "/github/mcp"},

@@ -14,6 +14,7 @@
     "e2e": "0.23.1",
     "mermaid": "12.3.0",
     "playwright-core": "1.65.0",
+    "standardwebhooks": "1.4.2",
     "typescript": "7.0.2"
   }
 }

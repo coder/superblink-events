@@ -172,7 +172,7 @@ func newBrowserServer(t *testing.T, configure ...func(*faucet.Deps)) *browserSer
 	}
 	svc, err := faucet.New(deps)
 	require.NoError(t, err)
-	srv.Config.Handler = newRouter(svc, tokens, login, cronRoutes{}, logger)
+	srv.Config.Handler = newRouter(svc, http.NotFoundHandler(), tokens, login, cronRoutes{}, logger)
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
 	return &browserServer{Server: srv, store: store, github: github, clientID: clientID, logs: logs}
