@@ -98,6 +98,12 @@ A workload logs in as a service client with a token that its platform signed, so
 - **Superblink Events keeps an issuer's keys for 5 minutes**, so a key that the issuer drops stops working within 5 minutes. It fetches sooner only for a token whose `kid` the keys lack, and at most once a minute per issuer, so tokens with made-up `kid`s cost one fetch a minute. Within that minute such a token gets the 400 `invalid_client` of a token that no rule verifies, so that a made-up `kid` tells a caller nothing about the client. A key that the issuer adds works from the next fetch. It keeps the keys of up to 64 issuers.
 - **A failed fetch keeps the keys that Superblink Events holds** until their 5 minutes end. Superblink Events keeps the failure for a minute, so while an issuer fails after its keys ran out, Superblink Events answers each login of that issuer 503 `temporarily_unavailable` with `Retry-After` set to the seconds left of the minute, and fetches again at the first login a minute after the failure. The answer names no cause, and the log has it. It does tell a caller with any token that names the issuer that the client trusts the issuer and that its keys fail.
 
+## Webhooks of sources
+
+`POST /webhook/{source}` is open to anyone, as every webhook receiver is. Superblink Events stores nothing before one of the source's secrets has verified the signature, which covers the ID, the time and the whole body. It refuses a time more than 5 minutes from its own, and drops a repeated ID, so a captured request can't be replayed. A request with well-formed headers costs at most two database lookups, and its body is at most 256 KiB.
+
+An unknown source, a source without a secret and a wrong signature get the same answer, so a guess doesn't tell which products you use. How long the answer takes can still hint at it.
+
 ## Callback URLs
 
 In webhook mode Superblink Events makes outbound requests to URLs that clients choose, so it guards them against SSRF:

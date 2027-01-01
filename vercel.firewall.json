@@ -15,6 +15,25 @@
     }
   },
   {
+    "name": "Rate limit source webhooks",
+    "description": "Per-IP limit on the webhooks of sources, which cost database lookups before their signature is checked. GitHub's path has none. See docs/deploy.md#firewall.",
+    "active": true,
+    "conditionGroup": [
+      {
+        "conditions": [
+          { "type": "path", "op": "pre", "value": "/webhook/" },
+          { "type": "path", "op": "neq", "value": "/webhook/github" }
+        ]
+      }
+    ],
+    "action": {
+      "mitigate": {
+        "action": "rate_limit",
+        "rateLimit": { "algo": "fixed_window", "window": 60, "limit": 600, "keys": ["ip"], "action": "rate_limit" }
+      }
+    }
+  },
+  {
     "name": "Rate limit consent form",
     "description": "Per-IP limit on POST /oauth/authorize, which stores a login request for 10 minutes. See docs/deploy.md#firewall.",
     "active": true,

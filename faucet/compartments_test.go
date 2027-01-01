@@ -40,6 +40,7 @@ var (
 // longer uses fails too, so the list says exactly what a feature takes from
 // core.
 var coreUses = map[string][]string{
+	"inbound": {"ErrUnknownSource", "Event", "Source", "SourceSecret", "ValidateSourceName", "VerifyWebhook", "WebhookKey"},
 	"oauth": {
 		"AllScopes", "Authorizer", "ErrInvalidToken", "ErrNoAccess", "ErrNoSourceAccess", "ErrUnknownOwner", "ErrUnknownRepository",
 		"ErrUnknownSource", "HTTPClientOptions", "NewHTTPClient", "NewOAuthUser", "NewPrincipal", "NewService", "OAuthSession", "Owner",

@@ -125,7 +125,9 @@ func newLoginServer(t *testing.T, configure ...func(*loginConfig)) *loginServer 
 		secret: []byte(loginCronSecret), svc: svc, retention: 24 * time.Hour, login: login, sources: store, clock: clock, logger: logger,
 		members: cfg.members, memberStore: store,
 	}
-	srv.Config.Handler = newRouter(svc, tokens, login, cron, logger)
+	sources, err := newSourceReceiver(cfg.webhook, store, svc, clock, logger)
+	require.NoError(t, err)
+	srv.Config.Handler = newRouter(svc, sources, tokens, login, cron, logger)
 	srv.Start()
 	t.Cleanup(srv.Close)
 	return &loginServer{Server: srv, db: db, store: store, svc: svc, logs: logs}

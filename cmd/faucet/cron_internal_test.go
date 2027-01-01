@@ -226,7 +226,7 @@ func newCronServer(t *testing.T, opts cronOptions) *cronServer {
 
 	tokens, login := newMemLogin(t, newMemTokens(), clock, nil, logger)
 	cron := cronRoutes{secret: []byte(opts.secret), svc: svc, retention: retention, delivers: opts.webhook, redeliverer: redeliverer, login: login, sources: store, clock: clock, logger: logger}
-	srv := httptest.NewServer(newRouter(svc, tokens, login, cron, logger))
+	srv := httptest.NewServer(newRouter(svc, http.NotFoundHandler(), tokens, login, cron, logger))
 	t.Cleanup(srv.Close)
 	return &cronServer{Server: srv, store: store, redelivery: redeliveries, hooks: hooks, clock: clock, logs: logs}
 }

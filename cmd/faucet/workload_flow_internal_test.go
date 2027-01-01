@@ -60,7 +60,7 @@ func newK8sServer(t *testing.T) *k8sServer {
 		PrincipalFrom: principalFrom, Clock: clock,
 	})
 	require.NoError(t, err)
-	srv := httptest.NewServer(newRouter(svc, tokens, login, cronRoutes{}, logger))
+	srv := httptest.NewServer(newRouter(svc, http.NotFoundHandler(), tokens, login, cronRoutes{}, logger))
 	t.Cleanup(func() { closeServer(srv, clock) })
 	return &k8sServer{testServer: &testServer{Server: srv, clock: clock, logs: logs, mcpPath: clientEndpoint}, store: store}
 }

@@ -359,7 +359,11 @@ func run() error {
 		secret: []byte(cfg.cronSecret), svc: svc, retention: cfg.retention, delivers: cfg.webhook != nil, redeliverer: redeliverer, login: login,
 		sources: store, clock: clock, logger: logger,
 	}
-	return serve(ctx, logger, cfg.port, newRouter(svc, tokens, login, cron, logger))
+	sources, err := newSourceReceiver(cfg.webhook, store, svc, clock, logger)
+	if err != nil {
+		return err
+	}
+	return serve(ctx, logger, cfg.port, newRouter(svc, sources, tokens, login, cron, logger))
 }
 
 // loginStore is what faucet's login server keeps its state in. pgstore.Store
@@ -556,11 +560,13 @@ var mcpPaths = []string{"/github/mcp", "/mcp"}
 
 // newRouter serves faucet. login is faucet's own authorization server, and
 // tokens has faucet's origin. Each MCP path serves its protected resource
-// metadata and names it in every 401.
-func newRouter(svc *faucet.Service, tokens bearers, login *oauth.Server, cron cronRoutes, logger slog.Logger) http.Handler {
+// metadata and names it in every 401. sources takes the webhooks of every
+// sender but GitHub.
+func newRouter(svc *faucet.Service, sources http.Handler, tokens bearers, login *oauth.Server, cron cronRoutes, logger slog.Logger) http.Handler {
 	r := chi.NewRouter()
 	cron.mount(r)
 	r.Method(http.MethodPost, "/webhook/github", svc.WebhookHandler())
+	r.Method(http.MethodPost, "/webhook/{source}", sources)
 	githubMCP := newMCPHandler(svc)
 	// A faucet token is valid only on the resource it was issued for, so
 	// each path checks tokens for its own.

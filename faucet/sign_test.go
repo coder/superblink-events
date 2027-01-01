@@ -122,3 +122,20 @@ func TestSignWebhookRefusesBadInputWithoutEchoingThem(t *testing.T) {
 	_, err = faucet.SignWebhook(good, strings.Repeat("a", 128), time.Now(), []byte("{}"))
 	require.NoError(t, err, "128 bytes is the limit")
 }
+
+func TestVerifyWebhookTakesWhatTheStandardWebhooksLibrarySigns(t *testing.T) {
+	t.Parallel()
+	secret, body, now := newSecret(t, 32), []byte(`{"a":1}`), time.Now()
+	signer, err := standardwebhooks.NewWebhook(secret)
+	require.NoError(t, err)
+	signature, err := signer.Sign("msg_1", now, body)
+	require.NoError(t, err)
+	seconds := strconv.FormatInt(now.Unix(), 10)
+
+	require.True(t, faucet.VerifyWebhook(secret, "msg_1", seconds, signature, body))
+	require.True(t, faucet.VerifyWebhook(secret, "msg_1", seconds, "v1,AAAA  "+signature+" v2,AAAA", body))
+	require.False(t, faucet.VerifyWebhook(newSecret(t, 32), "msg_1", seconds, signature, body))
+	require.False(t, faucet.VerifyWebhook(secret, "msg_1", seconds, "", body))
+	require.False(t, faucet.VerifyWebhook("whsec_", "msg_1", seconds, signature, body))
+	require.False(t, faucet.VerifyWebhook("", "msg_1", seconds, signature, body))
+}

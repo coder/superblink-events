@@ -222,7 +222,7 @@ func newTestServer(t *testing.T, configure ...func(*testServerConfig)) *testServ
 	tokens := newMemTokens()
 	b, login := newMemLogin(t, tokens, cfg.clock, cfg.subjects, logger)
 
-	srv := httptest.NewUnstartedServer(newRouter(svc, b, login, cronRoutes{}, logger))
+	srv := httptest.NewUnstartedServer(newRouter(svc, http.NotFoundHandler(), b, login, cronRoutes{}, logger))
 	if cfg.writeTimeout != 0 {
 		srv.Config.WriteTimeout = cfg.writeTimeout
 	}

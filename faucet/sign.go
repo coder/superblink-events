@@ -45,10 +45,7 @@ func signWithSecrets(secrets []subscriberSecret, id string, timestamp time.Time,
 		if !ok {
 			return nil, xerrors.New("webhook secret is not a whsec_ value of 24 to 64 bytes")
 		}
-		mac := hmac.New(sha256.New, key)
-		_, _ = mac.Write([]byte(id + "." + seconds + "."))
-		_, _ = mac.Write(body)
-		if signature := "v1," + base64.StdEncoding.EncodeToString(mac.Sum(nil)); !slices.Contains(signatures, signature) {
+		if signature := webhookSignature(key, id, seconds, body); !slices.Contains(signatures, signature) {
 			signatures = append(signatures, signature)
 		}
 	}
@@ -58,6 +55,27 @@ func signWithSecrets(secrets []subscriberSecret, id string, timestamp time.Time,
 	headers.Set("webhook-timestamp", seconds)
 	headers.Set("webhook-signature", strings.Join(signatures, " "))
 	return headers, nil
+}
+
+// webhookSignature is the symmetric signature of Standard Webhooks.
+func webhookSignature(key []byte, id, seconds string, body []byte) string {
+	mac := hmac.New(sha256.New, key)
+	_, _ = mac.Write([]byte(id + "." + seconds + "."))
+	_, _ = mac.Write(body)
+	return "v1," + base64.StdEncoding.EncodeToString(mac.Sum(nil))
+}
+
+// VerifyWebhook reports whether secret, a whsec_ value, made one of the
+// signatures of a Standard Webhooks message. id, seconds and signatures are
+// the webhook-id, webhook-timestamp and webhook-signature headers as they
+// came. It does not check the time, which only a caller with a clock can.
+func VerifyWebhook(secret, id, seconds, signatures string, body []byte) bool {
+	key, ok := decodeSecret(secret)
+	if !ok {
+		return false
+	}
+	want := []byte(webhookSignature(key, id, seconds, body))
+	return slices.ContainsFunc(strings.Fields(signatures), func(got string) bool { return hmac.Equal([]byte(got), want) })
 }
 
 func validMessageID(id string) bool {

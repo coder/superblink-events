@@ -19,7 +19,9 @@ import (
 	"golang.org/x/xerrors"
 
 	"cdr.dev/slog/v3"
+	"github.com/coder/quartz"
 	"github.com/coder/superblink-events/faucet"
+	"github.com/coder/superblink-events/faucet/inbound"
 )
 
 const sourcesUsage = `usage:
@@ -550,4 +552,20 @@ func publishSourceKey(ctx context.Context, key faucet.WebhookKey, store faucet.S
 		logger.Info(ctx, envWebhookKey+" changed: set the secret of every webhook source again with faucet sources rotate", slog.F("key", own))
 	}
 	return nil
+}
+
+// newSourceReceiver takes the webhooks of sources. Without webhook, the server
+// has no key that opens their secrets, and every source answers 503, whether
+// there is one of the name or not.
+func newSourceReceiver(webhook *faucet.WebhookDeps, store inbound.Store, ingest inbound.Ingester, clock quartz.Clock, logger slog.Logger) (http.Handler, error) {
+	if webhook == nil {
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "webhook sources are not configured", http.StatusServiceUnavailable)
+		}), nil
+	}
+	receiver, err := inbound.New(inbound.Deps{Store: store, Ingest: ingest, Key: webhook.Key, Clock: clock, Logger: logger})
+	if err != nil {
+		return nil, xerrors.Errorf("create the receiver of webhook sources: %w", err)
+	}
+	return receiver, nil
 }
