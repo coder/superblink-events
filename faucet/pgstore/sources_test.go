@@ -39,7 +39,7 @@ func TestSourceStore(t *testing.T) {
 	})
 }
 
-var sourceMigrations = []string{"000025_webhook_sources", "000026_source_line_marks", "000027_source_events"}
+var sourceMigrations = []string{"000025_webhook_sources", "000026_source_line_marks", "000027_source_events", "000028_source_secrets"}
 
 func sourcesUp(t *testing.T, db *sql.DB) {
 	t.Helper()

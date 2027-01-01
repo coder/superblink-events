@@ -64,3 +64,32 @@ WHERE s.source_id = sqlc.arg(source_id)::bigint AND s.source_id > 0
     JOIN faucet_connections c ON c.provider = 'github' AND c.upstream_user_id = r.user_id
     WHERE r.source_id = s.source_id AND c.login = s.principal
   );
+
+-- name: PublishSourceKey :exec
+INSERT INTO faucet_source_key (public_key, published_at)
+VALUES (sqlc.arg(public_key), sqlc.arg(published_at))
+ON CONFLICT (only_row) DO UPDATE SET public_key = EXCLUDED.public_key, published_at = EXCLUDED.published_at
+WHERE faucet_source_key.public_key <> EXCLUDED.public_key;
+
+-- name: SourceKey :one
+SELECT public_key FROM faucet_source_key;
+
+-- name: EndSourceSecret :exec
+UPDATE faucet_source_secrets SET expires_at = sqlc.arg(expires_at)::timestamptz
+WHERE source_id = sqlc.arg(source_id) AND expires_at IS NULL;
+
+-- name: DeleteEndedSourceSecrets :exec
+DELETE FROM faucet_source_secrets
+WHERE source_id = sqlc.arg(source_id) AND expires_at <= sqlc.arg(now)::timestamptz;
+
+-- name: DeleteSourceSecrets :exec
+DELETE FROM faucet_source_secrets WHERE source_id = sqlc.arg(source_id);
+
+-- name: InsertSourceSecret :exec
+INSERT INTO faucet_source_secrets (source_id, public_key, sealed, added_at)
+VALUES (sqlc.arg(source_id), sqlc.arg(public_key), sqlc.arg(sealed), sqlc.arg(added_at));
+
+-- name: ListSourceSecrets :many
+SELECT * FROM faucet_source_secrets
+WHERE source_id = sqlc.arg(source_id) AND (expires_at IS NULL OR expires_at > sqlc.arg(now)::timestamptz)
+ORDER BY id DESC;

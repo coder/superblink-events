@@ -44,6 +44,9 @@ func RunSources(t *testing.T, newStore func(t *testing.T) SourceStore) {
 		{"RemoveSourceEndsItsEventsAndSubscriptionsAndNoOthers", removeSourceEndsItsEventsAndSubscriptionsAndNoOthers},
 		{"ASubscriptionOfASourceNeedsAReaderOrAService", aSubscriptionOfASourceNeedsAReaderOrAService},
 		{"DenySourceReaderEndsTheUsersSubscriptionsUnderAnyLogin", denySourceReaderEndsTheUsersSubscriptionsUnderAnyLogin},
+		{"TheSourceKeyIsTheOneThatWasPublishedLast", theSourceKeyIsTheOneThatWasPublishedLast},
+		{"ARotatedSecretCountsUntilItsEnd", aRotatedSecretCountsUntilItsEnd},
+		{"SecretsBelongToOneSourceAndGoWithIt", secretsBelongToOneSourceAndGoWithIt},
 	} {
 		t.Run(st.name, func(t *testing.T) {
 			t.Parallel()
@@ -494,4 +497,73 @@ func denySourceReaderEndsTheUsersSubscriptionsUnderAnyLogin(t *testing.T, s Sour
 	require.ElementsMatch(t, []string{"hubot", "svc:ci"}, r.live())
 	r.send(other)
 	require.ElementsMatch(t, []string{"hubot", "svc:ci", "octocat-2"}, r.live(), "the other source keeps its reader")
+}
+
+func theSourceKeyIsTheOneThatWasPublishedLast(t *testing.T, s SourceStore) {
+	ctx := context.Background()
+	_, err := s.SourceKey(ctx)
+	require.ErrorIs(t, err, faucet.ErrNoSourceKey)
+	require.Error(t, s.PublishSourceKey(ctx, nil, subscriptionBase))
+	for _, key := range []string{"first", "first", "second"} {
+		require.NoError(t, s.PublishSourceKey(ctx, []byte(key), subscriptionBase))
+		got, err := s.SourceKey(ctx)
+		require.NoError(t, err)
+		require.Equal(t, []byte(key), got)
+	}
+}
+
+func sealedSecret(name string) faucet.SealedSourceSecret {
+	return faucet.SealedSourceSecret{PublicKey: []byte("key"), Sealed: []byte(name)}
+}
+
+// secretsAt returns the sealed bytes of the secrets that count at now.
+func (r *sourceRig) secretsAt(src faucet.Source, now time.Time) []string {
+	r.t.Helper()
+	secrets, err := r.store.SourceSecrets(r.ctx, src.ID, now)
+	require.NoError(r.t, err)
+	names := []string{}
+	for i, secret := range secrets {
+		require.Equal(r.t, i == 0, secret.ExpiresAt.IsZero(), "only the newest secret has no end")
+		require.Equal(r.t, []byte("key"), secret.PublicKey)
+		names = append(names, string(secret.Sealed))
+	}
+	return names
+}
+
+func aRotatedSecretCountsUntilItsEnd(t *testing.T, s SourceStore) {
+	r := newSourceRig(t, s)
+	src := r.add("notes")
+	require.Empty(t, r.secretsAt(src, subscriptionBase))
+	set := func(name string, after, keep time.Duration) {
+		t.Helper()
+		require.NoError(t, s.SetSourceSecret(r.ctx, src.ID, sealedSecret(name), subscriptionBase.Add(after), keep))
+	}
+	set("a", 0, 24*time.Hour)
+	require.Equal(t, []string{"a"}, r.secretsAt(src, subscriptionBase))
+	set("b", time.Hour, 24*time.Hour)
+	set("c", 2*time.Hour, 24*time.Hour)
+	require.Equal(t, []string{"c", "b", "a"}, r.secretsAt(src, subscriptionBase.Add(2*time.Hour)), "a second rotation ends no secret early")
+	require.Equal(t, []string{"c", "b"}, r.secretsAt(src, subscriptionBase.Add(25*time.Hour)))
+	require.Equal(t, []string{"c"}, r.secretsAt(src, subscriptionBase.Add(26*time.Hour)))
+	set("d", 3*time.Hour, 0)
+	require.Equal(t, []string{"d"}, r.secretsAt(src, subscriptionBase.Add(3*time.Hour)), "no other secret counts")
+	secrets, err := s.SourceSecrets(r.ctx, src.ID, subscriptionBase.Add(3*time.Hour))
+	require.NoError(t, err)
+	require.WithinDuration(t, subscriptionBase.Add(3*time.Hour), secrets[0].AddedAt, 0)
+}
+
+func secretsBelongToOneSourceAndGoWithIt(t *testing.T, s SourceStore) {
+	r := newSourceRig(t, s)
+	src, other := r.add("notes"), r.add("scans")
+	require.NoError(t, s.SetSourceSecret(r.ctx, src.ID, sealedSecret("a"), subscriptionBase, 0))
+	require.NoError(t, s.SetSourceSecret(r.ctx, other.ID, sealedSecret("b"), subscriptionBase, 0))
+	require.Error(t, s.SetSourceSecret(r.ctx, src.ID, faucet.SealedSourceSecret{}, subscriptionBase, 0))
+	require.Equal(t, []string{"a"}, r.secretsAt(src, subscriptionBase))
+	require.Equal(t, []string{"b"}, r.secretsAt(other, subscriptionBase))
+
+	_, err := s.RemoveSource(r.ctx, src.ID)
+	require.NoError(t, err)
+	require.Empty(t, r.secretsAt(src, subscriptionBase))
+	require.ErrorIs(t, s.SetSourceSecret(r.ctx, src.ID, sealedSecret("c"), subscriptionBase, 0), faucet.ErrUnknownSource)
+	require.Empty(t, r.secretsAt(r.add("notes"), subscriptionBase), "a later source of the name starts with none")
 }

@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/xerrors"
+
 	"github.com/coder/superblink-events/faucet"
 	"github.com/coder/superblink-events/faucet/storetest"
 )
@@ -14,6 +16,7 @@ import (
 type fakeSource struct {
 	source  faucet.Source
 	readers map[int64]faucet.SourceReader
+	secrets []faucet.SourceSecret
 }
 
 // Login records the login that a user's browser login gave.
@@ -170,6 +173,62 @@ func (s *fakeStore) ReadsSource(_ context.Context, sourceID, userID int64) (bool
 	}
 	_, reads := src.readers[userID]
 	return reads, nil
+}
+
+func (s *fakeStore) PublishSourceKey(_ context.Context, publicKey []byte, _ time.Time) error {
+	if len(publicKey) == 0 {
+		return xerrors.New("the public key is empty")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sourceKey = slices.Clone(publicKey)
+	return nil
+}
+
+func (s *fakeStore) SourceKey(context.Context) ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.sourceKey == nil {
+		return nil, faucet.ErrNoSourceKey
+	}
+	return slices.Clone(s.sourceKey), nil
+}
+
+func (s *fakeStore) SetSourceSecret(_ context.Context, sourceID int64, sealed faucet.SealedSourceSecret, now time.Time, keep time.Duration) error {
+	if err := sealed.Validate(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	src := s.sources[sourceID]
+	if src == nil {
+		return faucet.ErrUnknownSource
+	}
+	secrets := []faucet.SourceSecret{{SealedSourceSecret: sealed, AddedAt: now}}
+	for _, old := range src.secrets {
+		if old.ExpiresAt.IsZero() {
+			old.ExpiresAt = now.Add(keep)
+		}
+		if keep > 0 && old.ExpiresAt.After(now) {
+			secrets = append(secrets, old)
+		}
+	}
+	src.secrets = secrets
+	return nil
+}
+
+func (s *fakeStore) SourceSecrets(_ context.Context, sourceID int64, now time.Time) ([]faucet.SourceSecret, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	secrets := []faucet.SourceSecret{}
+	if src := s.sources[sourceID]; src != nil {
+		for _, secret := range src.secrets {
+			if secret.ExpiresAt.IsZero() || secret.ExpiresAt.After(now) {
+				secrets = append(secrets, secret)
+			}
+		}
+	}
+	return secrets, nil
 }
 
 func TestFakeStoreMeetsTheSourceContract(t *testing.T) {
