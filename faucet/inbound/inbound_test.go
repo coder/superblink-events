@@ -267,6 +267,8 @@ func TestANumberMustFitWhenItIsWrittenOutInFull(t *testing.T) {
 		{`{"a":1e-995}`, false},
 		{`{"a":1e-20000}`, false},
 		{`{"a":1e-99999999999999999999}`, false},
+		{`{"a":1e-9223372036854775808}`, false},
+		{`{"a":0e9223372036854775807}`, false},
 		{`{"a":0.` + strings.Repeat("1", 990) + `}`, true},
 		{`{"a":0.` + strings.Repeat("1", 1000) + `}`, false},
 		{many("1e-262", 1000), true},

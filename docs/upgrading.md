@@ -7,6 +7,7 @@ The server applies every schema change at start (on Vercel, in production only, 
 `POST /webhook/{source}` takes the signed webhooks of the [sources](webhook-sources.md) that an operator added, and stores them. No agent can read them yet. Nothing changes for GitHub's webhooks, there is no migration, and a server without `FAUCET_WEBHOOK_KEY` answers 503 on the new route.
 
 - **During a rolling deploy**, an older instance answers 404 on the new route, and the sender tries again. Register a sender after the deploy.
+- **On Vercel, publish the new firewall rule** "Rate limit source webhooks" (see [deploy.md](deploy.md#firewall)). Vercel doesn't read the file at deploy.
 - **A host that embeds Superblink Events** can mount `inbound.Receiver` (`faucet/inbound`), which stores through the new `Service.IngestSourceEvent`.
 
 ## To the commands for webhook sources (migration 28)

@@ -86,9 +86,13 @@ func numbersFit(data json.RawMessage) bool {
 					return false
 				}
 			}
+			// Before the sign goes, because the lowest int has no positive.
+			if exponent < -maxNumberLength || exponent > maxNumberLength {
+				return false
+			}
 			exponent = max(exponent, -exponent)
-			added += min(exponent, maxBodyBytes+1)
-			if exponent > maxNumberLength || len(literal)+exponent > maxNumberLength || added > maxBodyBytes {
+			added += exponent
+			if len(literal)+exponent > maxNumberLength || added > maxBodyBytes {
 				return false
 			}
 		}
