@@ -33,7 +33,7 @@ var shaPattern = regexp.MustCompile(`^[0-9A-Fa-f]{40}$`)
 var (
 	errAuthRequired = xerrors.New("authentication required")
 	errStore        = xerrors.New("could not read events, try again")
-	errVerify       = xerrors.New("could not verify repository access, try again")
+	errVerify       = xerrors.New("could not verify access, try again")
 )
 
 type waitInput struct {
@@ -383,7 +383,7 @@ func denied(ctx context.Context, logger slog.Logger, op string, err error) error
 		logger.Info(ctx, op+" denied, token rejected")
 		return ErrInvalidToken
 	default:
-		logger.Warn(ctx, "could not verify repository access", slog.Error(err))
+		logger.Warn(ctx, "could not verify access", slog.Error(err))
 		return errVerify
 	}
 }

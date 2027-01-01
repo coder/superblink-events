@@ -361,14 +361,14 @@ func (s *fakeStore) ScanEvents(_ context.Context, q faucet.ScanQuery) (faucet.Sc
 	}
 	var page faucet.ScanPage
 	for _, e := range s.events {
-		if e.ID > q.After && e.ID <= through && matches(e, q.EventFilter) && len(page.Events) < int(q.Limit) {
-			page.Events = append(page.Events, e)
+		if e.ID > q.After && e.ID <= through && matches(e, q.EventFilter) && len(page.EventIDs) < int(q.Limit) {
+			page.EventIDs = append(page.EventIDs, e.ID)
 		}
 	}
 	page.Next = max(min(s.headIDLocked(), through), q.After)
 	page.PurgedThrough = s.purgeMark
-	if len(page.Events) == int(q.Limit) {
-		page.Next = page.Events[len(page.Events)-1].ID
+	if len(page.EventIDs) == int(q.Limit) {
+		page.Next = page.EventIDs[len(page.EventIDs)-1]
 	}
 	return page, nil
 }
@@ -603,7 +603,7 @@ func (s *fakeStore) upsertSubscriptionLocked(sub faucet.Subscription, now time.T
 	if err := sub.Validate(now); err != nil {
 		return faucet.Subscription{}, err
 	}
-	if id := sub.Target.SourceID(); id > 0 && !s.mayReadSourceLocked(id, sub.Principal) {
+	if id := sub.Target.SourceID(); id > 0 && !s.mayReadSourceLocked(id, sub) {
 		return faucet.Subscription{}, faucet.ErrNoSourceAccess
 	}
 	s.initSubscriptionsLocked()

@@ -2,6 +2,8 @@ package faucet_test
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -13,6 +15,7 @@ import (
 	"golang.org/x/xerrors"
 
 	"github.com/coder/superblink-events/faucet"
+	"github.com/coder/superblink-events/faucet/pgstore"
 )
 
 // storeSourceAccess answers from the readers that the fake store keeps.
@@ -25,7 +28,8 @@ func (a storeSourceAccess) SourceID(ctx context.Context, p faucet.Principal, nam
 	}
 	a.store.mu.Lock()
 	defer a.store.mu.Unlock()
-	if !a.store.mayReadSourceLocked(src.ID, p.Login) {
+	session, _ := p.OAuthSession()
+	if !a.store.sources[src.ID].readBy(session.ConnectionID) {
 		return 0, faucet.ErrNoSourceAccess
 	}
 	return src.ID, nil
@@ -39,24 +43,33 @@ type sourceHarness struct {
 	*deliverHarness
 	notes faucet.Source
 	sent  int
+	// login and userID are of the GitHub user who calls.
+	login  string
+	userID int64
 }
 
 func newSourceHarness(t *testing.T, mutate ...func(*faucet.Deps)) *sourceHarness {
 	t.Helper()
-	d := newDeliverHarness(t, append([]func(*faucet.Deps){func(d *faucet.Deps) {
+	h := &sourceHarness{}
+	h.callAs("octocat", octocatID)
+	h.deliverHarness = newDeliverHarness(t, append([]func(*faucet.Deps){func(d *faucet.Deps) {
 		store, ok := d.Store.(*fakeStore)
 		require.True(t, ok)
 		d.SourceAccess = storeSourceAccess{store: store}
+		d.PrincipalFrom = func(context.Context) (faucet.Principal, error) {
+			return faucet.NewOAuthUser(h.login, faucet.OAuthSession{SessionID: "s", ConnectionID: fmt.Sprintf("github:%d", h.userID)}, faucet.AllScopes())
+		}
 	}}, mutate...)...)
-	h := &sourceHarness{deliverHarness: d}
 	var err error
-	h.notes, err = d.store.AddSource(d.ctx, "notes", d.clock.Now())
+	h.notes, err = h.store.AddSource(h.ctx, "notes", h.clock.Now())
 	require.NoError(t, err)
-	require.NoError(t, d.store.Login(d.ctx, octocatID, "octocat"))
-	require.NoError(t, d.store.AllowSourceReader(d.ctx, h.notes.ID, faucet.SourceReader{UserID: octocatID, Login: "octocat", AddedAt: d.clock.Now()}))
+	require.NoError(t, h.store.AllowSourceReader(h.ctx, h.notes.ID, faucet.SourceReader{UserID: octocatID, Login: "octocat", AddedAt: h.clock.Now()}))
 	h.open("notes")
 	return h
 }
+
+// callAs makes the GitHub user who holds login the caller.
+func (h *sourceHarness) callAs(login string, userID int64) { h.login, h.userID = login, userID }
 
 // open moves the harness to the server of the source that holds name.
 func (h *sourceHarness) open(name string) {
@@ -248,11 +261,11 @@ func TestOnlyAReaderGetsTheEventsOfASource(t *testing.T) {
 		return answers
 	}
 
-	h.as("stranger")
+	h.callAs("stranger", octocatID+1)
 	denied := refused("notes")
 	require.Equal(t, "to read <name>, ask an operator to run faucet sources allow <name> -user stranger: webhook source not found or not accessible", denied[0])
 	require.Equal(t, denied, refused("nothing"), "nobody can find out which sources there are")
-	h.as("octocat")
+	h.callAs("octocat", octocatID)
 	h.deny()
 	h.open("notes")
 	require.Contains(t, h.wait(map[string]any{"cursor": "v2.0"}).failure(t), "not accessible")
@@ -322,6 +335,24 @@ func TestASubscriptionOfASourceSendsItsPayloads(t *testing.T) {
 	require.EqualValues(t, codeInvalidParams, h.subscribeError(params).Code)
 }
 
+// GitHub gives the login of a renamed user to whoever asks for it next.
+func TestALaterHolderOfALoginCannotEndASubscriptionOfASource(t *testing.T) {
+	t.Parallel()
+	h := newSourceHarness(t)
+	h.subscribe(h.hookParams("/hook", newSecret(t, 32)))
+	unsubscribe := &rawParams{Name: "notes", Delivery: raw(map[string]any{"url": h.rcv.url("/hook")})}
+
+	h.callAs("octocat", octocatID+1)
+	require.EqualValues(t, codeNotFound, h.callError(methodUnsubscribe, unsubscribe).Code)
+	require.EqualValues(t, codeForbidden, h.subscribeError(h.hookParams("/hook", newSecret(t, 32))).Code)
+	require.Len(t, h.rows(), 1)
+
+	h.callAs("octocat", octocatID)
+	_, err := h.call(methodUnsubscribe, unsubscribe)
+	require.NoError(t, err)
+	require.Empty(t, h.rows())
+}
+
 type verifierFunc func()
 
 func (f verifierFunc) VerifyCallback(context.Context, faucet.CallbackRequest) error {
@@ -337,4 +368,46 @@ func TestASubscribeThatRacesWithADenyStoresNothing(t *testing.T) {
 	rpcErr := h.subscribeError(h.hookParams("/hook", newSecret(t, 32)))
 	require.EqualValues(t, codeForbidden, rpcErr.Code)
 	require.Empty(t, h.rows())
+}
+
+// A subscriber that starts behind a backlog of large payloads gets them: the
+// scan that queues them reads none of the payloads.
+func TestASubscriptionBehindABacklogOfLargePayloadsCatchesUp(t *testing.T) {
+	t.Parallel()
+	store := pgstore.New(postgresDB(t))
+	src, err := store.AddSource(context.Background(), "notes", time.Now())
+	require.NoError(t, err)
+	d := newDeliverHarness(t, func(d *faucet.Deps) {
+		d.Store = store
+		d.SourceAccess = oneSource(src.ID)
+		d.PrincipalFrom = func(context.Context) (faucet.Principal, error) {
+			return faucet.NewService(faucet.ServiceClient{ClientID: "digest"}, faucet.AllScopes())
+		}
+	})
+	d.ledgerSkip = true
+	h := &sourceHarness{deliverHarness: d, notes: src}
+	h.open("notes")
+	random := make([]byte, 120_000)
+	for i := range faucet.MaxPendingDeliveries {
+		_, _ = rand.Read(random)
+		_, _, err := store.InsertEvent(d.ctx, faucet.Event{
+			Source: src.Name, SourceID: src.ID, DeliveryID: fmt.Sprintf("msg_%d", i), Type: src.Name,
+			Data: json.RawMessage(`{"text":"` + hex.EncodeToString(random) + `"}`),
+		})
+		require.NoError(t, err)
+	}
+
+	params := h.hookParams("/hook", newSecret(t, 32))
+	params.Cursor = cursorOf("v2.0")
+	h.subscribe(params)
+	res := h.deliverDue()
+	require.Equal(t, faucet.MaxPendingDeliveries, res.Enqueued, "one run queues the whole backlog")
+	require.Positive(t, res.Delivered)
+}
+
+// oneSource lets every caller read the source with this ID.
+type oneSource int64
+
+func (id oneSource) SourceID(context.Context, faucet.Principal, string) (int64, error) {
+	return int64(id), nil
 }

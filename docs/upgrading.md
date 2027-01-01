@@ -9,7 +9,7 @@ Agents read a [webhook source](webhook-sources.md#read-a-source) at `/{source}/m
 - **On Vercel, publish the changed firewall rule** "Rate limit MCP" (see [deploy.md](deploy.md#firewall)). It now covers every path that ends in `/mcp`. Until then the new endpoints have no limit per IP.
 - **A client that holds a `source:` grant** and was made for `/github/mcp` reads nothing with it. Make a client again with `faucet clients create -grant source:<name>`, which now picks the endpoint of the source and takes no other grant beside it.
 - **During a rolling deploy**, an older instance answers 404 on the new paths and refuses a login for them. Connect agents after the deploy.
-- **A host that embeds Superblink Events** serves a source with `Service.RegisterSource` and the new `Deps.SourceAccess`, and lets its login server issue tokens for the endpoints with `oauth.ServerDeps.Sources`. Without them nothing changes.
+- **A host that embeds Superblink Events** serves a source with `Service.RegisterSource` and the new `Deps.SourceAccess`, and lets its login server issue tokens for the endpoints with `oauth.ServerDeps.Sources`. Without them nothing changes. A `faucet.Store` of your own must return `ScanPage.EventIDs` in place of `ScanPage.Events`, and find the reader of a subscription to a source by the `connection_id` of its arguments.
 
 ## To receiving webhooks of sources
 

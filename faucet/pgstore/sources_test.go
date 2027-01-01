@@ -215,7 +215,7 @@ func TestASubscribeThatWaitsForADenyIsRefused(t *testing.T) {
 	require.NoError(t, err)
 
 	const callbackURL = "https://hooks.example.test/race"
-	arguments := json.RawMessage(`{}`)
+	arguments := json.RawMessage(`{"connection_id":"github:5"}`)
 	refused := make(chan error, 1)
 	go func() {
 		_, err := store.UpsertSubscription(ctx, faucet.Subscription{

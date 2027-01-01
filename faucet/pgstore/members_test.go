@@ -119,7 +119,10 @@ func TestMemberFiltersReadOnlyTheDecisionAtInsert(t *testing.T) {
 			require.Equal(t, tt.want, poll.Events)
 			scan, err := store.ScanEvents(ctx, faucet.ScanQuery{EventFilter: filter, Limit: tt.limit})
 			require.NoError(t, err)
-			require.Equal(t, tt.want, scan.Events)
+			require.Len(t, scan.EventIDs, len(tt.want))
+			for i, ev := range tt.want {
+				require.Equal(t, ev.ID, scan.EventIDs[i])
+			}
 			if len(tt.want) == int(tt.limit) {
 				last := tt.want[len(tt.want)-1]
 				require.Equal(t, last.RepoPosition, poll.Next)

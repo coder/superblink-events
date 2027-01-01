@@ -270,8 +270,10 @@ type PollPage struct {
 
 // ScanPage is the result of Store.ScanEvents. Its numbers are event IDs.
 type ScanPage struct {
-	// Events are the matching events in ID order.
-	Events []Event
+	// EventIDs are the IDs of the matching events, in order. The scan queues a
+	// page of up to MaxPendingDeliveries events, and the payload of each can be
+	// as large as a webhook source sends, so a store reads no payload for it.
+	EventIDs []int64
 	// Next is the read position to scan from next. It is the last event's ID
 	// when the page is full. Otherwise it is the highest event ID the store
 	// had when it answered, or Through when that is lower, so a subscription
@@ -280,7 +282,7 @@ type ScanPage struct {
 	// unless Through is.
 	Next int64
 	// PurgedThrough is the purge mark: the highest event ID any purge has
-	// deleted, or 0, read in the same snapshot as Events.
+	// deleted, or 0, read in the same snapshot as EventIDs.
 	PurgedThrough int64
 }
 
@@ -398,10 +400,11 @@ type Store interface {
 	// can send the termination notice. Return a zero Subscription on any other
 	// failure, including when no matching row was removed.
 	// A subscription of a source is written only while the source exists and,
-	// unless its principal is a service, while the principal is the login of
-	// one of its readers: otherwise the call writes nothing and returns
-	// ErrNoSourceAccess, so a subscribe that raced with RemoveSource or
-	// DenySourceReader leaves nothing behind.
+	// unless its principal is a service, while the connection_id of its
+	// arguments is the connection of one of its readers: otherwise the call
+	// writes nothing and returns ErrNoSourceAccess, so a subscribe that raced
+	// with RemoveSource or DenySourceReader leaves nothing behind. The login
+	// does not decide, because GitHub can give it to another account.
 	UpsertSubscription(ctx context.Context, sub Subscription, now time.Time, maxLive int) (Subscription, error)
 	// DeleteSubscription deletes the subscription with this key if it belongs
 	// to principal, live or not, and reports whether it did. Another

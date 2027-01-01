@@ -32,17 +32,18 @@ func shareSource(ctx context.Context, q *database.Queries, id int64) error {
 // callback, and an operator can have removed the source or denied the user
 // since. A service's grants are checked at each renewal only, as those of the
 // other targets are.
-func checkSourceAccess(ctx context.Context, q *database.Queries, sourceID int64, principal string) error {
+func checkSourceAccess(ctx context.Context, q *database.Queries, sub faucet.Subscription) error {
+	sourceID := sub.Target.SourceID()
 	err := shareSource(ctx, q, sourceID)
 	switch {
 	case xerrors.Is(err, faucet.ErrUnknownSource):
 		return faucet.ErrNoSourceAccess
 	case err != nil:
 		return err
-	case faucet.IsServiceLogin(principal):
+	case faucet.IsServiceLogin(sub.Principal):
 		return nil
 	}
-	reads, err := q.PrincipalReadsSource(ctx, database.PrincipalReadsSourceParams{SourceID: sourceID, Principal: principal})
+	reads, err := q.SubscriberReadsSource(ctx, database.SubscriberReadsSourceParams{SourceID: sourceID, Arguments: string(sub.Arguments)})
 	switch {
 	case err != nil:
 		return xerrors.Errorf("check the reader of the source: %w", err)

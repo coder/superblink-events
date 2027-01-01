@@ -253,21 +253,28 @@ func concurrentInsertsCommitInIDOrder(t *testing.T, s faucet.Store) {
 	// by the Next of a poll of the repository's line. Next is the head of the
 	// same snapshot as the page, and a store that reads the head in a
 	// statement of its own skips an event that commits between the two.
-	followers := []func(ctx context.Context, after int64) (events []faucet.Event, next int64, err error){
-		func(ctx context.Context, after int64) ([]faucet.Event, int64, error) {
+	idsOf := func(events []faucet.Event) []int64 {
+		ids := make([]int64, len(events))
+		for i, ev := range events {
+			ids[i] = ev.ID
+		}
+		return ids
+	}
+	followers := []func(ctx context.Context, after int64) (ids []int64, next int64, err error){
+		func(ctx context.Context, after int64) ([]int64, int64, error) {
 			events, err := s.EventsAfter(ctx, after, pageSize)
 			if len(events) > 0 {
 				after = events[len(events)-1].ID
 			}
-			return events, after, err
+			return idsOf(events), after, err
 		},
-		func(ctx context.Context, after int64) ([]faucet.Event, int64, error) {
+		func(ctx context.Context, after int64) ([]int64, int64, error) {
 			page, err := s.ScanEvents(ctx, faucet.ScanQuery{EventFilter: faucet.EventFilter{Target: faucet.RepoTarget(newEvent("").RepoID)}, After: after, Limit: pageSize})
-			return page.Events, page.Next, err
+			return page.EventIDs, page.Next, err
 		},
-		func(ctx context.Context, after int64) ([]faucet.Event, int64, error) {
+		func(ctx context.Context, after int64) ([]int64, int64, error) {
 			page, err := s.PollEvents(ctx, faucet.PollQuery{EventFilter: faucet.EventFilter{Target: faucet.RepoTarget(newEvent("").RepoID)}, After: faucet.Position(after), Limit: pageSize})
-			return page.Events, int64(page.Next), err
+			return idsOf(page.Events), int64(page.Next), err
 		},
 	}
 	seen := make([][]int64, readers*len(followers))
@@ -283,18 +290,16 @@ func concurrentInsertsCommitInIDOrder(t *testing.T, s faucet.Store) {
 					finished = true
 				default:
 				}
-				events, next, err := follow(ctx, cursor)
+				ids, next, err := follow(ctx, cursor)
 				if err != nil {
 					t.Errorf("reader %d: %v", r, err)
 					return
 				}
-				for _, ev := range events {
-					seen[r] = append(seen[r], ev.ID)
-				}
+				seen[r] = append(seen[r], ids...)
 				cursor = next
 				// A page read after the writers finished that comes back empty
 				// means the reader has drained everything.
-				if finished && len(events) == 0 {
+				if finished && len(ids) == 0 {
 					return
 				}
 			}
@@ -371,9 +376,9 @@ func requirePollIDs(t *testing.T, s faucet.Store, q faucet.PollQuery, want ...fa
 	if q.After == 0 && q.Through == 0 {
 		scan, err := s.ScanEvents(context.Background(), faucet.ScanQuery{EventFilter: q.EventFilter, Limit: q.Limit})
 		require.NoError(t, err)
-		require.Len(t, scan.Events, len(want), "a scan finds what the poll found")
+		require.Len(t, scan.EventIDs, len(want), "a scan finds what the poll found")
 		for i := range want {
-			requireSameEvent(t, want[i], scan.Events[i])
+			require.Equal(t, want[i].ID, scan.EventIDs[i])
 		}
 	}
 	return page
@@ -525,7 +530,7 @@ func scanEventsReturnsTheHeadIDWhenNothingMatches(t *testing.T, s faucet.Store) 
 		return page
 	}
 	empty := scan(faucet.ScanQuery{EventFilter: faucet.EventFilter{Target: faucet.RepoTarget(42)}, Limit: 10})
-	require.Empty(t, empty.Events)
+	require.Empty(t, empty.EventIDs)
 	require.Zero(t, empty.Next, "an empty store has head 0")
 
 	e := seedPollEvents(t, s)
@@ -537,7 +542,7 @@ func scanEventsReturnsTheHeadIDWhenNothingMatches(t *testing.T, s faucet.Store) 
 		"newer events only in other repos": {EventFilter: faucet.EventFilter{Target: faucet.RepoTarget(43)}, After: e[5].ID, Limit: 10},
 	} {
 		page := scan(q)
-		require.Empty(t, page.Events, name)
+		require.Empty(t, page.EventIDs, name)
 		require.Equal(t, head, page.Next, name)
 	}
 	page := scan(faucet.ScanQuery{EventFilter: faucet.EventFilter{Target: faucet.RepoTarget(42)}, After: head + 100, Limit: 10})
@@ -547,7 +552,7 @@ func scanEventsReturnsTheHeadIDWhenNothingMatches(t *testing.T, s faucet.Store) 
 	require.Equal(t, e[1].ID, page.Next, "a full page ends at its last event")
 
 	page = scan(faucet.ScanQuery{EventFilter: faucet.EventFilter{Target: faucet.RepoTarget(42), Types: []string{"ci.run_completed"}, HeadSHA: shaA}, Limit: 10, Through: e[1].ID})
-	require.Len(t, page.Events, 1)
+	require.Len(t, page.EventIDs, 1)
 	require.Equal(t, e[1].ID, page.Next, "the read stops at Through, an event ID of any target")
 	page = scan(faucet.ScanQuery{EventFilter: faucet.EventFilter{Target: faucet.RepoTarget(42)}, After: e[4].ID, Limit: 10, Through: e[5].ID + 100})
 	require.Equal(t, head, page.Next, "past the head, the position is the head")

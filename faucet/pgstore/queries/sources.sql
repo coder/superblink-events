@@ -47,12 +47,13 @@ SELECT EXISTS (
   SELECT 1 FROM faucet_source_readers WHERE source_id = sqlc.arg(source_id) AND user_id = sqlc.arg(user_id)
 );
 
--- name: PrincipalReadsSource :one
--- A browser login's principal is the login of its connection.
+-- name: SubscriberReadsSource :one
+-- arguments are those of a subscription, which name the connection of its
+-- user. The login does not identify the user: GitHub can give it to another.
 SELECT EXISTS (
   SELECT 1 FROM faucet_source_readers r
   JOIN faucet_connections c ON c.provider = 'github' AND c.upstream_user_id = r.user_id
-  WHERE r.source_id = sqlc.arg(source_id) AND c.login = sqlc.arg(principal)
+  WHERE r.source_id = sqlc.arg(source_id) AND c.id = sqlc.arg(arguments)::text::jsonb ->> 'connection_id'
 );
 
 -- name: DeleteSubscriptionsWithoutReader :execrows
@@ -62,7 +63,7 @@ WHERE s.source_id = sqlc.arg(source_id)::bigint AND s.source_id > 0
   AND NOT EXISTS (
     SELECT 1 FROM faucet_source_readers r
     JOIN faucet_connections c ON c.provider = 'github' AND c.upstream_user_id = r.user_id
-    WHERE r.source_id = s.source_id AND c.login = s.principal
+    WHERE r.source_id = s.source_id AND c.id = s.arguments ->> 'connection_id'
   );
 
 -- name: PublishSourceKey :exec

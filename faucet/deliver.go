@@ -483,7 +483,7 @@ func (r *deliveryRun) enqueueWindow(ctx, readCtx context.Context, now time.Time,
 	if err != nil {
 		return false, xerrors.Errorf("read events for a subscription: %w", err)
 	}
-	if len(page.Events) == 0 && page.Next == target.ScannedThrough {
+	if len(page.EventIDs) == 0 && page.Next == target.ScannedThrough {
 		return true, nil
 	}
 	e := Enqueue{Key: target.KeyHash, ExpectedScannedThrough: target.ScannedThrough, NewScannedThrough: page.Next}
@@ -493,8 +493,8 @@ func (r *deliveryRun) enqueueWindow(ctx, readCtx context.Context, now time.Time,
 	if gap {
 		e.GapThrough = page.PurgedThrough
 	}
-	for _, ev := range page.Events {
-		e.Deliveries = append(e.Deliveries, NewDelivery{EventID: ev.ID, MessageID: r.wh.messageID(target.KeyHash, ev.ID)})
+	for _, id := range page.EventIDs {
+		e.Deliveries = append(e.Deliveries, NewDelivery{EventID: id, MessageID: r.wh.messageID(target.KeyHash, id)})
 	}
 	won, err := s.store.EnqueueDeliveries(ctx, now, e)
 	if err != nil {

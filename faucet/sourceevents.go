@@ -28,7 +28,6 @@ var (
 	// payload but that it is an object.
 	sourceInputSchema   = json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`)
 	sourcePayloadSchema = json.RawMessage(`{"type":"object"}`)
-	sourceArguments     = json.RawMessage(`{}`)
 
 	sourceInput = mustResolve(string(sourceInputSchema))
 )
@@ -38,6 +37,25 @@ var (
 type sourceEndpoint struct {
 	svc  *Service
 	name string
+}
+
+// sourceArguments are the stored arguments of a subscription to a source. The
+// caller gives none.
+type sourceArguments struct {
+	// ConnectionID is the connection of the user of a browser login, and empty
+	// for a service. It makes the key of the subscription the user's own, also
+	// when GitHub gives their login to another account, and a store finds the
+	// subscriptions of a reader by it.
+	ConnectionID string `json:"connection_id,omitempty"`
+}
+
+func sourceArgumentsOf(p Principal) json.RawMessage {
+	session, _ := p.OAuthSession()
+	raw, err := json.Marshal(sourceArguments{ConnectionID: session.ConnectionID})
+	if err != nil {
+		panic(fmt.Sprintf("marshal source arguments: %v", err))
+	}
+	return raw
 }
 
 type sourceWaitInput struct {
@@ -161,7 +179,7 @@ func (e sourceEndpoint) subscribeMethod(ctx context.Context, _ *mcp.ServerSessio
 		return nil, err
 	}
 	return e.svc.subscribe(ctx, logger, wh, principal, subscribedEvents{
-		name: e.name, types: []string{e.name}, arguments: sourceArguments,
+		name: e.name, types: []string{e.name}, arguments: sourceArgumentsOf(principal),
 		authorize: func() (Target, error) { return e.authorize(ctx, logger, principal, "subscribe") },
 	}, terms)
 }
@@ -180,7 +198,7 @@ func (e sourceEndpoint) unsubscribeMethod(ctx context.Context, _ *mcp.ServerSess
 	if err != nil {
 		return nil, err
 	}
-	return e.svc.endSubscription(ctx, logger, principal, NewSubscriptionKeyHash(principal.Login, callbackURL, e.name, sourceArguments))
+	return e.svc.endSubscription(ctx, logger, principal, NewSubscriptionKeyHash(principal.Login, callbackURL, e.name, sourceArgumentsOf(principal)))
 }
 
 // subscriptionEvent checks the name and the arguments of an events/subscribe
