@@ -109,10 +109,10 @@ func runClients(ctx context.Context, args []string, getenv func(string) string, 
 }
 
 // clientStore holds the clients and the subscriptions that services make,
-// and the accounts that org grants name. pgstore.Store is one.
+// and what the grants name. pgstore.Store is one.
 type clientStore interface {
 	oauth.Store
-	oauth.Repositories
+	oauth.GrantNames
 	DeleteSubscriptionsOf(ctx context.Context, principal string) (int64, error)
 }
 

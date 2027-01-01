@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"strings"
 	"time"
 
 	"golang.org/x/xerrors"
@@ -95,12 +96,20 @@ func (s *Store) InsertEvent(ctx context.Context, ev faucet.Event) (_ faucet.Even
 	defer func() { _ = tx.Rollback() }()
 	q := s.q.WithTx(tx)
 
+	// Before eventsLockKey: an insert that waited for a change of its source
+	// with the events locked would hold up every other sender.
+	if ev.SourceID > 0 {
+		if err := shareSource(ctx, q, ev.SourceID); err != nil {
+			return faucet.Event{}, false, err
+		}
+	}
 	if err := q.LockEvents(ctx, eventsLockKey); err != nil {
 		return faucet.Event{}, false, xerrors.Errorf("lock events: %w", err)
 	}
 	row, err := q.InsertEvent(ctx, database.InsertEventParams{
 		Source:     ev.Source,
-		DeliveryID: ev.DeliveryID,
+		SourceID:   ev.SourceID,
+		DeliveryID: ev.DeliveryKey(),
 		Type:       ev.Type,
 		RepoID:     ev.RepoID,
 		OwnerID:    ev.OwnerID,
@@ -112,7 +121,7 @@ func (s *Store) InsertEvent(ctx context.Context, ev faucet.Event) (_ faucet.Even
 	inserted := true
 	if xerrors.Is(err, sql.ErrNoRows) {
 		inserted = false
-		row, err = q.GetEventByDelivery(ctx, ev.DeliveryID)
+		row, err = q.GetEventByDelivery(ctx, ev.DeliveryKey())
 	}
 	if err != nil {
 		return faucet.Event{}, false, xerrors.Errorf("insert event: %w", err)
@@ -161,6 +170,7 @@ func (s *Store) PollEvents(ctx context.Context, q faucet.PollQuery) (_ faucet.Po
 		TargetKind:   f.kind,
 		RepoID:       f.repoID,
 		OwnerID:      f.ownerID,
+		SourceID:     f.sourceID,
 		After:        int64(q.After),
 		Through:      int64(through),
 		RepoNames:    f.repoNames,
@@ -213,6 +223,7 @@ func (s *Store) ScanEvents(ctx context.Context, q faucet.ScanQuery) (_ faucet.Sc
 		TargetKind:   f.kind,
 		RepoID:       f.repoID,
 		OwnerID:      f.ownerID,
+		SourceID:     f.sourceID,
 		RepoNames:    f.repoNames,
 		AfterID:      q.After,
 		Types:        f.types,
@@ -246,14 +257,14 @@ func (s *Store) ScanEvents(ctx context.Context, q faucet.ScanQuery) (_ faucet.Sc
 
 // readFilter is a faucet.EventFilter as the read statements take it.
 type readFilter struct {
-	kind            string
-	repoID, ownerID int64
-	repoNames       []string
-	types           []string
-	headSHA         string
-	pr              int32
-	fields          string
-	membership      faucet.MembershipFilter
+	kind                      string
+	repoID, ownerID, sourceID int64
+	repoNames                 []string
+	types                     []string
+	headSHA                   string
+	pr                        int32
+	fields                    string
+	membership                faucet.MembershipFilter
 }
 
 func filterParams(f faucet.EventFilter) (readFilter, error) {
@@ -270,6 +281,7 @@ func filterParams(f faucet.EventFilter) (readFilter, error) {
 		kind:       string(f.Target.Kind()),
 		repoID:     f.Target.RepoID(),
 		ownerID:    f.Target.OwnerID(),
+		sourceID:   f.Target.SourceID(),
 		repoNames:  nonNil(f.RepoNames),
 		// lib/pq sends a nil slice as NULL, which makes the type filter match nothing.
 		types:   nonNil(f.Types),
@@ -291,7 +303,7 @@ type fieldFilter struct {
 
 func (s *Store) PositionAt(ctx context.Context, target faucet.Target, t time.Time) (_ faucet.Position, err error) {
 	defer func() { err = endedBy(ctx, err) }()
-	p, err := s.q.PositionAt(ctx, database.PositionAtParams{TargetKind: string(target.Kind()), RepoID: target.RepoID(), OwnerID: target.OwnerID(), Before: t})
+	p, err := s.q.PositionAt(ctx, database.PositionAtParams{TargetKind: string(target.Kind()), RepoID: target.RepoID(), OwnerID: target.OwnerID(), SourceID: target.SourceID(), Before: t})
 	if err != nil {
 		return 0, xerrors.Errorf("select position: %w", err)
 	}
@@ -308,7 +320,7 @@ func (s *Store) StartSubscription(ctx context.Context, q faucet.StartQuery) (_ f
 		cursor = sql.NullInt64{Int64: int64(*q.Cursor), Valid: true}
 	}
 	row, err := s.q.StartSubscription(ctx, database.StartSubscriptionParams{
-		TargetKind: string(q.Target.Kind()), RepoID: q.Target.RepoID(), OwnerID: q.Target.OwnerID(),
+		TargetKind: string(q.Target.Kind()), RepoID: q.Target.RepoID(), OwnerID: q.Target.OwnerID(), SourceID: q.Target.SourceID(),
 		Since:  sql.NullTime{Time: q.Since, Valid: !q.Since.IsZero()},
 		Cursor: cursor,
 	})
@@ -395,6 +407,11 @@ func (s *Store) upsertSubscriptionChecked(ctx context.Context, sub faucet.Subscr
 		}
 		return faucet.Subscription{}, err
 	}
+	if id := sub.Target.SourceID(); id > 0 {
+		if err := checkSourceAccess(ctx, q, id, sub.Principal); err != nil {
+			return faucet.Subscription{}, err
+		}
+	}
 	if err := q.DeleteExpiredSubscriptionsOf(ctx, database.DeleteExpiredSubscriptionsOfParams{Principal: sub.Principal, Now: now}); err != nil {
 		return faucet.Subscription{}, xerrors.Errorf("delete expired subscriptions: %w", err)
 	}
@@ -420,6 +437,7 @@ func (s *Store) upsertSubscriptionChecked(ctx context.Context, sub faucet.Subscr
 		TargetKind:          string(sub.Target.Kind()),
 		RepoID:              sub.Target.RepoID(),
 		OwnerID:             sub.Target.OwnerID(),
+		SourceID:            sub.Target.SourceID(),
 		SecretEnc:           sub.SecretEnc,
 		Cursor:              sub.Cursor,
 		Position:            int64(sub.Position),
@@ -495,7 +513,7 @@ func toSubscription(row database.FaucetSubscription) (faucet.Subscription, error
 	if err != nil {
 		return faucet.Subscription{}, err
 	}
-	target, err := toTarget(row.TargetKind, row.RepoID, row.OwnerID)
+	target, err := toTarget(row.TargetKind, row.RepoID, row.OwnerID, row.SourceID)
 	if err != nil {
 		return faucet.Subscription{}, err
 	}
@@ -525,42 +543,65 @@ func toSubscription(row database.FaucetSubscription) (faucet.Subscription, error
 
 func eventOf(row database.ScanEventsRow) faucet.Event {
 	return faucet.Event{
-		ID:            row.ID.Int64,
-		Source:        row.Source.String,
-		DeliveryID:    row.DeliveryID.String,
-		Type:          row.Type.String,
-		RepoID:        row.RepoID.Int64,
-		OwnerID:       row.OwnerID.Int64,
-		RepoName:      row.RepoName.String,
-		PRs:           row.Prs,
-		HeadSHA:       row.HeadSha.String,
-		Data:          row.Data,
-		ReceivedAt:    row.ReceivedAt.Time,
-		RepoPosition:  faucet.Position(row.RepoSeq.Int64),
-		OwnerPosition: faucet.Position(row.OwnerSeq.Int64),
+		ID:             row.ID.Int64,
+		Source:         row.Source.String,
+		SourceID:       row.SourceID.Int64,
+		DeliveryID:     deliveryID(row.DeliveryID.String, row.SourceID.Int64),
+		Type:           row.Type.String,
+		RepoID:         row.RepoID.Int64,
+		OwnerID:        row.OwnerID.Int64,
+		RepoName:       row.RepoName.String,
+		PRs:            row.Prs,
+		HeadSHA:        row.HeadSha.String,
+		Data:           row.Data,
+		ReceivedAt:     row.ReceivedAt.Time,
+		RepoPosition:   faucet.Position(row.RepoSeq.Int64),
+		OwnerPosition:  faucet.Position(row.OwnerSeq.Int64),
+		SourcePosition: faucet.Position(row.SourceSeq.Int64),
+		AllPosition:    allPosition(row.ID.Int64, row.AllOffset.Int64, row.SourceID.Int64),
 	}
 }
 
 func toEvent(row database.FaucetEvent) faucet.Event {
 	return faucet.Event{
-		ID:            row.ID,
-		Source:        row.Source,
-		DeliveryID:    row.DeliveryID,
-		Type:          row.Type,
-		RepoID:        row.RepoID,
-		OwnerID:       row.OwnerID,
-		RepoName:      row.RepoName,
-		PRs:           row.Prs,
-		HeadSHA:       row.HeadSha.String,
-		Data:          row.Data,
-		ReceivedAt:    row.ReceivedAt,
-		RepoPosition:  faucet.Position(row.RepoSeq),
-		OwnerPosition: faucet.Position(row.OwnerSeq.Int64),
+		ID:             row.ID,
+		Source:         row.Source,
+		SourceID:       row.SourceID,
+		DeliveryID:     deliveryID(row.DeliveryID, row.SourceID),
+		Type:           row.Type,
+		RepoID:         row.RepoID,
+		OwnerID:        row.OwnerID,
+		RepoName:       row.RepoName,
+		PRs:            row.Prs,
+		HeadSHA:        row.HeadSha.String,
+		Data:           row.Data,
+		ReceivedAt:     row.ReceivedAt,
+		RepoPosition:   faucet.Position(row.RepoSeq.Int64),
+		OwnerPosition:  faucet.Position(row.OwnerSeq.Int64),
+		SourcePosition: faucet.Position(row.SourceSeq.Int64),
+		AllPosition:    allPosition(row.ID, row.AllOffset, row.SourceID),
 	}
 }
 
-func toTarget(kind string, repoID, ownerID int64) (faucet.Target, error) {
-	target, err := faucet.ParseTarget(kind, repoID, ownerID)
+// deliveryID is the delivery ID that Event.DeliveryKey made key from.
+func deliveryID(key string, sourceID int64) string {
+	if sourceID == 0 {
+		return key
+	}
+	return strings.TrimPrefix(key, faucet.SourceKeyPrefix(sourceID))
+}
+
+// allPosition is the place on the line of the all target of the event with
+// this ID, and 0 for a source's event, which has none.
+func allPosition(id, offset, sourceID int64) faucet.Position {
+	if sourceID > 0 {
+		return 0
+	}
+	return faucet.Position(id - offset)
+}
+
+func toTarget(kind string, repoID, ownerID, sourceID int64) (faucet.Target, error) {
+	target, err := faucet.ParseTarget(kind, repoID, ownerID, sourceID)
 	if err != nil {
 		return faucet.Target{}, xerrors.Errorf("stored target: %w", err)
 	}

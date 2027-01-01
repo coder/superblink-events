@@ -91,6 +91,13 @@ func (s *Service) serveWebhook(w http.ResponseWriter, r *http.Request) {
 		s.reject(w, r, http.StatusBadRequest, "missing event or delivery header")
 		return
 	}
+	// GitHub does not sign the header, so whoever kept a signed body could
+	// otherwise send it under the key of a source's event and have that event
+	// dropped as a duplicate.
+	if strings.HasPrefix(deliveryID, sourceKeyPrefix) {
+		s.reject(w, r, http.StatusBadRequest, errReservedDeliveryID.Error())
+		return
+	}
 	logger := s.logger.With(slog.F("github_event", eventName), slog.F("delivery_id", deliveryID))
 
 	if s.recordRepos {

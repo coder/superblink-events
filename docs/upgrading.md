@@ -2,6 +2,16 @@
 
 The server applies every schema change at start (on Vercel, in production only, see [deploy.md](deploy.md#previews-are-off-on-purpose)). This page lists what else an upgrade asks of you.
 
+## To storage for webhook sources (migrations 25 to 27)
+
+This prepares the store for webhooks of other senders than GitHub. Nothing receives or serves them yet, and settings, routes and answers do not change. Every cursor stays good, those of `all` included.
+
+- **The migrations** are `000025_webhook_sources`, `000026_source_line_marks` and `000027_source_events`. The first adds the sources, their readers and a column of the subscriptions, and the second widens the checks of `faucet_event_lines`. The third adds three columns to `faucet_events` and builds three indexes on it while it holds a lock on the table, so webhook deliveries wait for it. Its time grows with the rows that the retention keeps. It rewrites no row. They are three so that none locks two tables that a running instance uses, which could deadlock with it, fail the migration and leave the schema dirty.
+- **A rolling deploy:** an instance of the build before that is already running keeps working. One that starts after the migrations can't (`no migration found for version 27`).
+- **A rollback** past these migrations must also apply their down files, the newest first (see [deploy.md](deploy.md#rolling-back)). They delete every source with its events, subscriptions, readers and grants. Once sources have sent events, a cursor of `all` can then repeat GitHub events, and skips none.
+- **A GitHub delivery whose `X-GitHub-Delivery` starts with `source:`** gets 400. GitHub sends a GUID there and does not sign it, so nobody can use a kept body to take the place of a source's event.
+- **A host that embeds Superblink Events:** a `faucet.Store` of your own must set the new `Event.AllPosition`, which is the event ID as long as you store no source's events, because `Target.PositionOf` reads it for `all`. `ParseTarget` takes a source ID as its last argument. `oauth.BindGrants` and `oauth.RebindGrants` take an `oauth.GrantNames`, which also finds sources by name. A store that keeps sources implements `faucet.SourceStore` and must pass `storetest.RunSources`.
+
 ## To sender and author filters
 
 Wait until every instance runs the new build before using the new [account filters](events.md#field-filters). An older instance can send a subscription events that its filters exclude, or skip reviews and comments whose author it cannot match. End those subscriptions before rolling back. A store of your own must match integer fields by their decimal text.

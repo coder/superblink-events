@@ -98,6 +98,9 @@ func requireSameEvent(t *testing.T, want, got faucet.Event) {
 	require.Equal(t, want.HeadSHA, got.HeadSHA)
 	require.Equal(t, want.RepoPosition, got.RepoPosition)
 	require.Equal(t, want.OwnerPosition, got.OwnerPosition)
+	require.Equal(t, want.SourceID, got.SourceID)
+	require.Equal(t, want.SourcePosition, got.SourcePosition)
+	require.Equal(t, want.AllPosition, got.AllPosition)
 	require.JSONEq(t, string(want.Data), string(got.Data))
 	require.True(t, want.ReceivedAt.Equal(got.ReceivedAt), "received_at differs: %s vs %s", want.ReceivedAt, got.ReceivedAt)
 }
@@ -113,7 +116,8 @@ func insertEventIsIdempotentPerDelivery(t *testing.T, s faucet.Store) {
 	require.False(t, stored.ReceivedAt.IsZero())
 	require.EqualValues(t, 1, stored.RepoPosition, "the first event of its repository")
 	require.EqualValues(t, 1, stored.OwnerPosition, "the first event of its owner")
-	first.ID, first.ReceivedAt, first.RepoPosition, first.OwnerPosition = stored.ID, stored.ReceivedAt, stored.RepoPosition, stored.OwnerPosition
+	require.EqualValues(t, stored.ID, stored.AllPosition, "with no event of a source, the line of all is the event ID")
+	first.ID, first.ReceivedAt, first.RepoPosition, first.OwnerPosition, first.AllPosition = stored.ID, stored.ReceivedAt, stored.RepoPosition, stored.OwnerPosition, stored.AllPosition
 	requireSameEvent(t, first, stored)
 
 	retry := newEvent("delivery-1")

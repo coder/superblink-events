@@ -27,6 +27,11 @@ type FaucetAccessToken struct {
 	Subject     string
 }
 
+type FaucetAllLine struct {
+	Singleton bool
+	Hidden    int64
+}
+
 type FaucetAuthRequest struct {
 	ID              string
 	State           string
@@ -80,8 +85,11 @@ type FaucetEvent struct {
 	ReceivedAt time.Time
 	OwnerID    int64
 	RepoName   string
-	RepoSeq    int64
+	RepoSeq    sql.NullInt64
 	OwnerSeq   sql.NullInt64
+	SourceID   int64
+	SourceSeq  sql.NullInt64
+	AllOffset  int64
 }
 
 type FaucetEventLine struct {
@@ -232,6 +240,19 @@ type FaucetServiceClient struct {
 	DisabledAt sql.NullTime
 }
 
+type FaucetSource struct {
+	ID        int64
+	Name      string
+	CreatedAt time.Time
+}
+
+type FaucetSourceReader struct {
+	SourceID int64
+	UserID   int64
+	Login    string
+	AddedAt  time.Time
+}
+
 type FaucetSubscription struct {
 	KeyHash             []byte
 	Principal           string
@@ -259,6 +280,7 @@ type FaucetSubscription struct {
 	LostThrough         int64
 	LostAfter           int64
 	GapAttempts         int32
+	SourceID            int64
 }
 
 type FaucetUserSession struct {

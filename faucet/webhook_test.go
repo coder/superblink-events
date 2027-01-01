@@ -50,6 +50,10 @@ type fakeStore struct {
 	repos         []fakeRepo
 	renameBodies  map[[32]byte]bool
 	owners        map[int64]fakeRepoOwner
+	sources       map[int64]*fakeSource
+	lastSourceID  int64
+	// logins are the logins of the users who logged in through a browser.
+	logins map[int64]string
 	// nameLocks are the locks of accounts and repositories that the store
 	// holds while it asks GitHub.
 	nameLocks   map[string]chan struct{}
@@ -77,8 +81,11 @@ func (s *fakeStore) InsertEvent(_ context.Context, ev faucet.Event) (faucet.Even
 	if err := ev.Validate(); err != nil {
 		return faucet.Event{}, false, err
 	}
+	if ev.SourceID > 0 && s.sources[ev.SourceID] == nil {
+		return faucet.Event{}, false, faucet.ErrUnknownSource
+	}
 	for _, e := range s.events {
-		if e.DeliveryID == ev.DeliveryID {
+		if e.DeliveryKey() == ev.DeliveryKey() {
 			return e, false, nil
 		}
 	}
@@ -91,13 +98,19 @@ func (s *fakeStore) appendLocked(ev faucet.Event) faucet.Event {
 	if s.lineHeads == nil {
 		s.lineHeads = map[fakeLine]faucet.Position{}
 	}
-	repo := lineOf(faucet.RepoTarget(ev.RepoID))
-	s.lineHeads[repo]++
-	ev.RepoPosition = s.lineHeads[repo]
-	if ev.OwnerID > 0 {
-		owner := lineOf(faucet.OwnerTarget(ev.OwnerID))
-		s.lineHeads[owner]++
-		ev.OwnerPosition = s.lineHeads[owner]
+	for _, t := range linesOf(ev) {
+		s.lineHeads[lineOf(t)]++
+		head := s.lineHeads[lineOf(t)]
+		switch t.Kind() {
+		case faucet.TargetRepo:
+			ev.RepoPosition = head
+		case faucet.TargetOwner:
+			ev.OwnerPosition = head
+		case faucet.TargetSource:
+			ev.SourcePosition = head
+		case faucet.TargetAll:
+			ev.AllPosition = head
+		}
 	}
 	s.lastID++
 	ev.ID = s.lastID
@@ -174,6 +187,23 @@ func newRequest(method string, body []byte, event, delivery string) *http.Reques
 	req.Header.Set("X-GitHub-Event", event)
 	req.Header.Set("X-GitHub-Delivery", delivery)
 	return req
+}
+
+// TestADeliveryIDInTheFormOfASourcesIsRefused: GitHub does not sign the
+// delivery header, so a kept body must not take the key of an event that a
+// webhook source has yet to send.
+func TestADeliveryIDInTheFormOfASourcesIsRefused(t *testing.T) {
+	t.Parallel()
+
+	store := &fakeStore{}
+	svc, err := faucet.New(testDeps(store))
+	require.NoError(t, err)
+	key := faucet.Event{SourceID: 1, DeliveryID: "msg_1"}.DeliveryKey()
+	rec := httptest.NewRecorder()
+	svc.WebhookHandler().ServeHTTP(rec, newRequest(http.MethodPost, []byte("{}"), "ping", key))
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.Contains(t, rec.Body.String(), "delivery ID")
+	require.Zero(t, store.calls)
 }
 
 type countingBody struct {

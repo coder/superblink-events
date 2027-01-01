@@ -41,9 +41,9 @@ var (
 // core.
 var coreUses = map[string][]string{
 	"oauth": {
-		"AllScopes", "Authorizer", "ErrInvalidToken", "ErrNoAccess", "ErrUnknownOwner", "ErrUnknownRepository", "HTTPClientOptions",
-		"NewHTTPClient", "NewOAuthUser", "NewPrincipal", "NewService", "OAuthSession", "Owner", "ParseScope", "Principal", "Repository",
-		"Scope", "ServiceClient", "ServiceGrants",
+		"AllScopes", "Authorizer", "ErrInvalidToken", "ErrNoAccess", "ErrNoSourceAccess", "ErrUnknownOwner", "ErrUnknownRepository",
+		"ErrUnknownSource", "HTTPClientOptions", "NewHTTPClient", "NewOAuthUser", "NewPrincipal", "NewService", "OAuthSession", "Owner",
+		"ParseScope", "Principal", "Repository", "Scope", "ServiceClient", "ServiceGrants", "Source", "SourceAccess", "ValidateSourceName",
 	},
 	"redelivery": {"StoresDelivery"},
 }

@@ -2,6 +2,7 @@ package oauth_test
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,10 +14,25 @@ import (
 )
 
 // fakeRepos holds the repositories that deliveries named, by full name, and
-// the owner that the latest of them named by each login, in lower case.
+// the owner that the latest of them named by each login, in lower case. It
+// also holds webhook sources by name, and the user IDs of each one's readers.
 type fakeRepos struct {
-	repos  map[string]faucet.Repository
-	owners map[string]faucet.Owner
+	repos   map[string]faucet.Repository
+	owners  map[string]faucet.Owner
+	sources map[string]faucet.Source
+	readers map[int64][]int64
+}
+
+func (r fakeRepos) SourceByName(_ context.Context, name string) (faucet.Source, error) {
+	src, ok := r.sources[name]
+	if !ok {
+		return faucet.Source{}, faucet.ErrUnknownSource
+	}
+	return src, nil
+}
+
+func (r fakeRepos) ReadsSource(_ context.Context, sourceID, userID int64) (bool, error) {
+	return slices.Contains(r.readers[sourceID], userID), nil
 }
 
 func (r fakeRepos) RepositoryByName(_ context.Context, fullName string) (faucet.Repository, error) {

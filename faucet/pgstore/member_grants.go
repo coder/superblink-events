@@ -67,7 +67,7 @@ func (s *Store) checkMembershipGrants(ctx context.Context, q *database.Queries, 
 func endRevokedMembership(ctx context.Context, tx *sql.Tx, q *database.Queries, sub faucet.Subscription, now time.Time) (faucet.Subscription, error) {
 	row, err := q.DeleteRevokedSubscription(ctx, database.DeleteRevokedSubscriptionParams{
 		KeyHash: sub.KeyHash[:], Principal: sub.Principal, Now: now,
-		TargetKind: string(sub.Target.Kind()), RepoID: sub.Target.RepoID(), OwnerID: sub.Target.OwnerID(),
+		TargetKind: string(sub.Target.Kind()), RepoID: sub.Target.RepoID(), OwnerID: sub.Target.OwnerID(), SourceID: sub.Target.SourceID(),
 	})
 	if xerrors.Is(err, sql.ErrNoRows) {
 		return faucet.Subscription{}, faucet.ErrMembershipAccess

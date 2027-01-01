@@ -69,7 +69,7 @@ WITH due AS (
 )
 SELECT
   c.key_hash, c.event_id, c.message_id, c.attempts, c.enqueued_at,
-  s.created_at AS incarnation, s.event_type, s.callback_url, s.secret_enc, s.previous_secret_enc, s.previous_secret_until, s.target_kind, s.repo_id, s.owner_id,
+  s.created_at AS incarnation, s.event_type, s.callback_url, s.secret_enc, s.previous_secret_enc, s.previous_secret_until, s.target_kind, s.repo_id, s.owner_id, s.source_id,
   -- The watermark is below the lowest unsent event of the subscription's
   -- target now: a renewal may have moved it to another repository or owner,
   -- whose line the old target's events are not on. A delivery whose event a
@@ -82,23 +82,24 @@ SELECT
   -- it. LEAST passes over the NULL of a gap that is not owed.
   LEAST(
     COALESCE(
-      (SELECT CASE s.target_kind WHEN 'repo' THEN w.repo_seq WHEN 'owner' THEN w.owner_seq ELSE w.id END
+      (SELECT CASE s.target_kind WHEN 'repo' THEN w.repo_seq WHEN 'owner' THEN w.owner_seq WHEN 'source' THEN w.source_seq ELSE w.id - w.all_offset END
         FROM faucet_deliveries p
         LEFT JOIN faucet_events w ON w.id = p.event_id
         WHERE p.key_hash = c.key_hash
           AND (w.id IS NULL OR CASE s.target_kind
             WHEN 'repo' THEN w.repo_id = s.repo_id
             WHEN 'owner' THEN w.owner_id = s.owner_id AND w.owner_id > 0
-            ELSE true
+            WHEN 'source' THEN w.source_id = s.source_id AND w.source_id > 0
+            ELSE w.source_id = 0
           END)
         ORDER BY p.event_id
         LIMIT 1),
-      faucet_line_purged_through(s.target_kind, s.repo_id, s.owner_id)
+      faucet_line_purged_through(s.target_kind, s.repo_id, s.owner_id, s.source_id)
     ) - 1,
-    CASE WHEN s.gap_through > 0 THEN faucet_line_purged_through(s.target_kind, s.repo_id, s.owner_id) - 1 END,
-    CASE WHEN s.lost_through > 0 THEN faucet_line_position(s.target_kind, s.repo_id, s.owner_id, GREATEST(s.lost_after, (SELECT m.purged_through FROM faucet_purge_mark m))) END
+    CASE WHEN s.gap_through > 0 THEN faucet_line_purged_through(s.target_kind, s.repo_id, s.owner_id, s.source_id) - 1 END,
+    CASE WHEN s.lost_through > 0 THEN faucet_line_position(s.target_kind, s.repo_id, s.owner_id, s.source_id, GREATEST(s.lost_after, (SELECT m.purged_through FROM faucet_purge_mark m))) END
   )::bigint AS watermark,
-  e.id AS stored_event_id, e.source, e.delivery_id, e.type, e.repo_id AS event_repo_id, e.owner_id AS event_owner_id, e.repo_name, e.prs, e.head_sha, COALESCE(e.data, 'null'::jsonb)::jsonb AS data, e.received_at, e.repo_seq, e.owner_seq
+  e.id AS stored_event_id, e.source, e.delivery_id, e.type, e.repo_id AS event_repo_id, e.owner_id AS event_owner_id, e.repo_name, e.prs, e.head_sha, COALESCE(e.data, 'null'::jsonb)::jsonb AS data, e.received_at, e.repo_seq, e.owner_seq, e.source_id AS event_source_id, e.source_seq, e.all_offset
 FROM claimed c
 JOIN faucet_subscriptions s ON s.key_hash = c.key_hash
 LEFT JOIN faucet_events e ON e.id = c.event_id
@@ -125,6 +126,7 @@ type ClaimDeliveryRow struct {
 	TargetKind          string
 	RepoID              int64
 	OwnerID             int64
+	SourceID            int64
 	Watermark           int64
 	StoredEventID       sql.NullInt64
 	Source              sql.NullString
@@ -139,6 +141,9 @@ type ClaimDeliveryRow struct {
 	ReceivedAt          sql.NullTime
 	RepoSeq             sql.NullInt64
 	OwnerSeq            sql.NullInt64
+	EventSourceID       sql.NullInt64
+	SourceSeq           sql.NullInt64
+	AllOffset           sql.NullInt64
 }
 
 // The origin expression below is faucet.CallbackOrigin written in SQL: the scheme
@@ -161,6 +166,7 @@ func (q *Queries) ClaimDelivery(ctx context.Context, arg ClaimDeliveryParams) (C
 		&i.TargetKind,
 		&i.RepoID,
 		&i.OwnerID,
+		&i.SourceID,
 		&i.Watermark,
 		&i.StoredEventID,
 		&i.Source,
@@ -175,6 +181,9 @@ func (q *Queries) ClaimDelivery(ctx context.Context, arg ClaimDeliveryParams) (C
 		&i.ReceivedAt,
 		&i.RepoSeq,
 		&i.OwnerSeq,
+		&i.EventSourceID,
+		&i.SourceSeq,
+		&i.AllOffset,
 	)
 	return i, err
 }
@@ -198,8 +207,8 @@ FROM due
 WHERE s.key_hash = due.key_hash
 RETURNING s.key_hash, s.created_at AS incarnation, s.gap_through, s.lost_through, s.gap_attempts, s.callback_url, s.secret_enc, s.previous_secret_enc, s.previous_secret_until,
   (CASE
-    WHEN s.gap_through > 0 THEN faucet_line_purged_through(s.target_kind, s.repo_id, s.owner_id)
-    ELSE faucet_line_position(s.target_kind, s.repo_id, s.owner_id, GREATEST(s.lost_after, (SELECT m.purged_through FROM faucet_purge_mark m)))
+    WHEN s.gap_through > 0 THEN faucet_line_purged_through(s.target_kind, s.repo_id, s.owner_id, s.source_id)
+    ELSE faucet_line_position(s.target_kind, s.repo_id, s.owner_id, s.source_id, GREATEST(s.lost_after, (SELECT m.purged_through FROM faucet_purge_mark m)))
   END)::bigint AS cursor_position
 `
 
@@ -537,7 +546,7 @@ WITH head AS (
   FROM faucet_events
 )
 SELECT
-  s.key_hash, s.principal, s.event_types, s.arguments, s.target_kind, s.repo_id, s.owner_id, s.scanned_through,
+  s.key_hash, s.principal, s.event_types, s.arguments, s.target_kind, s.repo_id, s.owner_id, s.source_id, s.scanned_through,
   (SELECT COUNT(*) FROM faucet_deliveries d WHERE d.key_hash = s.key_hash)::int AS pending
 FROM faucet_subscriptions s, head
 WHERE s.expires_at > $1
@@ -553,9 +562,13 @@ WHERE s.expires_at > $1
       SELECT 1 FROM faucet_events e
       WHERE e.owner_id = s.owner_id AND e.owner_id > 0 AND e.type = ANY(s.event_types) AND e.id > s.scanned_through
     ))
+    OR (s.target_kind = 'source' AND EXISTS (
+      SELECT 1 FROM faucet_events e
+      WHERE e.source_id = s.source_id AND e.source_id > 0 AND e.type = ANY(s.event_types) AND e.id > s.scanned_through
+    ))
     OR (s.target_kind = 'all' AND EXISTS (
       SELECT 1 FROM faucet_events e
-      WHERE e.type = ANY(s.event_types) AND e.id > s.scanned_through
+      WHERE e.source_id = 0 AND e.type = ANY(s.event_types) AND e.id > s.scanned_through
     ))
   )
   AND (SELECT COUNT(*) FROM faucet_deliveries d WHERE d.key_hash = s.key_hash) < $3::int
@@ -578,6 +591,7 @@ type ScanTargetsRow struct {
 	TargetKind     string
 	RepoID         int64
 	OwnerID        int64
+	SourceID       int64
 	ScannedThrough int64
 	Pending        int32
 }
@@ -605,6 +619,7 @@ func (q *Queries) ScanTargets(ctx context.Context, arg ScanTargetsParams) ([]Sca
 			&i.TargetKind,
 			&i.RepoID,
 			&i.OwnerID,
+			&i.SourceID,
 			&i.ScannedThrough,
 			&i.Pending,
 		); err != nil {

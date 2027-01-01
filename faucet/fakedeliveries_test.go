@@ -80,7 +80,7 @@ func (s *fakeStore) ScanTargets(ctx context.Context, now time.Time, maxPending, 
 	if maxPending <= 0 || limit <= 0 {
 		return nil, xerrors.New("max pending and limit must be positive")
 	}
-	head := int64(s.headLocked(faucet.AllTarget()))
+	head := s.headIDLocked()
 	var targets []faucet.ScanTarget
 	for key, sub := range s.subs {
 		pending := s.pendingLocked(key)
@@ -179,7 +179,7 @@ func (s *fakeStore) ClaimDelivery(ctx context.Context, now time.Time, lease time
 		switch {
 		case i < 0:
 			watermark, lowest = s.purgedThroughLocked(sub.Target), k.eventID
-		case sub.Target.Covers(s.events[i].RepoID, s.events[i].OwnerID):
+		case sub.Target.CoversEvent(s.events[i]):
 			watermark, lowest = sub.Target.PositionOf(s.events[i]), k.eventID
 		}
 	}
@@ -410,7 +410,7 @@ func (s *fakeStore) hasSomethingToReadLocked(key faucet.SubscriptionKeyHash, sub
 		return true
 	}
 	return slices.ContainsFunc(s.events, func(e faucet.Event) bool {
-		return sub.Target.Covers(e.RepoID, e.OwnerID) && slices.Contains(sub.EventTypes, e.Type) && e.ID > s.scanned[key]
+		return sub.Target.CoversEvent(e) && slices.Contains(sub.EventTypes, e.Type) && e.ID > s.scanned[key]
 	})
 }
 

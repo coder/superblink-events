@@ -868,7 +868,7 @@ func (r *deliveryRun) typedOutbound(claim DeliveryClaim) outbound {
 			switch ev := claim.Event; {
 			case ev == nil:
 				return GiveUpEventPurged
-			case !claim.Target.Covers(ev.RepoID, ev.OwnerID):
+			case !claim.Target.CoversEvent(*ev):
 				s.logger.Error(ctx, "event belongs to a repository that the subscription's target does not cover",
 					slog.F("subscription", claim.Ref.Key.ID()), slog.F("event_id", ev.ID))
 				return GiveUpRepoMismatch
