@@ -164,6 +164,7 @@ func (s *Store) UpdateClient(ctx context.Context, id string, u oauth.ClientUpdat
 	row, err := s.q.UpdateServiceClient(ctx, database.UpdateServiceClientParams{
 		ClientID:  id,
 		SetGrants: u.Grants != nil, Grants: append([]string{}, u.Grants...),
+		AddGrants: append([]string{}, u.AddGrants...),
 		SetScopes: u.Scopes != nil, Scopes: scopeNames(u.Scopes),
 	})
 	switch {

@@ -41,6 +41,14 @@ func newGitHubMCPHandler(svc *faucet.Service) http.Handler {
 	return newMCPHandler(srv)
 }
 
+// newSourcesMCPHandler serves the MCP endpoint of every webhook source that
+// the caller may read.
+func newSourcesMCPHandler(svc *faucet.Service) http.Handler {
+	srv := newMCPServer(mcpServerTitle+": webhook sources", nil)
+	svc.RegisterSources(srv)
+	return newMCPHandler(srv)
+}
+
 // newSourceMCPHandler serves the MCP endpoint of every webhook source, for a
 // route that perSource serves.
 func newSourceMCPHandler(svc *faucet.Service) http.Handler {

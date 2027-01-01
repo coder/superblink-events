@@ -1,6 +1,6 @@
 # Webhook sources
 
-An operator adds a sender other than GitHub by name. Superblink Events stores what it signs as Standard Webhooks says, and agents read it at the MCP endpoint of the source, `/<name>/mcp`.
+An operator adds a sender other than GitHub by name. Superblink Events stores what it signs as Standard Webhooks says, and agents read it at the MCP endpoint of the source, `/<name>/mcp`, or at the one of all their sources, `/webhooks/mcp`.
 
 ## Sub-features
 
@@ -13,6 +13,7 @@ An operator adds a sender other than GitHub by name. Superblink Events stores wh
 - `faucet clients create -grant source:<name>` makes a client for `/<name>/mcp`. Its service gets the payloads from `wait_for_events`, and no token for another source.
 - A person logs in for `/<name>/mcp` through the browser. Every call is refused until `faucet sources allow`, works on the next call after it, and is refused again after `faucet sources deny`, which also ends the person's subscriptions. The token stays the same.
 - `events/list` names one event, the source's name. `events/poll` and `events/subscribe` take it with no arguments, and a subscriber gets the payload as `data`.
+- A client with several `source:` grants, and a person, read each of their sources at `/webhooks/mcp` with one login. `list_sources` and `events/list` name those sources and no others.
 - Without a token, `/<name>/mcp` and its metadata answer the same for a source and for a name that no source has.
 
 ## How to get to it (user POV)

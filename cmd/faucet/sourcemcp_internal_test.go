@@ -16,7 +16,12 @@ import (
 
 func waitForSource(ctx context.Context, t *testing.T, session *mcp.ClientSession) (payloads []string, refusal string) {
 	t.Helper()
-	res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "wait_for_events", Arguments: map[string]any{"cursor": "v2.0", "timeout_s": 1}})
+	return waitForEvents(ctx, t, session, map[string]any{"cursor": "v2.0", "timeout_s": 1})
+}
+
+func waitForEvents(ctx context.Context, t *testing.T, session *mcp.ClientSession, arguments map[string]any) (payloads []string, refusal string) {
+	t.Helper()
+	res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "wait_for_events", Arguments: arguments})
 	require.NoError(t, err)
 	if res.IsError {
 		return nil, toolText(t, res)
@@ -75,6 +80,42 @@ func TestAServiceReadsTheSourceOfItsGrant(t *testing.T) {
 	require.Equal(t, "webhook source not found or not accessible", refusal, "the grant was of the source that is gone")
 }
 
+// A client with grants of several sources reads each of them at the one
+// endpoint, with one token.
+func TestAServiceReadsEverySourceOfItsGrantsAtTheSharedEndpoint(t *testing.T) {
+	t.Parallel()
+	s := newSourceServer(t)
+	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	defer cancel()
+	for _, name := range []string{"scans", "private"} {
+		src, err := s.store.AddSource(ctx, name, time.Now())
+		require.NoError(t, err)
+		_, _, err = s.store.InsertEvent(ctx, faucet.Event{Source: name, SourceID: src.ID, DeliveryID: "msg_1", Type: name, Data: json.RawMessage(`{"of":"` + name + `"}`)})
+		require.NoError(t, err)
+	}
+	status, _ := s.send(t, "notes", "msg_1", `{"of":"notes"}`)
+	require.Equal(t, http.StatusOK, status)
+
+	secret := s.client(t, "digest", faucet.SourcesMCPPath, bothScopes, "source:notes", "source:scans")
+	session, err := s.connectService(ctx, t, faucet.SourcesMCPPath, "digest", secret)
+	require.NoError(t, err)
+	require.Equal(t, "Superblink Events: webhook sources", session.InitializeResult().ServerInfo.Title)
+	res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "list_sources"})
+	require.NoError(t, err)
+	require.JSONEq(t, `{"sources":[{"name":"notes"},{"name":"scans"}]}`, toolText(t, res))
+	for _, name := range []string{"notes", "scans"} {
+		payloads, refusal := waitForEvents(ctx, t, session, map[string]any{"source": name, "cursor": "v2.0", "timeout_s": 1})
+		require.Empty(t, refusal)
+		require.Equal(t, []string{`{"of":"` + name + `"}`}, payloads)
+	}
+	_, refusal := waitForEvents(ctx, t, session, map[string]any{"source": "private", "cursor": "v2.0", "timeout_s": 1})
+	require.Equal(t, "webhook source not found or not accessible", refusal)
+	for _, path := range []string{"/notes/mcp", "/github/mcp"} {
+		_, err = s.connectService(ctx, t, path, "digest", secret)
+		require.Error(t, err, path)
+	}
+}
+
 func TestTheEndpointsOfSourcesDoNotTellWhichThereAre(t *testing.T) {
 	t.Parallel()
 	s := newSourceServer(t)
@@ -99,7 +140,7 @@ func TestTheEndpointsOfSourcesDoNotTellWhichThereAre(t *testing.T) {
 	require.Contains(t, got[len(got)-1], `"resource":"`+s.URL+`/<name>/mcp"`)
 	require.Equal(t, got, answers("nothing"))
 
-	for _, path := range []string{"/all/mcp", "/Notes/mcp", "/webhooks/mcp", "/a/b/mcp", "/notes/mcp/"} {
+	for _, path := range []string{"/all/mcp", "/Notes/mcp", "/webhook/mcp", "/a/b/mcp", "/notes/mcp/"} {
 		for _, prefix := range []string{"", "/.well-known/oauth-protected-resource"} {
 			status, _, _ := s.get(t, prefix+path)
 			require.Equal(t, http.StatusNotFound, status, prefix+path)
@@ -136,8 +177,17 @@ func TestAPersonReadsASourceWhileAnOperatorLetsThem(t *testing.T) {
 	require.Equal(t, refused, refusal)
 	require.Empty(t, srv.github.calls("/repos/"+browserFixtureRepo), "GitHub has no say in who reads a source")
 
+	all, err := srv.connect(ctx, t, faucet.SourcesMCPPath)
+	require.NoError(t, err, srv.logs.String())
+	_, refusal = waitForEvents(ctx, t, all, map[string]any{"source": "notes", "cursor": "v2.0", "timeout_s": 1})
+	require.Equal(t, refused, refusal)
+	require.NoError(t, srv.store.AllowSourceReader(ctx, notes.ID, faucet.SourceReader{UserID: 583231, Login: "octocat", AddedAt: time.Now()}))
+	payloads, refusal = waitForEvents(ctx, t, all, map[string]any{"source": "notes", "cursor": "v2.0", "timeout_s": 1})
+	require.Empty(t, refusal)
+	require.Equal(t, []string{`{"n":1}`}, payloads)
+
 	token := srv.accessToken(ctx, t, "/notes/mcp")
-	for path, want := range map[string]int{"/notes/mcp": http.StatusOK, "/scans/mcp": http.StatusUnauthorized, "/github/mcp": http.StatusUnauthorized} {
+	for path, want := range map[string]int{"/notes/mcp": http.StatusOK, "/scans/mcp": http.StatusUnauthorized, "/github/mcp": http.StatusUnauthorized, faucet.SourcesMCPPath: http.StatusUnauthorized} {
 		status, _, body := rawPost(t, &testServer{Server: srv.Server, mcpPath: path}, "Bearer "+token)
 		if want == http.StatusOK {
 			require.NotEqual(t, http.StatusUnauthorized, status, path+": "+body)
@@ -175,14 +225,16 @@ func TestTheClientsCommandMakesAClientForTheEndpointOfItsSource(t *testing.T) {
 	require.NoError(t, err)
 
 	for want, args := range map[string][]string{
-		"needs a client of its own":                                                               {"create", "-grant", "source:notes", "-grant", "source:scans", "both"},
-		"source:scans#2 needs a client of its own":                                                {"create", "-grant", "source:scans", "-grant", "all", "both"},
-		"no webhook source holds the name":                                                        {"create", "-grant", "source:gone", "both"},
-		"must be https://faucet.example.com/notes/mcp":                                            {"create", "-resource", "https://faucet.example.com/github/mcp", "-grant", "source:notes", "both"},
-		"must be https://faucet.example.com/github/mcp":                                           {"create", "-resource", "https://faucet.example.com/notes/mcp", "-grant", "all", "both"},
-		"digest is for https://faucet.example.com/notes/mcp, which does not serve source:scans#2": {"update", "digest", "-grant", "source:scans"},
-		"which does not serve all: make another client":                                           {"update", "digest", "-grant", "all"},
-		"ci is for https://faucet.example.com/github/mcp, which does not serve source:notes#1":    {"update", "ci", "-grant", "source:notes"},
+		"a source grant goes only with other source grants":                                                       {"create", "-grant", "source:scans", "-grant", "all", "both"},
+		"must be https://faucet.example.com/webhooks/mcp":                                                         {"create", "-resource", "https://faucet.example.com/notes/mcp", "-grant", "source:notes", "-grant", "source:scans", "both"},
+		"digest is for https://faucet.example.com/notes/mcp, which does not serve source:notes#1, source:scans#2": {"update", "digest", "-add-grant", "source:scans"},
+		"-grant replaces the grants and -add-grant adds to them":                                                  {"update", "digest", "-grant", "source:notes", "-add-grant", "source:scans"},
+		"no webhook source holds the name":                                                                        {"create", "-grant", "source:gone", "both"},
+		"must be https://faucet.example.com/notes/mcp":                                                            {"create", "-resource", "https://faucet.example.com/github/mcp", "-grant", "source:notes", "both"},
+		"must be https://faucet.example.com/github/mcp":                                                           {"create", "-resource", "https://faucet.example.com/notes/mcp", "-grant", "all", "both"},
+		"digest is for https://faucet.example.com/notes/mcp, which does not serve source:scans#2":                 {"update", "digest", "-grant", "source:scans"},
+		"which does not serve all: make another client":                                                           {"update", "digest", "-grant", "all"},
+		"ci is for https://faucet.example.com/github/mcp, which does not serve source:notes#1":                    {"update", "ci", "-grant", "source:notes"},
 	} {
 		_, _, err := clients(t, getenv, args...)
 		require.ErrorContains(t, err, want)
@@ -196,4 +248,48 @@ func TestTheClientsCommandMakesAClientForTheEndpointOfItsSource(t *testing.T) {
 	out, _, err := clients(t, getenv, "update", "digest", "-grant", "source:notes")
 	require.NoError(t, err, "a later source of the name has the same endpoint")
 	require.Contains(t, out, "digest holds source:notes#3")
+}
+
+func TestTheClientsCommandMakesAClientForTheEndpointOfAllSources(t *testing.T) {
+	t.Parallel()
+	inDatabase, store := newClientsDatabase(t)
+	getenv := func(name string) string {
+		if name == envPublicURL {
+			return "https://faucet.example.com"
+		}
+		return inDatabase(name)
+	}
+	ctx := context.Background()
+	for _, name := range []string{"notes", "scans", "alerts"} {
+		_, err := store.AddSource(ctx, name, time.Now())
+		require.NoError(t, err)
+	}
+	const shared = "https://faucet.example.com/webhooks/mcp"
+	for id, args := range map[string][]string{
+		"both": {"create", "-grant", "source:scans", "-grant", "source:notes", "both"},
+		"one":  {"create", "-resource", shared, "-grant", "source:notes", "one"},
+	} {
+		_, notice, err := clients(t, getenv, args...)
+		require.NoError(t, err)
+		require.Contains(t, notice, "It is for "+shared+".\n", id)
+	}
+
+	out, _, err := clients(t, getenv, "update", "one", "-add-grant", "source:scans", "-add-grant", "source:notes")
+	require.NoError(t, err)
+	require.Contains(t, out, "one holds source:notes#1, source:scans#2, with the scopes")
+	_, err = store.RemoveSource(ctx, 2)
+	require.NoError(t, err)
+	out, _, err = clients(t, getenv, "update", "one", "-add-grant", "source:alerts")
+	require.NoError(t, err, "a held grant of a source that is gone is not looked up")
+	require.Contains(t, out, "one holds source:notes#1, source:scans#2, source:alerts#3, with the scopes")
+	_, _, err = clients(t, getenv, "update", "one", "-add-grant", "all")
+	require.ErrorContains(t, err, "a source grant goes only with other source grants")
+	_, _, err = clients(t, getenv, "update", "one", "-grant", "repo:coder/faucet")
+	require.ErrorContains(t, err, "which does not serve repo:coder/faucet")
+
+	_, _, err = clients(t, getenv, "create", "-grant", "repo:coder/faucet", "ci")
+	require.NoError(t, err)
+	out, _, err = clients(t, getenv, "update", "ci", "-add-grant", "repo:coder/coder")
+	require.NoError(t, err)
+	require.Contains(t, out, "ci holds repo:coder/faucet, repo:coder/coder, with the scopes")
 }

@@ -204,6 +204,10 @@ func TestALoginCanBeForTheEndpointOfAnySource(t *testing.T) {
 	require.Contains(t, page.body, "<code>events:read</code>: wait for and read everything that the webhook source notes sends, if an operator lets you read it")
 	require.Contains(t, page.body, "<code>events:subscribe</code>: have Superblink Events send those events")
 	require.NotContains(t, page.body, "repositories")
+	all := authorize(h.issuer + faucet.SourcesMCPPath)
+	require.Equal(t, http.StatusOK, all.status, all.body)
+	require.Contains(t, all.body, "<code>events:read</code>: wait for and read everything that the webhook sources send that an operator lets you read, now or later")
+	require.NotContains(t, all.body, "repositories")
 	require.Contains(t, authorize(h.resource).body, "the GitHub events (CI results, reviews, comments) of the repositories that you can see")
 
 	for _, resource := range []string{
@@ -212,7 +216,7 @@ func TestALoginCanBeForTheEndpointOfAnySource(t *testing.T) {
 	} {
 		page := authorize(resource)
 		require.Equal(t, http.StatusBadRequest, page.status, resource)
-		require.Contains(t, page.body, "resource must be an endpoint of this Superblink Events server: "+h.resource+", "+h.issuer+"/&lt;webhook source&gt;/mcp", resource)
+		require.Contains(t, page.body, "resource must be an endpoint of this Superblink Events server: "+h.resource+", "+h.issuer+"/webhooks/mcp, "+h.issuer+"/&lt;webhook source&gt;/mcp", resource)
 	}
 }
 

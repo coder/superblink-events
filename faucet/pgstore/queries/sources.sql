@@ -47,6 +47,11 @@ SELECT EXISTS (
   SELECT 1 FROM faucet_source_readers WHERE source_id = sqlc.arg(source_id) AND user_id = sqlc.arg(user_id)
 );
 
+-- name: ListSourcesOfReader :many
+SELECT s.* FROM faucet_sources s
+JOIN faucet_source_readers r ON r.source_id = s.id
+WHERE r.user_id = sqlc.arg(user_id) ORDER BY s.name COLLATE "C";
+
 -- name: SubscriberReadsSource :one
 -- arguments are those of a subscription, which name the connection of its
 -- user. The login does not identify the user: GitHub can give it to another.

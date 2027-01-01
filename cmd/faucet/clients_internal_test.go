@@ -578,7 +578,7 @@ func TestTheTrustCommandsPrintTheirUsageForHelp(t *testing.T) {
 		{[]string{"trust", "digest-bot", "-help"}, "usage: faucet clients trust <client-id>"},
 		{[]string{"trusts", "--help"}, "usage: faucet clients trusts <client-id>"},
 		{[]string{"untrust", "-h"}, "usage: faucet clients untrust <client-id> <rule-id>"},
-		{[]string{"update", "-h"}, "usage: faucet clients update <client-id> [-scope <scopes>] [-grant <grant> [-grant ...]]"},
+		{[]string{"update", "-h"}, "usage: faucet clients update <client-id> [-scope <scopes>] [-grant <grant> [-grant ...] | -add-grant <grant> [-add-grant ...]]"},
 		{[]string{"update", "superblink", "--help"}, "usage: faucet clients update <client-id>"},
 	} {
 		out, notice, err := clients(t, getenv, c.args...)
@@ -661,7 +661,7 @@ func TestTheClientsCommandRefusesAnUpdateThatCannotWork(t *testing.T) {
 		args []string
 		says string
 	}{
-		"no flag":                         {[]string{"update", "ci"}, "name -scope, -grant or both"},
+		"no flag":                         {[]string{"update", "ci"}, "name -scope, -grant or -add-grant"},
 		"no client ID":                    {[]string{"update", "-scope", "events:read"}, "name the client ID before the flags"},
 		"a flag before the ID":            {[]string{"update", "-scope", "events:read", "ci"}, "name the client ID before the flags"},
 		"an argument after the flags":     {[]string{"update", "ci", "-scope", "events:read", "more"}, "nothing after them"},

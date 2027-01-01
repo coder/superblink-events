@@ -35,6 +35,20 @@ func (a storeSourceAccess) SourceID(ctx context.Context, p faucet.Principal, nam
 	return src.ID, nil
 }
 
+func (a storeSourceAccess) SourceNames(ctx context.Context, p faucet.Principal) ([]string, error) {
+	session, _ := p.OAuthSession()
+	sources, err := a.store.Sources(ctx)
+	a.store.mu.Lock()
+	defer a.store.mu.Unlock()
+	names := []string{}
+	for _, src := range sources {
+		if a.store.sources[src.ID].readBy(session.ConnectionID) {
+			names = append(names, src.Name)
+		}
+	}
+	return names, err
+}
+
 const octocatID = 583231
 
 // sourceHarness is a deliverHarness whose session is with the server of the
@@ -74,8 +88,19 @@ func (h *sourceHarness) callAs(login string, userID int64) { h.login, h.userID =
 // open moves the harness to the server of the source that holds name.
 func (h *sourceHarness) open(name string) {
 	h.t.Helper()
+	h.connect(func(srv *mcp.Server) { h.svc.RegisterSource(srv, name) })
+}
+
+// openAll moves the harness to the server of every source.
+func (h *sourceHarness) openAll() {
+	h.t.Helper()
+	h.connect(h.svc.RegisterSources)
+}
+
+func (h *sourceHarness) connect(register func(*mcp.Server)) {
+	h.t.Helper()
 	srv := mcp.NewServer(&mcp.Implementation{Name: "faucet-test", Version: "0"}, &mcp.ServerOptions{Capabilities: faucet.ServerCapabilities()})
-	h.svc.RegisterSource(srv, name)
+	register(srv)
 	clientTransport, serverTransport := mcp.NewInMemoryTransports()
 	serverSession, err := srv.Connect(h.ctx, serverTransport, nil)
 	require.NoError(h.t, err)
@@ -407,6 +432,8 @@ func TestASubscriptionBehindABacklogOfLargePayloadsCatchesUp(t *testing.T) {
 
 // oneSource lets every caller read the source with this ID.
 type oneSource int64
+
+func (oneSource) SourceNames(context.Context, faucet.Principal) ([]string, error) { return nil, nil }
 
 func (id oneSource) SourceID(context.Context, faucet.Principal, string) (int64, error) {
 	return int64(id), nil

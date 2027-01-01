@@ -588,6 +588,8 @@ func newRouter(svc *faucet.Service, sources http.Handler, tokens bearers, login 
 	r.Handle("/mcp", mcpEndpoint("/mcp"))
 	r.Handle("/.well-known/oauth-protected-resource/github/mcp", protectedResource(tokens, "/github/mcp"))
 	r.Handle("/.well-known/oauth-protected-resource/mcp", protectedResource(tokens, "/mcp"))
+	r.Handle("/webhooks/mcp", longResponse(requireBearer(tokens, faucet.SourcesMCPPath, logger, newSourcesMCPHandler(svc))))
+	r.Handle("/.well-known/oauth-protected-resource/webhooks/mcp", protectedResource(tokens, faucet.SourcesMCPPath))
 	r.Handle("/{source}/mcp", perSource(func(path string) http.Handler {
 		return longResponse(requireBearer(tokens, path, logger, sourceMCP))
 	}))

@@ -119,6 +119,34 @@ describe('webhook sources', () => {
     expect(refused, 'the client is for one endpoint').toContain(`the tokens of this client are for ${faucet.baseUrl}/${name}/mcp`);
   });
 
+  test('a service client of two sources waits for each at the shared endpoint, and is told of no other', async ({ faucet }) => {
+    const [first, second, other] = [newName(), newName(), newName()].sort() as [string, string, string];
+    const secrets = new Map<string, string>();
+    for (const name of [first, second, other]) {
+      secrets.set(name, newSecret());
+      await add(faucet, name, secrets.get(name)!);
+    }
+    const id = `digest-${first}`;
+    const clientSecret = await createClient(faucet, id, '/webhooks/mcp', [`source:${first}`, `source:${second}`]);
+    for (const name of [first, second, other]) expect((await send(faucet, name, secrets.get(name)!, newDeliveryId(), { of: name })).status).toBe(200);
+
+    const authProvider = new ClientCredentialsProvider({ clientId: id, clientSecret, expectedIssuer: faucet.baseUrl });
+    const client = new Client({ name: 'ts-sources-agent', version: '0' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(`${faucet.baseUrl}/webhooks/mcp`), { authProvider }));
+    try {
+      expect((await client.callTool({ name: 'list_sources', arguments: {} })).structuredContent).toEqual({ sources: [{ name: first }, { name: second }] });
+      const waitFor = async (source: string): Promise<WaitResult> =>
+        (await client.callTool({ name: 'wait_for_events', arguments: { ...WAIT.arguments, source } })) as WaitResult;
+      const waits = await Promise.all([waitFor(first), waitFor(second)]);
+      expect(waits.map((w) => w.structuredContent?.events)).toEqual([first, second].map((name) => [expect.objectContaining({ type: name, data: { of: name } })]));
+      const refused = await waitFor(other);
+      expect(refused.isError).toBe(true);
+      expect(refused.content?.[0]?.text).toBe('webhook source not found or not accessible');
+    } finally {
+      await client.close();
+    }
+  });
+
   test('an operator lets a person read a source, who waits, polls and subscribes, until the operator takes it away', async ({ faucet, receiver }) => {
     await withDeliveryFaucet(faucet, async (started) => {
       const [name, secret] = [newName(), newSecret()];
@@ -132,6 +160,10 @@ describe('webhook sources', () => {
       expect(early.content?.[0]?.text).toContain(`faucet sources allow ${name} -user verify-person`);
       const allowed = await started.sources(['allow', name, '-user', 'verify-person']);
       expect(allowed.stdout, allowed.stderr).toBe(`verify-person#4242 can read ${name} at ${started.baseUrl}${path}.\n`);
+
+      const listed = async (): Promise<unknown> =>
+        (await person.mcp<{ structuredContent: unknown }>('tools/call', { name: 'list_sources', arguments: {} }, { path: '/webhooks/mcp' })).result?.structuredContent;
+      expect(await listed(), 'a login for every source').toEqual({ sources: [{ name }] });
 
       const at = await endpoint(receiver, 'ok');
       const subscribed = await person.mcp<{ id: string }>('events/subscribe', { name, delivery: { url: at.url, secret: at.secret } }, { path });
@@ -149,6 +181,7 @@ describe('webhook sources', () => {
       const denied = await started.sources(['deny', name, '-user', 'verify-person']);
       expect(denied.stdout, denied.stderr).toContain('1 subscriptions ended');
       expect((await wait()).isError, 'the same token reads nothing now').toBe(true);
+      expect(await listed()).toEqual({ sources: [] });
     }, { browserLogin: true });
   });
 

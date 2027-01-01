@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	updateUsage  = "faucet clients update <client-id> [-scope <scopes>] [-grant <grant> [-grant ...]]"
+	updateUsage  = "faucet clients update <client-id> [-scope <scopes>] [-grant <grant> [-grant ...] | -add-grant <grant> [-add-grant ...]]"
 	trustUsage   = "faucet clients trust <client-id> -issuer <url> -claim <name>=<value> [-claim ...] [-jwks-file <path>]"
 	trustsUsage  = "faucet clients trusts <client-id>"
 	untrustUsage = "faucet clients untrust <client-id> <rule-id>"
@@ -40,27 +40,28 @@ const clientsUsage = `usage:
 The commands read DATABASE_URL and Superblink Events' public URL as the server does:
 FAUCET_PUBLIC_URL, or on Vercel production https://$VERCEL_PROJECT_PRODUCTION_URL.
 -resource defaults to the public URL and the endpoint that the grants are for,
-and must be that endpoint when FAUCET_PUBLIC_URL is set: /<name>/mcp for the
-grant source:<name>, and /github/mcp for every other.
+and must be that endpoint when FAUCET_PUBLIC_URL is set: /<name>/mcp for one
+grant source:<name>, /webhooks/mcp for several of them, and /github/mcp for
+every other. A client with one source grant can be for /webhooks/mcp too, when
+-resource names it, so that update can add sources later.
 A grant is repo:<owner>/<name> for one repository, org:<login> for every
 repository of the user or organization that holds the login now, under any
 later login too, or all for every repository. org:<login>#<account ID> is
 taken only when that account holds the login now. The client keeps each org
 grant with the ID of its account, which create and list show.
 source:<name> is for the webhook source of that name, which all does not
-cover. It goes with no other grant, so make one client for each source. The
-client keeps it with the ID of the source, so a later source of the same name
-needs a new grant.
+cover. It goes only with other source grants. The client keeps it with the ID of
+the source, so a later source of the same name needs a new grant.
 members:<account ID> permits membership filters for that organization. It
 grants no repository access. Include a separate repository grant.
 Removing any grant ends the client's membership subscriptions and deletes
 all deliveries queued for those subscriptions.
 update sets the scopes, the grants or both of a live client, and keeps the
-rest. On its next request, a token of the client takes the new grants and
-holds only the scopes that it was issued with and the client holds, so a new
-scope needs a new token. A -scope without events:subscribe deletes the
-client's subscriptions. An org grant that the client holds stays bound to its
-account.
+rest. -grant replaces the grants, and -add-grant adds to them. On its next
+request, a token of the client takes the new grants and holds only the scopes
+that it was issued with and the client holds, so a new scope needs a new token.
+A -scope without events:subscribe deletes the client's subscriptions. An org
+grant that the client holds stays bound to its account.
 -no-secret makes a client with no secret, which the client credentials grant
 refuses, for workloads that log in with their own OIDC tokens. A trust rule
 lets a token that -issuer signs act as the client when it holds each -claim
@@ -75,13 +76,20 @@ says what to pin. trusts lists the rules of a client with their IDs.`
 const clientEndpoint = "/github/mcp"
 
 // endpointOfGrants returns the path of the endpoint that a client with grants,
-// as oauth.BindGrants returns them, is for.
-func endpointOfGrants(grants []string) (string, error) {
-	source, err := oauth.SourceOfGrants(grants)
-	if err != nil || source == "" {
-		return clientEndpoint, err
+// as oauth.BindGrants returns them, is for. resource is the one that the
+// operator named, if any: a client of one source can be for the endpoint of all
+// of them.
+func endpointOfGrants(grants []string, resource string) (string, error) {
+	sources, err := oauth.SourcesOfGrants(grants)
+	switch {
+	case err != nil:
+		return "", err
+	case len(sources) == 0:
+		return clientEndpoint, nil
+	case len(sources) > 1 || strings.HasSuffix(resource, faucet.SourcesMCPPath):
+		return faucet.SourcesMCPPath, nil
 	}
-	return faucet.SourceMCPPath(source), nil
+	return faucet.SourceMCPPath(sources[0]), nil
 }
 
 // runClients runs "faucet clients", the operator's commands for the clients
@@ -197,7 +205,7 @@ func createClient(ctx context.Context, args []string, store clientStore, publicU
 	if err != nil {
 		return err
 	}
-	endpoint, err := endpointOfGrants(bound)
+	endpoint, err := endpointOfGrants(bound, *resource)
 	if err != nil {
 		return err
 	}
@@ -258,6 +266,8 @@ func updateClient(ctx context.Context, args []string, store clientStore, stdout,
 	scopeList := flags.String("scope", "", "the scopes that the client's tokens can hold, comma separated, in place of the ones it holds")
 	var grants grantFlags
 	flags.Var(&grants, "grant", "what the client may read, in place of its grants: repo:<owner>/<name>, org:<login>, org:<login>#<account ID>, members:<account ID>, source:<name> or all; repeat it for more")
+	var added grantFlags
+	flags.Var(&added, "add-grant", "what the client may read beside what its grants name, written as for -grant; repeat it for more")
 	var id string
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		id, args = args[0], args[1:]
@@ -270,8 +280,11 @@ func updateClient(ctx context.Context, args []string, store clientStore, stdout,
 	}
 	set := map[string]bool{}
 	flags.Visit(func(f *flag.Flag) { set[f.Name] = true })
-	if !set["scope"] && !set["grant"] {
-		return xerrors.New("name -scope, -grant or both: update changes nothing else\n" + clientsUsage)
+	switch {
+	case set["grant"] && set["add-grant"]:
+		return xerrors.New("-grant replaces the grants and -add-grant adds to them: name one of the two\n" + clientsUsage)
+	case !set["scope"] && !set["grant"] && !set["add-grant"]:
+		return xerrors.New("name -scope, -grant or -add-grant: update changes nothing else\n" + clientsUsage)
 	}
 	if err := oauth.ValidateClientID(id); err != nil {
 		return err
@@ -294,6 +307,14 @@ func updateClient(ctx context.Context, args []string, store clientStore, stdout,
 			return err
 		}
 		if err := checkEndpoint(c, u.Grants); err != nil {
+			return err
+		}
+	}
+	if set["add-grant"] {
+		if u.AddGrants, err = oauth.RebindGrants(ctx, store, c.Grants, added); err != nil {
+			return err
+		}
+		if err := checkEndpoint(c, slices.Concat(c.Grants, u.AddGrants)); err != nil {
 			return err
 		}
 	}
@@ -324,7 +345,7 @@ func updateClient(ctx context.Context, args []string, store clientStore, stdout,
 // update does not move a client to another endpoint, because its service would
 // still call the old one.
 func checkEndpoint(c oauth.Client, grants []string) error {
-	source, err := oauth.SourceOfGrants(grants)
+	sources, err := oauth.SourcesOfGrants(grants)
 	if err != nil {
 		return err
 	}
@@ -332,7 +353,13 @@ func checkEndpoint(c oauth.Client, grants []string) error {
 	if err != nil {
 		return xerrors.Errorf("read the endpoint of %s: %w", c.ID, err)
 	}
-	if faucet.SourceOfMCPPath(u.Path) == source {
+	served := len(sources) == 0
+	if name := faucet.SourceOfMCPPath(u.Path); name != "" {
+		served = slices.Equal(sources, []string{name})
+	} else if u.Path == faucet.SourcesMCPPath {
+		served = len(sources) > 0
+	}
+	if served {
 		return nil
 	}
 	return xerrors.Errorf("%s is for %s, which does not serve %s: make another client for that", c.ID, c.Resource, strings.Join(grants, ", "))

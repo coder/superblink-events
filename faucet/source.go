@@ -87,6 +87,10 @@ func ValidateSourceName(name string) error {
 	return nil
 }
 
+// SourcesMCPPath is the path of the MCP endpoint that serves every source that
+// the caller may read.
+const SourcesMCPPath = "/webhooks/mcp"
+
 // SourceMCPPath is the path of the MCP endpoint of the source that holds
 // name.
 func SourceMCPPath(name string) string { return "/" + name + "/mcp" }
@@ -169,6 +173,9 @@ type SourceStore interface {
 	SourceReaders(ctx context.Context, sourceID int64) ([]SourceReader, error)
 	// ReadsSource reports whether the user is a reader of the source now.
 	ReadsSource(ctx context.Context, sourceID, userID int64) (bool, error)
+	// SourcesOfReader returns the sources that the user is a reader of now, in
+	// the order of their names.
+	SourcesOfReader(ctx context.Context, userID int64) ([]Source, error)
 	// PublishSourceKey makes publicKey, the SourcePublicKey of a server, the
 	// current key, unless it was published before. So an old deployment that
 	// starts again does not bring back the key that a newer one replaced.
@@ -202,4 +209,8 @@ type SourceAccess interface {
 	// ErrNoSourceAccess for a source that p may not read and for a name that
 	// no source holds.
 	SourceID(ctx context.Context, p Principal, name string) (int64, error)
+	// SourceNames returns the names of the sources that p may read now, in
+	// order, and none for a caller that may read no source. It remembers as
+	// little as SourceID does.
+	SourceNames(ctx context.Context, p Principal) ([]string, error)
 }

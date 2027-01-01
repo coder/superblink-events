@@ -305,6 +305,35 @@ func (q *Queries) ListSources(ctx context.Context) ([]FaucetSource, error) {
 	return items, nil
 }
 
+const listSourcesOfReader = `-- name: ListSourcesOfReader :many
+SELECT s.id, s.name, s.created_at FROM faucet_sources s
+JOIN faucet_source_readers r ON r.source_id = s.id
+WHERE r.user_id = $1 ORDER BY s.name COLLATE "C"
+`
+
+func (q *Queries) ListSourcesOfReader(ctx context.Context, userID int64) ([]FaucetSource, error) {
+	rows, err := q.db.QueryContext(ctx, listSourcesOfReader, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []FaucetSource
+	for rows.Next() {
+		var i FaucetSource
+		if err := rows.Scan(&i.ID, &i.Name, &i.CreatedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockSource = `-- name: LockSource :one
 SELECT id FROM faucet_sources WHERE id = $1 FOR UPDATE
 `

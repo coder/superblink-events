@@ -2,6 +2,14 @@
 
 The server applies every schema change at start (on Vercel, in production only, see [deploy.md](deploy.md#previews-are-off-on-purpose)). This page lists what else an upgrade asks of you.
 
+## To one MCP endpoint for all webhook sources
+
+`/webhooks/mcp` serves every [webhook source](webhook-sources.md#read-several-sources) that the caller may read, with one login. The endpoint of each source stays as it is, and so does every client. There is no migration, and the firewall rule "Rate limit MCP" already covers the path.
+
+- **A client can hold several `source:` grants**, and is then for `/webhooks/mcp`. `faucet clients update -add-grant` adds a grant and keeps the others.
+- **During a rolling deploy**, an older instance answers 404 on the new path and refuses a login for it. Connect agents after the deploy.
+- **A host that embeds Superblink Events** serves the endpoint with `Service.RegisterSources`, and `oauth.ServerDeps.Sources` lets its login server issue tokens for it. A `SourceAccess` of your own must add `SourceNames`, and a `SourceStore` must add `SourcesOfReader`. `oauth.SourcesOfGrants` replaces `oauth.SourceOfGrants`.
+
 ## To MCP endpoints for webhook sources
 
 Agents read a [webhook source](webhook-sources.md#read-a-source) at `/{source}/mcp`, with a browser login or as a service client. Nothing changes at `/github/mcp`, there is no migration, and nobody reads a source until you allow them.
