@@ -120,8 +120,9 @@ Every start fails with `Dirty database version N`. Each migration runs in one tr
 
 1. Roll back to the deployment before it with `vercel rollback <deployment>`. It can't start yet.
 2. Wait for a `/cron/deliver` request in the logs of that older deployment, which is at most a minute or two. Until then the cron can still start the newer build, which runs the migration again and sets the mark again.
-3. Check that nothing of migration N exists, then run `UPDATE faucet_schema_migrations SET version = <N - 1>, dirty = false WHERE version = <N> AND dirty`.
-4. Revert the migration on `main`. A rollback stops Vercel from giving new deployments the production domain, so promote the deployment of the revert with `vercel promote <deployment>`, which turns that on again.
+3. End what is left of the migration. Postgres can keep running a statement after its server was stopped, and even commit it. Look in `pg_stat_activity` for a session that runs the migration, and end it with `SELECT pg_terminate_backend(<pid>)`.
+4. Check that nothing of migration N exists, then run `UPDATE faucet_schema_migrations SET version = <N - 1>, dirty = false WHERE version = <N> AND dirty`.
+5. Revert the migration on `main`. A rollback stops Vercel from giving new deployments the production domain, so promote the deployment of the revert with `vercel promote <deployment>`, which turns that on again.
 
 GitHub doesn't resend what failed in between unless [redelivery](redelivery.md) is on.
 

@@ -68,7 +68,7 @@ func (s *fakeStore) RecordRepository(_ context.Context, repo faucet.Repository, 
 		return nil
 	}
 	held := s.repos[i]
-	if held.seenAt.After(seenAt) || held.repo == repo && seenAt.Sub(held.seenAt) < faucet.RepositorySeenInterval {
+	if !seenAt.After(faucet.RepositorySeenLate) || held.seenAt.After(seenAt) || held.repo == repo && seenAt.Sub(held.seenAt) < faucet.RepositorySeenInterval {
 		return nil
 	}
 	if held.repo.OwnerID != repo.OwnerID {

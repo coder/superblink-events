@@ -98,6 +98,11 @@ func (r Repository) Validate() error {
 // repository does not write its row at every delivery.
 const RepositorySeenInterval = time.Minute
 
+// RepositorySeenLate is the time to record for a delivery that is known to be
+// late. It gives names only to a repository that the store lacks, and changes
+// none that it holds, not even one that another late delivery gave it.
+var RepositorySeenLate = time.Unix(0, 0)
+
 // recordRepository records the repository and the organization that a signed
 // delivery names, so that a name finds the repository's ID. A repository takes
 // the names of its latest delivery, whatever the event, so one delivery after a
@@ -133,7 +138,7 @@ func (s *Service) recordRepository(ctx context.Context, logger slog.Logger, deli
 		return
 	}
 	if s.replayed(ctx, logger, deliveryID) {
-		seenAt = time.Unix(0, 0)
+		seenAt = RepositorySeenLate
 	}
 	switch err := s.store.RecordRepository(ctx, repo, seenAt); {
 	case xerrors.Is(err, ErrOwnerInDoubt):

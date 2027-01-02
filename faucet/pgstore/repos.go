@@ -30,6 +30,10 @@ func (s *Store) RecordRepository(ctx context.Context, repo faucet.Repository, se
 	case held.SeenAt.After(seenAt), repo == deliveredNames(held) && seenAt.Sub(held.SeenAt) < faucet.RepositorySeenInterval:
 		return nil
 	}
+	late := !seenAt.After(faucet.RepositorySeenLate)
+	if late && err == nil {
+		return nil
+	}
 	inDoubt := false
 	err = s.inTx(ctx, func(q *database.Queries) error {
 		before, err := q.LockRepository(ctx, repo.ID)
@@ -37,7 +41,7 @@ func (s *Store) RecordRepository(ctx context.Context, repo faucet.Repository, se
 			return xerrors.Errorf("lock repository: %w", err)
 		}
 		if err == nil {
-			if before.SeenAt.After(seenAt) {
+			if late || before.SeenAt.After(seenAt) {
 				return nil
 			}
 			if inDoubt, err = changeOwner(ctx, q, before, repo, seenAt); err != nil || inDoubt {

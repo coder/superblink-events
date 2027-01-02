@@ -366,7 +366,7 @@ VALUES ($1, $2, $3, $4, $5)
 ON CONFLICT (repo_id) DO UPDATE
 SET owner_id = excluded.owner_id, owner_login = excluded.owner_login,
     full_name = excluded.full_name, seen_at = excluded.seen_at
-WHERE faucet_repos.seen_at <= excluded.seen_at
+WHERE faucet_repos.seen_at <= excluded.seen_at AND excluded.seen_at > to_timestamp(0)
 `
 
 type RecordRepositoryParams struct {
@@ -377,7 +377,8 @@ type RecordRepositoryParams struct {
 	SeenAt     time.Time
 }
 
-// A delivery that came before the one that wrote the row changes nothing.
+// A delivery that came before the one that wrote the row changes nothing, and
+// neither does one that is known to be late (faucet.RepositorySeenLate).
 func (q *Queries) RecordRepository(ctx context.Context, arg RecordRepositoryParams) error {
 	_, err := q.db.ExecContext(ctx, recordRepository,
 		arg.RepoID,

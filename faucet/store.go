@@ -437,8 +437,9 @@ type Store interface {
 	// seenAt, the time of record. The latest delivery counts: a repository
 	// that the store holds under another name takes repo's, and its full name
 	// until then becomes a former one. A call with a seenAt before the one that
-	// the store holds for the repository changes nothing. When repo names an
-	// owner that the repository had before its current one, the owner is in
+	// the store holds for the repository changes nothing, and one with
+	// RepositorySeenLate only adds a repository that the store lacks. When repo
+	// names an owner that the repository had before its current one, the owner is in
 	// doubt from then on: this call, and each later one that names another
 	// owner than the store holds, changes no name and returns ErrOwnerInDoubt.
 	// A store may leave seenAt up to RepositorySeenInterval behind when the

@@ -193,8 +193,17 @@ func deliveriesThatDisagreeAboutTheOwnerLeaveItInDoubt(t *testing.T, s faucet.St
 	// A delivery that is known to be older than the row raises none either.
 	recordDelivered(t, s, repositoryNamed(4, "coder/late"), repositoryTime)
 	recordDelivered(t, s, faucet.Repository{ID: 4, OwnerID: 8, OwnerLogin: "acme", FullName: "acme/late"}, repositoryTime.Add(time.Hour))
-	require.NoError(t, s.RecordRepository(ctx, repositoryNamed(4, "coder/late"), time.Unix(0, 0)))
+	require.NoError(t, s.RecordRepository(ctx, repositoryNamed(4, "coder/late"), faucet.RepositorySeenLate))
 	requireRepositoryNamed(t, s, "acme/late", faucet.Repository{ID: 4, OwnerID: 8, OwnerLogin: "acme", FullName: "acme/late"})
+
+	// Of two late ones the first adds the repository, and the second, which can
+	// be the older one, changes nothing. A delivery with a time changes it.
+	first := faucet.Repository{ID: 5, OwnerID: 8, OwnerLogin: "acme", FullName: "acme/found"}
+	require.NoError(t, s.RecordRepository(ctx, first, faucet.RepositorySeenLate))
+	require.NoError(t, s.RecordRepository(ctx, repositoryNamed(5, "coder/found"), faucet.RepositorySeenLate))
+	requireRepositoryNamed(t, s, "acme/found", first)
+	recordDelivered(t, s, repositoryNamed(5, "coder/found"), repositoryTime)
+	requireRepositoryNamed(t, s, "coder/found", repositoryNamed(5, "coder/found"))
 
 	// A rename under one owner raises no doubt.
 	recordDelivered(t, s, repositoryNamed(3, "coder/a"), repositoryTime)
