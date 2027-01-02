@@ -715,9 +715,10 @@ func (s *fakeStore) StoreAccessCheck(ctx context.Context, c oauth.AccessCheck) e
 		return oauth.ErrUnknownConnection
 	}
 	key := accessCheckKey{c.ConnectionID, c.Repo}
-	if stored, ok := s.checks[key]; ok && c.Denied() && !stored.Denied() {
+	if c.Denied() {
+		stored := s.checks[key].RepoID
 		for k, alias := range s.checks {
-			if k.connectionID == c.ConnectionID && k.repo != c.Repo && alias.RepoID == stored.RepoID && !alias.CheckedAt.After(c.CheckedAt) {
+			if k.connectionID == c.ConnectionID && k.repo != c.Repo && !alias.Denied() && (alias.RepoID == stored || alias.RepoID == c.DeniedID) && !alias.CheckedAt.After(c.CheckedAt) {
 				alias.RepoID, alias.CheckedAt = 0, c.CheckedAt
 				s.checks[k] = alias
 			}
@@ -731,6 +732,7 @@ func (s *fakeStore) StoreAccessCheck(ctx context.Context, c oauth.AccessCheck) e
 			c.LastUsedAt = stored.LastUsedAt
 		}
 	}
+	c.DeniedID = 0
 	s.checks[key] = c
 	return nil
 }

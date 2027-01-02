@@ -265,6 +265,11 @@ func (a *sessionChecks) RepoIDFresh(_ context.Context, p faucet.Principal, _ str
 	return 0, faucet.ErrNoAccess
 }
 
+func (a *sessionChecks) RepoByIDFresh(ctx context.Context, p faucet.Principal, _ int64, repo string) error {
+	_, err := a.RepoIDFresh(ctx, p, repo)
+	return err
+}
+
 // An access check that one session made fresh must not be
 // fresh for another session of the same connection.
 func TestAnAccessCheckIsFreshOnlyForTheSessionOfTheToken(t *testing.T) {

@@ -128,6 +128,8 @@ WITH aliased AS (
   FROM faucet_access_checks a
   WHERE $2::bigint = 0 AND a.connection_id = $5 AND a.repo = $1::text
     AND a.repo_id IS NOT NULL
+  UNION
+  SELECT $6::bigint WHERE $6::bigint > 0
 ), aliases AS (
   UPDATE faucet_access_checks a
   SET repo_id = NULL, checked_at = $3::timestamptz
@@ -156,6 +158,7 @@ type StoreAccessCheckParams struct {
 	CheckedAt    time.Time
 	LastUsedAt   time.Time
 	ConnectionID string
+	DeniedID     int64
 }
 
 // StoreAccessCheck stores a check of a repository by a connection, a pass or
@@ -163,8 +166,8 @@ type StoreAccessCheckParams struct {
 // unless that one started later, or at the same time when only the stored one
 // is a denial. A conflict always updates the row, so no
 // row means no connection. A denial also turns into denials the connection's
-// checks of the repository that the stored check held under its other names,
-// a repository renamed since, whose lookup started at or before the
+// checks of the repository that the stored check held, and of denied_id, under
+// its other names, a repository renamed since, whose lookup started at or before the
 // denial's, so that an older pass of one of those names cannot come back.
 func (q *Queries) StoreAccessCheck(ctx context.Context, arg StoreAccessCheckParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, storeAccessCheck,
@@ -173,6 +176,7 @@ func (q *Queries) StoreAccessCheck(ctx context.Context, arg StoreAccessCheckPara
 		arg.CheckedAt,
 		arg.LastUsedAt,
 		arg.ConnectionID,
+		arg.DeniedID,
 	)
 	if err != nil {
 		return 0, err

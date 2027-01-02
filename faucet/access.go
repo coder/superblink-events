@@ -253,6 +253,13 @@ type Authorizer interface {
 	// asks the source of the answer again. events/subscribe calls it, because
 	// every renewal must check access again.
 	RepoIDFresh(ctx context.Context, p Principal, repo string) (int64, error)
+	// RepoByIDFresh returns nil when p can read the repository of id now, and
+	// otherwise an error as RepoID does. It never answers from what it
+	// remembers. A subscription holds the ID of its repository, so a renewal
+	// calls it, whatever names the repository has by then. repo is the name
+	// that p gave the repository, which another one can hold by now: it is for
+	// the text of the error and for what the Authorizer remembers.
+	RepoByIDFresh(ctx context.Context, p Principal, id int64, repo string) error
 }
 
 // ServiceGrants decides which owners a service may read every repository of,
@@ -333,13 +340,31 @@ func (a TokenAuthorizer) RepoID(ctx context.Context, p Principal, repo string) (
 	if err != nil {
 		return 0, err
 	}
+	return a.repoAt(ctx, p, "/repos/"+url.PathEscape(owner)+"/"+url.PathEscape(name))
+}
+
+// RepoByIDFresh implements Authorizer with GET {BaseURL}/repositories/{id}
+// and the answers of RepoID.
+func (a TokenAuthorizer) RepoByIDFresh(ctx context.Context, p Principal, id int64, _ string) error {
+	got, err := a.repoAt(ctx, p, "/repositories/"+strconv.FormatInt(id, 10))
+	switch {
+	case err != nil:
+		return err
+	case got != id:
+		return xerrors.New("GitHub returned another repository than the one asked for")
+	}
+	return nil
+}
+
+// repoAt returns the ID of the repository that GitHub serves at path to p.
+func (a TokenAuthorizer) repoAt(ctx context.Context, p Principal, path string) (int64, error) {
 	if p.token == "" {
 		return 0, ErrNoAccess
 	}
 	var body struct {
 		ID int64 `json:"id"`
 	}
-	status, err := a.get(ctx, p.token, "/repos/"+url.PathEscape(owner)+"/"+url.PathEscape(name), &body)
+	status, err := a.get(ctx, p.token, path, &body)
 	if err != nil {
 		return 0, err
 	}

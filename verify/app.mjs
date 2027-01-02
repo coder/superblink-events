@@ -98,9 +98,9 @@ const APP_REFRESH_SECONDS = 184 * 24 * 60 * 60;
 // the browser straight back to redirect_uri with a code and the state. POST /login/oauth/access_token trades the code, with
 // the App's secret, the same redirect_uri and the PKCE verifier, or a refresh token, for a new pair of ghu_ and ghr_ tokens.
 // A code and a refresh token work once, and a refusal is status 200 with an error, as GitHub's is. The API takes PERSON's
-// access tokens alone: GET /user answers PERSON, and GET /repos/verify/r<id> answers repository id <id>. Every other
-// repository is 404, like one the person cannot see, and so is one that the receiver's control channel has revoked. Any
-// other credential is 401. GET /__stub/app lists the tokens it issued and the token requests it answered.
+// access tokens alone: GET /user answers PERSON, and GET /repos/verify/r<id> and GET /repositories/<id> answer repository
+// id <id>. Every other repository is 404, like one the person cannot see, and so is one that the receiver's control channel
+// has revoked. Any other credential is 401. GET /__stub/app lists the tokens it issued and the token requests it answered.
 async function startGitHubStub({ hookToken, control, revoked, app }) {
   const reply = (res, status, body, headers = {}) => {
     res.writeHead(status, { 'Content-Type': 'application/json', ...headers });
@@ -304,13 +304,11 @@ async function startGitHubStub({ hookToken, control, revoked, app }) {
         if (!account || req.headers.authorization) return reply(res, 404, { message: 'Not Found', status: '404' });
         return reply(res, 200, { login: account.login, id, type: 'Organization' });
       }
-      // GitHub answers 404 for a private repository to a request with no token.
-      if (/^\/repositories\/\d+$/.test(url.pathname)) return reply(res, 404, { message: 'Not Found', status: '404' });
       // Anyone can look a user up by login.
       if (url.pathname === `/users/${PERSON.login}`) return reply(res, 200, { ...PERSON, type: 'User' });
       if (!isPerson(req.headers.authorization)) return reply(res, 401, { message: 'Bad credentials' });
       if (url.pathname === '/user') return reply(res, 200, PERSON);
-      const repo = /^\/repos\/verify\/r(\d+)$/.exec(url.pathname);
+      const repo = /^\/(?:repos\/verify\/r|repositories\/)(\d+)$/.exec(url.pathname);
       if (repo && !revoked.has(Number(repo[1]))) return reply(res, 200, { id: Number(repo[1]) });
       return reply(res, 404, { message: 'Not Found' });
     } catch (err) {

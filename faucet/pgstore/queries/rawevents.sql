@@ -3,7 +3,9 @@
 -- faucet_subscriptions_raw and faucet_raw_leases_match for a repository, and
 -- the partial indexes of owner and all targets. A delivery with no repository
 -- has repo_id 0 and repo_name '', so it reaches no repo target and passes no
--- list of repository names.
+-- list of repositories. A name in a list is the repository whose ID the
+-- subscription or the lease holds for it, and without an ID the name that the
+-- delivery carries.
 WITH subs AS (
   SELECT s.* FROM faucet_subscriptions s
   WHERE s.target_kind = 'repo' AND s.repo_id = sqlc.arg(repo_id)::bigint AND sqlc.arg(repo_id)::bigint > 0
@@ -34,7 +36,11 @@ SELECT
 FROM subs s
 WHERE s.expires_at > sqlc.arg(now)
   AND (NOT (s.arguments ? 'actions') OR (s.arguments -> 'actions') ? sqlc.arg(action)::text)
-  AND (NOT (s.arguments ? 'repos') OR (s.arguments -> 'repos') ? lower(sqlc.arg(repo_name)::text))
+  AND (NOT (s.arguments ? 'repos') OR EXISTS (
+    SELECT 1 FROM jsonb_array_elements_text(s.arguments -> 'repos') AS n(name)
+    LEFT JOIN faucet_subscription_repos b ON b.key_hash = s.key_hash AND b.name = n.name
+    WHERE CASE WHEN b.repo_id > 0 THEN b.repo_id = sqlc.arg(repo_id)::bigint ELSE n.name = lower(sqlc.arg(repo_name)::text) END
+  ))
 UNION ALL
 SELECT
   true, l.id, l.created_at, l.fields,
@@ -42,7 +48,10 @@ SELECT
 FROM leases l
 WHERE l.expires_at > sqlc.arg(now)
   AND (cardinality(l.actions) = 0 OR sqlc.arg(action)::text = ANY(l.actions))
-  AND (cardinality(l.repos) = 0 OR lower(sqlc.arg(repo_name)::text) = ANY(l.repos))
+  AND (cardinality(l.repos) = 0 OR EXISTS (
+    SELECT 1 FROM generate_subscripts(l.repos, 1) AS i
+    WHERE CASE WHEN l.repo_ids[i] > 0 THEN l.repo_ids[i] = sqlc.arg(repo_id)::bigint ELSE l.repos[i] = lower(sqlc.arg(repo_name)::text) END
+  ))
 ORDER BY is_lease, id;
 
 -- name: InsertRawEvent :one
@@ -193,7 +202,7 @@ WHERE (lease_id, raw_event_id) IN (
 );
 
 -- name: InsertRawLease :one
-INSERT INTO faucet_raw_leases (id, key_hash, principal, event, actions, fields, target_kind, repo_id, owner_id, repos, acked_through, created_at, polled_at, expires_at)
+INSERT INTO faucet_raw_leases (id, key_hash, principal, event, actions, fields, target_kind, repo_id, owner_id, repos, repo_ids, acked_through, created_at, polled_at, expires_at)
 VALUES (
   sqlc.arg(id),
   sqlc.arg(key_hash),
@@ -205,6 +214,7 @@ VALUES (
   sqlc.arg(repo_id),
   sqlc.arg(owner_id),
   sqlc.arg(repos)::text[],
+  sqlc.arg(repo_ids)::bigint[],
   (SELECT COALESCE(MAX(e.id), 0) FROM faucet_raw_events e),
   sqlc.arg(now),
   sqlc.arg(now),

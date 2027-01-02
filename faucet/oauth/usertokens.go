@@ -215,12 +215,13 @@ func UserResolver(store Store) SubjectResolver {
 
 // RepoChecker asks GitHub whether the principal's own token can read a
 // repository. Every faucet.Authorizer is one, faucet.TokenAuthorizer among
-// them. The access check calls only RepoIDFresh, which must ask GitHub at
+// them. Both methods are those of faucet.Authorizer, and each must ask GitHub at
 // that call: an access check counts from the start of its lookup, and an
 // answer that GitHub gave before that start could count for a session that
 // refreshed after GitHub last answered.
 type RepoChecker interface {
 	RepoIDFresh(ctx context.Context, p faucet.Principal, repo string) (int64, error)
+	RepoByIDFresh(ctx context.Context, p faucet.Principal, id int64, repo string) error
 }
 
 // UserAccessDeps are what a UserAccess needs.
@@ -278,7 +279,24 @@ func (a UserAccess) RepoIDFresh(ctx context.Context, p faucet.Principal, repo st
 	if err != nil {
 		return 0, err
 	}
-	return a.access.ask(ctx, session, repo)
+	return a.access.ask(ctx, session, repoQuestion{repo: repo})
+}
+
+// RepoByIDFresh implements faucet.Authorizer: it asks the RepoChecker as
+// RepoIDFresh does. A denial takes away the connection's checks of the
+// repository, under any name. A pass is not kept, because repo can be the name
+// of another repository by now.
+func (a UserAccess) RepoByIDFresh(ctx context.Context, p faucet.Principal, id int64, repo string) error {
+	repo, err := userRepo(repo)
+	if err != nil {
+		return err
+	}
+	session, err := userSession(p)
+	if err != nil {
+		return err
+	}
+	_, err = a.access.ask(ctx, session, repoQuestion{repo: repo, id: id})
+	return err
 }
 
 // RepoID implements faucet.Authorizer. A check of repo by the user's
@@ -302,7 +320,7 @@ func (a UserAccess) RepoID(ctx context.Context, p faucet.Principal, repo string)
 	case ok:
 		return id, nil
 	}
-	return a.access.ask(ctx, session, repo)
+	return a.access.ask(ctx, session, repoQuestion{repo: repo})
 }
 
 // userRepo returns repo, owner/name as the caller wrote it, in lower case,

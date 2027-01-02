@@ -58,6 +58,10 @@ type Subscription struct {
 	Arguments json.RawMessage
 	// Target is what the principal could read at the last subscribe.
 	Target Target
+	// Repos are the repositories that the names in Arguments mean. It is an
+	// input of UpsertSubscription, which records those with an ID, and
+	// SubscriptionRepos returns them.
+	Repos NamedRepos
 	// SecretEnc is the subscriber's signing secret, sealed. It is never the
 	// plaintext.
 	SecretEnc []byte
@@ -127,8 +131,10 @@ func (s Subscription) Validate(now time.Time) error {
 }
 
 // MembershipRequirements names the service and the grants a store must
-// recheck. Repo or Owner is the original name to resolve again and compare
-// with Subscription.Target. Both are empty for the all target.
+// recheck. Repo is the name that the subscriber gave the repository of
+// Subscription.Target, which the grants must cover. Owner is the original
+// login to resolve again and compare with Subscription.Target. Both are empty
+// for the all target.
 type MembershipRequirements struct {
 	ClientID string
 	OrgID    int64

@@ -153,7 +153,7 @@ func newRawLease(n uint64, w rawSpec, expiresAt time.Time) faucet.RawLease {
 		Actions:   w.actions,
 		Fields:    w.fields,
 		Target:    w.targetOf(),
-		RepoNames: w.repos,
+		Repos:     unseenRepos(w.repos...),
 		ExpiresAt: expiresAt,
 	}
 	binary.BigEndian.PutUint64(lease.ID[8:], n)

@@ -36,6 +36,8 @@ import (
 const (
 	browserRedirectURI = "http://127.0.0.1:53682/callback"
 	browserFixtureRepo = "octo-org/octo-repo"
+	// browserFixtureRepoByID is where GitHub answers for the repository by ID.
+	browserFixtureRepoByID = "/repositories/300029405"
 )
 
 // browserGitHub is GitHub for a user who is signed in and authorized
@@ -102,6 +104,8 @@ func (g *browserGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		case r.URL.Path == "/user":
 			_, _ = io.WriteString(w, `{"id": 583231, "login": "octocat"}`)
 		case r.URL.Path == "/repos/"+browserFixtureRepo:
+			_, _ = io.WriteString(w, `{"id": 300029405}`)
+		case r.URL.Path == browserFixtureRepoByID:
 			_, _ = io.WriteString(w, `{"id": 300029405}`)
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -398,7 +402,9 @@ func TestABrowserUserAsksGitHubOnceForReadsAndAtEveryRenewal(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
 	defer cancel()
 	agent := connectSubscriber(ctx, t, &testServer{Server: srv.Server, mcpPath: "/github/mcp"}, srv.accessToken(ctx, t, "/github/mcp"))
-	lookups := func() int { return srv.github.calls("/repos/" + browserFixtureRepo) }
+	lookups := func() int {
+		return srv.github.calls("/repos/"+browserFixtureRepo) + srv.github.calls(browserFixtureRepoByID)
+	}
 
 	for i := range 2 {
 		res, err := call(ctx, agent, browserFixtureRepo, map[string]any{"cursor": "v2.0", "timeout_s": 1})
@@ -412,6 +418,7 @@ func TestABrowserUserAsksGitHubOnceForReadsAndAtEveryRenewal(t *testing.T) {
 		require.NoError(t, subscribeTo(ctx, agent, browserFixtureRepo))
 		require.Equal(t, 2+i, lookups(), "subscription %d asked GitHub", i)
 	}
+	require.Equal(t, 1, srv.github.calls(browserFixtureRepoByID), "the renewal asked for the repository that the subscription is bound to")
 }
 
 // A token of the browser login is for the endpoint that the person logged in
