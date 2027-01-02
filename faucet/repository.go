@@ -158,7 +158,7 @@ var deletionMembers = []string{"action", "repository", "organization", "enterpri
 // that could repair a failed write, so the caller must not answer that the
 // delivery arrived. GitHub signs the body and not the event's name, and other
 // events have an action deleted too, so the body must be one of this event.
-func (s *Service) recordDeletion(ctx context.Context, eventName string, payload []byte) error {
+func (s *Service) recordDeletion(ctx context.Context, logger slog.Logger, eventName string, payload []byte) error {
 	if eventName != "repository" {
 		return nil
 	}
@@ -169,6 +169,7 @@ func (s *Service) recordDeletion(ctx context.Context, eventName string, payload 
 	}
 	for name := range body {
 		if !slices.Contains(deletionMembers, name) {
+			logger.Warn(ctx, "the deletion of a repository has a member that its event does not have, so it is not recorded", slog.F("member", name))
 			return nil
 		}
 	}
@@ -205,31 +206,23 @@ func (s *Service) heldRepos(ctx context.Context, logger slog.Logger, bound Named
 	if err != nil {
 		return nil, err
 	}
-	var left []int64
-	for name, id := range bound {
-		if found[name] > 0 && found[name] != id {
-			left = append(left, id)
-		}
-	}
-	if len(left) == 0 {
-		return bound, nil
-	}
-	deleted, err := s.store.DeletedRepositories(ctx, left)
+	deleted, err := s.store.DeletedRepositories(ctx, slices.Collect(maps.Values(bound)))
 	if err != nil {
 		return nil, err
 	}
 	held := maps.Clone(bound)
 	for name, id := range bound {
-		if found[name] == 0 || found[name] == id {
-			continue
-		}
 		logger := logger.With(slog.F("name", name), slog.F("repo_id", id), slog.F("named_repo_id", found[name]))
-		if slices.Contains(deleted, id) {
+		replaced, gone := found[name] > 0 && found[name] != id, slices.Contains(deleted, id)
+		switch {
+		case replaced && gone:
 			delete(held, name)
 			logger.Info(ctx, "the repository of the subscription was deleted, so the subscription takes the one that has its name now")
-			continue
+		case replaced:
+			logger.Warn(ctx, "another repository has the name that the subscription was made with, and the subscription keeps the one that it had; if that one was deleted, unsubscribe and subscribe again")
+		case gone:
+			logger.Warn(ctx, "the repository of the subscription was deleted, and no other one has the name that the subscription was made with")
 		}
-		logger.Warn(ctx, "another repository has the name that the subscription was made with, and the subscription keeps the one that it had; if that one was deleted, unsubscribe and subscribe again")
 	}
 	return held, nil
 }

@@ -283,6 +283,8 @@ func aDeletedRepositoryKeepsItsNamesUntilAnotherTakesThem(t *testing.T, s faucet
 	recordDelivered(t, s, repositoryNamed(3, "coder/app"), repositoryTime.Add(3*time.Minute))
 	requireRepositoryNamed(t, s, "coder/app", repositoryNamed(3, "coder/app"))
 	requireDeleted(1)
+	recordDelivered(t, s, repositoryNamed(1, "coder/app"), repositoryTime.Add(3*time.Minute+30*time.Second))
+	requireRepositoryNamed(t, s, "coder/app", repositoryNamed(3, "coder/app"))
 
 	// A deleted repository takes no new name, so this one was restored.
 	recordDelivered(t, s, repositoryNamed(1, "coder/app-restored"), repositoryTime.Add(4*time.Minute))

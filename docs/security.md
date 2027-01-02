@@ -64,6 +64,7 @@ A caller names a repository, and Superblink Events finds its ID once. Access, su
 
 - **With that event**, the next renewal of a subscription moves to the new repository once a delivery has named it, if the caller may read that one. A subscription by `repo` also gets the curated events that the new repository sent before the renewal. One with `repos`, and one of a raw event such as `github.push`, gets those after it.
 - **Without it**, or when that one delivery failed, a deletion looks the same as a rename that no delivery has shown yet, so the subscription stays with the old repository. It renews and gets no event. Every renewal logs `another repository has the name that the subscription was made with`. Unsubscribe and subscribe again, or send the failed delivery again from the hook's recent deliveries: [redelivery](redelivery.md) doesn't ask for it.
+- **A subscription made under an older name** of the repository doesn't move, because the new repository never had that name. Every renewal logs `the repository of the subscription was deleted`.
 - **A `repo:` grant never moves**, because that would give access that no operator gave. Set it again. A subscription under it that would move is refused, and ends.
 
 A repository's name is the one that its latest delivery carried, whatever the event, and GitHub is not asked. A name from before a rename still finds the repository until another repository takes the name.

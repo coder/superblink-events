@@ -487,7 +487,8 @@ type Store interface {
 	// ignoring case as GitHub does: its latest delivery gave it the name part,
 	// and the account that owns it holds the owner part as its login. When
 	// more than one holds the name, as when a repository was deleted and
-	// another took its name, it is the one that a delivery named latest. When
+	// another took its name, it is one that RecordRepositoryDeleted did not
+	// record, and of those the one that a delivery named latest. When
 	// none holds the name, it is the one that held it last, so a name from
 	// before a rename still finds its repository until another takes the name.
 	// The result has the names that the repository holds now, and the OwnerID

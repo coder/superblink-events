@@ -237,27 +237,39 @@ func (s *fakeStore) RepositoryByName(_ context.Context, fullName string) (faucet
 
 func (s *fakeStore) repositoryByNameLocked(fullName string) (faucet.Repository, error) {
 	type candidate struct {
-		repo faucet.Repository
-		past bool
-		at   time.Time
+		repo    faucet.Repository
+		past    bool
+		deleted bool
+		at      time.Time
 	}
 	var found *candidate
 	consider := func(c candidate) {
-		if found == nil || !c.past && found.past || c.past == found.past && (c.at.After(found.at) || c.at.Equal(found.at) && c.repo.ID > found.repo.ID) {
-			found = &c
+		switch {
+		case found == nil:
+		case c.past != found.past:
+			if c.past {
+				return
+			}
+		case c.deleted != found.deleted:
+			if c.deleted {
+				return
+			}
+		case c.at.Before(found.at), c.at.Equal(found.at) && c.repo.ID <= found.repo.ID:
+			return
 		}
+		found = &c
 	}
 	for _, r := range s.repos {
 		owner := s.owners[r.repo.OwnerID]
 		if !owner.quarantined && strings.EqualFold(s.currentNameLocked(r.repo), fullName) {
-			consider(candidate{repo: r.repo, at: r.seenAt})
+			consider(candidate{repo: r.repo, deleted: r.deleted, at: r.seenAt})
 		}
 		if strings.EqualFold(r.repo.FullName, fullName) {
-			consider(candidate{repo: r.repo, past: true, at: r.seenAt})
+			consider(candidate{repo: r.repo, past: true, deleted: r.deleted, at: r.seenAt})
 		}
 		for _, f := range s.formerNames {
 			if f.id == r.repo.ID && f.name == fullName {
-				consider(candidate{repo: r.repo, past: true, at: f.leftAt})
+				consider(candidate{repo: r.repo, past: true, deleted: r.deleted, at: f.leftAt})
 			}
 		}
 	}
