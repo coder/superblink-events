@@ -78,3 +78,24 @@ func TestASubscriptionFollowsItsRepositoryAndNotItsName(t *testing.T) {
 	waitFor(ctx, t, repo, map[string]any{"repo": "coder/superblink-board"})
 	require.Contains(t, waitError(ctx, t, repo, byRepo), "the grant repo:coder/coord names a repository that has another name now")
 }
+
+// A kept delivery from before a transfer, sent again under a new GUID, gives
+// the former owner's org grant no access to the repository.
+func TestAReplayFromBeforeATransferGivesTheFormerOwnerNothing(t *testing.T) {
+	t.Parallel()
+	srv := newLoginServer(t)
+	before := deliveredRepo{id: 711, fullName: "coder/secret"}
+	after := deliveredRepo{id: 711, fullName: "acme/secret"}
+	srv.deliverRunOf(t, "before-1", before)
+	secret := srv.client(t, "org-watcher", "/github/mcp", bothScopes, "org:coder")
+	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	defer cancel()
+	org := connectSubscriber(ctx, t, &testServer{Server: srv.Server, mcpPath: "/github/mcp"}, srv.token(t, "org-watcher", secret))
+	waitFor(ctx, t, org, map[string]any{"repo": "coder/secret"})
+
+	srv.deliverRunOwnedBy(t, "after-1", after, 88, "acme")
+	srv.deliverRunOf(t, "replay-1", before)
+	for _, name := range []string{"coder/secret", "acme/secret"} {
+		require.Contains(t, waitError(ctx, t, org, map[string]any{"repo": name}), "no grant of this service names "+name)
+	}
+}

@@ -36,6 +36,9 @@ func (s *Store) RecordRepository(ctx context.Context, repo faucet.Repository, se
 			return xerrors.Errorf("lock repository: %w", err)
 		}
 		if err == nil {
+			if err := leaveOwner(ctx, q, before, repo, seenAt); err != nil {
+				return err
+			}
 			if err := q.RecordFormerNames(ctx, database.RecordFormerNamesParams{
 				RepoID: repo.ID, Names: []string{before.FullName, before.CurrentName}, Taken: repo.FullName, LeftAt: seenAt,
 			}); err != nil {
@@ -49,6 +52,25 @@ func (s *Store) RecordRepository(ctx context.Context, repo faucet.Repository, se
 		}
 		return nil
 	})
+}
+
+// leaveOwner records the owner that held loses to repo, and returns
+// faucet.ErrFormerOwner when repo names one that lost it before.
+func leaveOwner(ctx context.Context, q *database.Queries, held database.LockRepositoryRow, repo faucet.Repository, seenAt time.Time) error {
+	if held.OwnerID == repo.OwnerID || held.SeenAt.After(seenAt) {
+		return nil
+	}
+	former, err := q.IsFormerOwner(ctx, database.IsFormerOwnerParams{RepoID: repo.ID, OwnerID: repo.OwnerID})
+	switch {
+	case err != nil:
+		return xerrors.Errorf("read the former owners of the repository: %w", err)
+	case former:
+		return faucet.ErrFormerOwner
+	}
+	if err := q.RecordFormerOwner(ctx, database.RecordFormerOwnerParams{RepoID: repo.ID, OwnerID: held.OwnerID, LeftAt: seenAt}); err != nil {
+		return xerrors.Errorf("record the former owner of the repository: %w", err)
+	}
+	return nil
 }
 
 func repositoryOf(row database.GetRepositoryRow) faucet.Repository {

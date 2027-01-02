@@ -17,6 +17,11 @@ import (
 // repository.
 var ErrUnknownRepository = xerrors.New("no delivery has named the repository")
 
+// ErrFormerOwner means that a delivery gave a repository an owner that it was
+// transferred away from before. GitHub signs no time, so the store cannot tell
+// a repository that came back from an old delivery that was sent again.
+var ErrFormerOwner = xerrors.New("the delivery names an owner that the repository was transferred away from")
+
 // ErrUnknownOwner means the store has seen no delivery that names a
 // repository of the owner.
 var ErrUnknownOwner = xerrors.New("no delivery has named a repository of the owner")
@@ -95,9 +100,11 @@ const RepositorySeenInterval = time.Minute
 // recordRepository records the repository and the organization that a signed
 // delivery names, so that a name finds the repository's ID. A repository takes
 // the names of its latest delivery, whatever the event, so one delivery after a
-// rename is enough to learn it. What reads a repository holds its ID, so a late
-// or repeated delivery, which can give an older name back until the next one,
-// moves no subscription and no access. The login of an account
+// rename is enough to learn it. A late or repeated delivery can give an older
+// name back until a newer one corrects it. That moves nothing that holds the
+// repository's ID. An owner that the repository left does not come back that
+// way (ErrFormerOwner), because an org grant covers a repository by its owner.
+// The login of an account
 // decides what an owner target and the owner part of a name mean, so it
 // changes only to the one that GitHub, asked for the ID, gives now
 // (recordOwner). A failed write is logged, and the delivery goes on: the next
@@ -119,7 +126,11 @@ func (s *Service) recordRepository(ctx context.Context, logger slog.Logger, payl
 	if !hasRepo {
 		return
 	}
-	if err := s.store.RecordRepository(ctx, repo, s.clock.Now()); err != nil {
+	switch err := s.store.RecordRepository(ctx, repo, s.clock.Now()); {
+	case xerrors.Is(err, ErrFormerOwner):
+		logger.Warn(ctx, "a delivery names a former owner of the repository, so the repository keeps its names and its owner",
+			slog.F("repo_id", repo.ID), slog.F("owner_id", repo.OwnerID), slog.F("full_name", repo.FullName))
+	case err != nil:
 		logger.Warn(ctx, "could not record the repository", slog.Error(err))
 	}
 }

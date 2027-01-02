@@ -436,7 +436,9 @@ type Store interface {
 	// RecordRepository records the names that a signed delivery gave repo at
 	// seenAt, the time of record. The latest delivery counts: a repository
 	// that the store holds under another name takes repo's, and its full name
-	// until then becomes a former one. A store may leave seenAt up to
+	// until then becomes a former one. An owner that the repository had before
+	// its current one does not get it back: the call changes nothing and
+	// returns ErrFormerOwner. A store may leave seenAt up to
 	// RepositorySeenInterval behind when the names are the ones that it holds.
 	// The login of repo's owner is RecordOwner's or AddOwner's to record. It
 	// calls repo.Validate.

@@ -20,6 +20,27 @@ JOIN faucet_repos r ON r.repo_id = e.repo_id
 WHERE e.repo_name LIKE '_%/_%' AND lower(e.repo_name) <> lower(r.full_name)
 GROUP BY e.repo_id, lower(e.repo_name);
 
+-- The accounts that owned a repository before the one that faucet_repos holds.
+-- An org grant covers a repository by its owner, so a delivery that names one
+-- of these, which is one from before a transfer that came again, changes
+-- nothing.
+CREATE TABLE faucet_repo_former_owners (
+  repo_id bigint NOT NULL CHECK (repo_id > 0),
+  owner_id bigint NOT NULL CHECK (owner_id > 0),
+  left_at timestamptz NOT NULL,
+  PRIMARY KEY (repo_id, owner_id)
+);
+
+-- The owner of the newest event is left out, because a row can lag a transfer
+-- that its next delivery gives it.
+INSERT INTO faucet_repo_former_owners (repo_id, owner_id, left_at)
+SELECT e.repo_id, e.owner_id, max(e.received_at)
+FROM faucet_events e
+JOIN faucet_repos r ON r.repo_id = e.repo_id
+WHERE e.owner_id > 0 AND e.owner_id <> r.owner_id
+  AND e.owner_id <> (SELECT n.owner_id FROM faucet_events n WHERE n.repo_id = e.repo_id AND n.owner_id > 0 ORDER BY n.id DESC LIMIT 1)
+GROUP BY e.repo_id, e.owner_id;
+
 -- The repositories that the names in a subscription's arguments meant when it
 -- was made. A renewal reads the ID here and not the name, so the subscription
 -- follows a rename. The rows outlive an expired subscription, so that one that

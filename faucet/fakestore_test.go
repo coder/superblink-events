@@ -69,6 +69,15 @@ func (s *fakeStore) RecordRepository(_ context.Context, repo faucet.Repository, 
 	if held.repo == repo && seenAt.Sub(held.seenAt) < faucet.RepositorySeenInterval {
 		return nil
 	}
+	if held.repo.OwnerID != repo.OwnerID && !held.seenAt.After(seenAt) {
+		if s.formerOwners[[2]int64{repo.ID, repo.OwnerID}] {
+			return faucet.ErrFormerOwner
+		}
+		if s.formerOwners == nil {
+			s.formerOwners = map[[2]int64]bool{}
+		}
+		s.formerOwners[[2]int64{repo.ID, held.repo.OwnerID}] = true
+	}
 	for _, name := range []string{strings.ToLower(held.repo.FullName), strings.ToLower(s.currentNameLocked(held.repo))} {
 		if name == "" || name == strings.ToLower(repo.FullName) {
 			continue

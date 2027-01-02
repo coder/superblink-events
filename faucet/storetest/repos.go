@@ -16,6 +16,7 @@ var repositorySubtests = []subtest{
 	{"RecordRepositoryTakesTheNamesOfTheLatestDelivery", recordRepositoryTakesTheNamesOfTheLatestDelivery},
 	{"AFormerNameFindsItsRepositoryUntilAnotherTakesIt", aFormerNameFindsItsRepositoryUntilAnotherTakesIt},
 	{"TheLatestDeliveryDecidesWhoHoldsAName", theLatestDeliveryDecidesWhoHoldsAName},
+	{"ADeliveryGivesNoFormerOwnerTheRepositoryBack", aDeliveryGivesNoFormerOwnerTheRepositoryBack},
 	{"ConcurrentDeliveriesOfARenameKeepBothNames", concurrentDeliveriesOfARenameKeepBothNames},
 	{"RepositoryByIDReturnsTheLatestNames", repositoryByIDReturnsTheLatestNames},
 	{"RepositoryIDsFindsWhatRepositoryByNameFinds", repositoryIDsFindsWhatRepositoryByNameFinds},
@@ -146,6 +147,38 @@ func theLatestDeliveryDecidesWhoHoldsAName(t *testing.T, s faucet.Store) {
 	recordDelivered(t, s, repositoryNamed(1, "coder/ci-old"), late.Add(time.Hour))
 	recordDelivered(t, s, repositoryNamed(1, "coder/ci"), late.Add(time.Minute))
 	requireRepositoryNamed(t, s, "coder/ci-old", repositoryNamed(1, "coder/ci-old"))
+}
+
+// An org grant covers a repository by its owner, so a delivery from before a
+// transfer that comes again changes neither the owner nor the names.
+func aDeliveryGivesNoFormerOwnerTheRepositoryBack(t *testing.T, s faucet.Store) {
+	ctx := context.Background()
+	kept := repositoryNamed(1, "coder/secret")
+	atAcme := faucet.Repository{ID: 1, OwnerID: 8, OwnerLogin: "acme", FullName: "acme/secret"}
+	atBeta := faucet.Repository{ID: 1, OwnerID: 9, OwnerLogin: "beta", FullName: "beta/secret"}
+	recordDelivered(t, s, kept, repositoryTime)
+	recordDelivered(t, s, atAcme, repositoryTime.Add(time.Hour))
+	require.ErrorIs(t, s.RecordRepository(ctx, kept, repositoryTime.Add(2*time.Hour)), faucet.ErrFormerOwner)
+	got, err := s.RepositoryByID(ctx, 1)
+	require.NoError(t, err)
+	require.Equal(t, atAcme, got)
+
+	recordDelivered(t, s, atBeta, repositoryTime.Add(3*time.Hour))
+	for _, former := range []faucet.Repository{kept, atAcme} {
+		require.ErrorIs(t, s.RecordRepository(ctx, former, repositoryTime.Add(4*time.Hour)), faucet.ErrFormerOwner)
+	}
+	for _, name := range []string{"beta/secret", "acme/secret", "coder/secret"} {
+		requireRepositoryNamed(t, s, name, atBeta)
+	}
+
+	// The owner that it has still renames it, and another repository of a
+	// former owner is its own.
+	renamed := atBeta
+	renamed.FullName = "beta/public"
+	recordDelivered(t, s, renamed, repositoryTime.Add(5*time.Hour))
+	requireRepositoryNamed(t, s, "beta/public", renamed)
+	recordDelivered(t, s, repositoryNamed(2, "coder/other"), repositoryTime.Add(5*time.Hour))
+	requireRepositoryNamed(t, s, "coder/other", repositoryNamed(2, "coder/other"))
 }
 
 func concurrentDeliveriesOfARenameKeepBothNames(t *testing.T, s faucet.Store) {

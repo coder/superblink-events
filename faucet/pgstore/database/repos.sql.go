@@ -207,6 +207,24 @@ func (q *Queries) GetRepository(ctx context.Context, repoID int64) (GetRepositor
 	return i, err
 }
 
+const isFormerOwner = `-- name: IsFormerOwner :one
+SELECT EXISTS (
+  SELECT 1 FROM faucet_repo_former_owners WHERE repo_id = $1 AND owner_id = $2
+)::boolean AS former
+`
+
+type IsFormerOwnerParams struct {
+	RepoID  int64
+	OwnerID int64
+}
+
+func (q *Queries) IsFormerOwner(ctx context.Context, arg IsFormerOwnerParams) (bool, error) {
+	row := q.db.QueryRowContext(ctx, isFormerOwner, arg.RepoID, arg.OwnerID)
+	var former bool
+	err := row.Scan(&former)
+	return former, err
+}
+
 const lockName = `-- name: LockName :exec
 SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))
 `
@@ -220,7 +238,7 @@ func (q *Queries) LockName(ctx context.Context, key string) error {
 }
 
 const lockRepository = `-- name: LockRepository :one
-SELECT r.full_name, COALESCE(o.login || '/' || split_part(r.full_name, '/', 2), r.full_name)::text AS current_name
+SELECT r.owner_id, r.seen_at, r.full_name, COALESCE(o.login || '/' || split_part(r.full_name, '/', 2), r.full_name)::text AS current_name
 FROM faucet_repos r
 LEFT JOIN faucet_owners o ON o.owner_id = r.owner_id
 WHERE r.repo_id = $1
@@ -228,6 +246,8 @@ FOR UPDATE OF r
 `
 
 type LockRepositoryRow struct {
+	OwnerID     int64
+	SeenAt      time.Time
 	FullName    string
 	CurrentName string
 }
@@ -236,7 +256,12 @@ type LockRepositoryRow struct {
 func (q *Queries) LockRepository(ctx context.Context, repoID int64) (LockRepositoryRow, error) {
 	row := q.db.QueryRowContext(ctx, lockRepository, repoID)
 	var i LockRepositoryRow
-	err := row.Scan(&i.FullName, &i.CurrentName)
+	err := row.Scan(
+		&i.OwnerID,
+		&i.SeenAt,
+		&i.FullName,
+		&i.CurrentName,
+	)
 	return i, err
 }
 
@@ -279,6 +304,23 @@ func (q *Queries) RecordFormerNames(ctx context.Context, arg RecordFormerNamesPa
 		pq.Array(arg.Names),
 		arg.Taken,
 	)
+	return err
+}
+
+const recordFormerOwner = `-- name: RecordFormerOwner :exec
+INSERT INTO faucet_repo_former_owners (repo_id, owner_id, left_at)
+VALUES ($1, $2, $3)
+ON CONFLICT (repo_id, owner_id) DO UPDATE SET left_at = excluded.left_at
+`
+
+type RecordFormerOwnerParams struct {
+	RepoID  int64
+	OwnerID int64
+	LeftAt  time.Time
+}
+
+func (q *Queries) RecordFormerOwner(ctx context.Context, arg RecordFormerOwnerParams) error {
+	_, err := q.db.ExecContext(ctx, recordFormerOwner, arg.RepoID, arg.OwnerID, arg.LeftAt)
 	return err
 }
 

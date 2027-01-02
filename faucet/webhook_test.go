@@ -49,11 +49,14 @@ type fakeStore struct {
 	gaps          map[faucet.SubscriptionKeyHash]*fakeGap
 	repos         []fakeRepo
 	formerNames   []fakeFormerName
-	subRepos      map[faucet.SubscriptionKeyHash]fakeSubRepos
-	owners        map[int64]fakeRepoOwner
-	sources       map[int64]*fakeSource
-	lastSourceID  int64
-	sourceKeys    []faucet.SourceKey
+	// formerOwners holds the repository and the account of each owner that
+	// lost one.
+	formerOwners map[[2]int64]bool
+	subRepos     map[faucet.SubscriptionKeyHash]fakeSubRepos
+	owners       map[int64]fakeRepoOwner
+	sources      map[int64]*fakeSource
+	lastSourceID int64
+	sourceKeys   []faucet.SourceKey
 	// nameLocks are the locks of accounts that the store holds while it asks
 	// GitHub.
 	nameLocks   map[string]chan struct{}

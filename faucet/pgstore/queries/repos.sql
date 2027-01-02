@@ -5,7 +5,7 @@ WHERE repo_id = @repo_id;
 
 -- name: LockRepository :one
 -- current_name is the name under the login that the owner holds now.
-SELECT r.full_name, COALESCE(o.login || '/' || split_part(r.full_name, '/', 2), r.full_name)::text AS current_name
+SELECT r.owner_id, r.seen_at, r.full_name, COALESCE(o.login || '/' || split_part(r.full_name, '/', 2), r.full_name)::text AS current_name
 FROM faucet_repos r
 LEFT JOIN faucet_owners o ON o.owner_id = r.owner_id
 WHERE r.repo_id = @repo_id
@@ -19,6 +19,16 @@ ON CONFLICT (repo_id) DO UPDATE
 SET owner_id = excluded.owner_id, owner_login = excluded.owner_login,
     full_name = excluded.full_name, seen_at = excluded.seen_at
 WHERE faucet_repos.seen_at <= excluded.seen_at;
+
+-- name: IsFormerOwner :one
+SELECT EXISTS (
+  SELECT 1 FROM faucet_repo_former_owners WHERE repo_id = @repo_id AND owner_id = @owner_id
+)::boolean AS former;
+
+-- name: RecordFormerOwner :exec
+INSERT INTO faucet_repo_former_owners (repo_id, owner_id, left_at)
+VALUES (@repo_id, @owner_id, @left_at)
+ON CONFLICT (repo_id, owner_id) DO UPDATE SET left_at = excluded.left_at;
 
 -- name: RecordFormerNames :exec
 -- Records each of names, in any case, but the one that the repository takes.

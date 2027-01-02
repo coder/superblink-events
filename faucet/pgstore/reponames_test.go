@@ -28,11 +28,15 @@ func TestTheRepoNamesMigrationKeepsWhatSubscriptionsMean(t *testing.T) {
 
 	_, err := db.ExecContext(ctx, `INSERT INTO faucet_owners (owner_id, login) VALUES (7, 'coder');
 INSERT INTO faucet_repos (repo_id, owner_id, owner_login, full_name, seen_at, quarantined_at) VALUES
-  (1, 7, 'coder', 'coder/coord', '2026-12-01', NULL), (2, 7, 'coder', 'coder/held', '2026-12-01', '2026-12-02');
+  (1, 7, 'coder', 'coder/coord', '2026-12-01', NULL), (2, 7, 'coder', 'coder/held', '2026-12-01', '2026-12-02'),
+  (3, 7, 'coder', 'coder/gone', '2026-12-01', NULL);
 INSERT INTO faucet_events (source, delivery_id, type, repo_id, owner_id, repo_name, data) VALUES
   ('github', 'a', 'ci.run_completed', 1, 7, 'coder/coord', '{}'),
   ('github', 'b', 'ci.run_completed', 1, 7, 'coder/Board', '{}'),
-  ('github', 'c', 'ci.run_completed', 1, 7, 'coder/Board', '{}')`)
+  ('github', 'c', 'ci.run_completed', 1, 7, 'coder/Board', '{}'),
+  ('github', 'd', 'ci.run_completed', 3, 6, 'first/gone', '{}'),
+  ('github', 'e', 'ci.run_completed', 3, 7, 'coder/gone', '{}'),
+  ('github', 'f', 'ci.run_completed', 3, 8, 'acme/gone', '{}')`)
 	require.NoError(t, err)
 	arguments := json.RawMessage(`{"repo":"Coder/Coord"}`)
 	const callbackURL = "https://hooks.example.test/hook"
@@ -50,6 +54,12 @@ VALUES ($1, 'svc:board', $2, 'ci.run_completed', '{ci.run_completed}', $3, 'repo
 	ids, err := store.RepositoryIDs(ctx, []string{"coder/board", "coder/coord", "coder/held"})
 	require.NoError(t, err)
 	require.Equal(t, map[string]int64{"coder/board": 1, "coder/coord": 1, "coder/held": 2}, ids, "a quarantine of the build before holds no name back")
+
+	// The row of repository 3 lags its transfer to account 8, which its next
+	// delivery gives it, and its owners before that do not get it back.
+	require.ErrorIs(t, store.RecordRepository(ctx, faucet.Repository{ID: 3, OwnerID: 6, OwnerLogin: "first", FullName: "first/gone"}, now), faucet.ErrFormerOwner)
+	require.NoError(t, store.RecordRepository(ctx, faucet.Repository{ID: 3, OwnerID: 8, OwnerLogin: "acme", FullName: "acme/gone"}, now))
+	require.ErrorIs(t, store.RecordRepository(ctx, faucet.Repository{ID: 3, OwnerID: 7, OwnerLogin: "coder", FullName: "coder/gone"}, now), faucet.ErrFormerOwner)
 
 	require.NoError(t, store.RecordRepository(ctx, faucet.Repository{ID: 1, OwnerID: 7, OwnerLogin: "coder", FullName: "coder/Board"}, now))
 	repo, err := store.RepositoryByName(ctx, "coder/coord")

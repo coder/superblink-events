@@ -231,6 +231,12 @@ type FaucetRepoFormerName struct {
 	LeftAt   time.Time
 }
 
+type FaucetRepoFormerOwner struct {
+	RepoID  int64
+	OwnerID int64
+	LeftAt  time.Time
+}
+
 type FaucetRepoRename struct {
 	BodySha256 []byte
 	RepoID     int64

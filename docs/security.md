@@ -62,7 +62,16 @@ A caller names a repository, and Superblink Events finds its ID once. Access, su
 
 A repository's name is the one that its latest delivery carried, whatever the event, and GitHub is not asked. A name from before a rename still finds the repository until another repository takes the name.
 
-GitHub signs the body of a delivery and no header, and the body holds no time that orders deliveries, so Superblink Events cannot tell a delivery that GitHub just sent from one that someone kept. GitHub shows each delivery's body and signature to whoever can read the hook's recent deliveries, for 3 days, so a hook admin can keep one and send it again under any delivery GUID. **An old delivery that is sent again gives its repository the old name back until the next delivery of the repositories concerned.** Until then a wait, a poll or a new subscription that uses the name can get that repository, if the caller's grants cover it. It moves no subscription to another repository, and no grant that holds an ID. A delivery from before a transfer also gives the repository its former owner back, so for that time an `org:` grant of the former owner covers it again. Giving the hook a new secret makes every kept body useless.
+GitHub signs the body of a delivery and no header, and the body holds no time that orders deliveries, so Superblink Events cannot tell a delivery that GitHub just sent from one that someone kept. GitHub shows each delivery's body and signature to whoever can read the hook's recent deliveries, for 3 days, so a hook admin can keep one and send it again under any delivery GUID.
+
+**An old delivery that is sent again gives its repository the old name back.** That lasts until a newer delivery of the repository, or of the one that holds the name, corrects it. Superblink Events writes a repository whose names did not change at most once a minute, so the correction can take that much longer. In that time:
+
+- **A subscription or a `repo:` grant that holds an ID** stays with its repository.
+- **A wait, a poll, a new subscription or a new grant** that uses the name can get the wrong repository, if the caller may read that one. A subscription or a grant made then keeps the wrong ID after the name is corrected: unsubscribe and subscribe again, or set the grant again. `faucet clients list` shows the ID and the name of each grant. The same goes for one made under a reused name before the first delivery of the repository that has it now.
+
+**No delivery gives a repository back to an owner that it was transferred away from**, because an `org:` grant covers a repository by its owner. Such a delivery changes neither the owner nor the name, and Superblink Events logs `a delivery names a former owner of the repository`. It cannot tell a repository that really came back from an old delivery, so it fails closed: the `org:` grant of that owner does not cover the repository until an operator checks the owner on GitHub and runs `DELETE FROM faucet_repo_former_owners WHERE repo_id = <ID> AND owner_id = <owner ID>`. The next delivery then moves it. Superblink Events knows the owners that it recorded, and those of the events that it still held at migration `000029_repo_names`. A kept body that names an older owner is not refused.
+
+Giving the hook a new secret makes every kept body useless.
 
 ### Account logins
 
