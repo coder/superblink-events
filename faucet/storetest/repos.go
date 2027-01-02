@@ -20,6 +20,8 @@ var repositorySubtests = []subtest{
 	{"ConcurrentDeliveriesOfARenameKeepBothNames", concurrentDeliveriesOfARenameKeepBothNames},
 	{"RepositoryByIDReturnsTheLatestNames", repositoryByIDReturnsTheLatestNames},
 	{"RepositoryIDsFindsWhatRepositoryByNameFinds", repositoryIDsFindsWhatRepositoryByNameFinds},
+	{"ADeletedRepositoryKeepsItsNamesUntilAnotherTakesThem", aDeletedRepositoryKeepsItsNamesUntilAnotherTakesThem},
+	{"ADeletedRepositoryKeepsAFormerNameThatItHadLast", aDeletedRepositoryKeepsAFormerNameThatItHadLast},
 	{"ConfirmOwnerTakesGitHubsLoginOrQuarantines", confirmOwnerTakesGitHubsLoginOrQuarantines},
 	{"LookupsOfOneAccountAskGitHubInTurn", lookupsOfOneAccountAskGitHubInTurn},
 	{"ConfirmOwnerAsksNothingOfAnAccountThatHoldsTheLogin", confirmOwnerAsksNothingOfAnAccountThatHoldsTheLogin},
@@ -253,6 +255,53 @@ func repositoryIDsFindsWhatRepositoryByNameFinds(t *testing.T, s faucet.Store) {
 	got, err = s.RepositoryIDs(ctx, nil)
 	require.NoError(t, err)
 	require.Empty(t, got)
+}
+
+func aDeletedRepositoryKeepsItsNamesUntilAnotherTakesThem(t *testing.T, s faucet.Store) {
+	ctx := context.Background()
+	requireDeleted := func(want ...int64) {
+		t.Helper()
+		got, err := s.DeletedRepositories(ctx, []int64{1, 2, 3, 99})
+		require.NoError(t, err)
+		require.ElementsMatch(t, want, got)
+	}
+	recordDelivered(t, s, repositoryNamed(1, "coder/app"), repositoryTime)
+	recordDelivered(t, s, repositoryNamed(2, "coder/other"), repositoryTime)
+	requireDeleted()
+	for range 2 {
+		require.NoError(t, s.RecordRepositoryDeleted(ctx, 1, repositoryTime.Add(time.Minute)))
+	}
+	require.NoError(t, s.RecordRepositoryDeleted(ctx, 99, repositoryTime), "one that the store lacks")
+	requireDeleted(1)
+	requireRepositoryNamed(t, s, "coder/app", repositoryNamed(1, "coder/app"))
+	got, err := s.DeletedRepositories(ctx, nil)
+	require.NoError(t, err)
+	require.Empty(t, got)
+
+	// GitHub can send what happened before the deletion after it.
+	recordDelivered(t, s, repositoryNamed(1, "coder/App"), repositoryTime.Add(2*time.Minute))
+	requireDeleted(1)
+	recordDelivered(t, s, repositoryNamed(3, "coder/app"), repositoryTime.Add(3*time.Minute))
+	requireRepositoryNamed(t, s, "coder/app", repositoryNamed(3, "coder/app"))
+	requireDeleted(1)
+	recordDelivered(t, s, repositoryNamed(1, "coder/app"), repositoryTime.Add(3*time.Minute+30*time.Second))
+	requireRepositoryNamed(t, s, "coder/app", repositoryNamed(3, "coder/app"))
+
+	// A deleted repository takes no new name, so this one was restored.
+	recordDelivered(t, s, repositoryNamed(1, "coder/app-restored"), repositoryTime.Add(4*time.Minute))
+	requireDeleted()
+}
+
+// A deletion puts a repository behind the others that hold its name now, and
+// not behind one that had the name before it.
+func aDeletedRepositoryKeepsAFormerNameThatItHadLast(t *testing.T, s faucet.Store) {
+	ctx := context.Background()
+	recordDelivered(t, s, repositoryNamed(1, "coder/old"), repositoryTime)
+	recordDelivered(t, s, repositoryNamed(1, "coder/legacy"), repositoryTime.Add(time.Minute))
+	recordDelivered(t, s, repositoryNamed(2, "coder/old"), repositoryTime.Add(2*time.Minute))
+	recordDelivered(t, s, repositoryNamed(2, "coder/new"), repositoryTime.Add(3*time.Minute))
+	require.NoError(t, s.RecordRepositoryDeleted(ctx, 2, repositoryTime.Add(4*time.Minute)))
+	requireRepositoryNamed(t, s, "coder/old", repositoryNamed(2, "coder/new"))
 }
 
 // A delivery's login for an account that GitHub does not confirm may be a

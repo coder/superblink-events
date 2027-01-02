@@ -2,6 +2,14 @@
 
 The server applies every schema change at start (on Vercel, in production only, see [deploy.md](deploy.md#previews-are-off-on-purpose)). This page lists what else an upgrade asks of you.
 
+## To subscriptions that survive a repository made again (migration 32)
+
+A subscription whose repository was deleted moves to the one that has its name now (see [security.md](security.md#repository-names)).
+
+- **Tick Repositories** in the GitHub webhook's events, or Superblink Events doesn't learn of a deletion. It learns of none from before the upgrade: unsubscribe and subscribe again for those.
+- **The migration** `000032_repo_deleted` adds an empty column to `faucet_repos`.
+- **A host that embeds Superblink Events:** a `Store` of your own needs `RecordRepositoryDeleted` and `DeletedRepositories`, and must pass the new `storetest` subtest.
+
 ## To subscriptions that follow a repository (migrations 29 to 31)
 
 A subscription, the `repos` of a subscription, and a `repo:` grant now follow a repository by its ID, so a rename ends none of them (see [security.md](security.md#repository-names)). Superblink Events takes a repository's name from its latest delivery, whatever the event, and no longer asks GitHub about repositories. What the sections below say about a quarantined repository no longer applies. A repository that is quarantined at the upgrade is found by its names again, but no `org:` grant covers it until you settle its owner (see [security.md](security.md#repository-names)). A quarantined account works as before.
@@ -10,7 +18,7 @@ A subscription, the `repos` of a subscription, and a `repo:` grant now follow a 
 - **`repo:` grants made before** hold no ID, and cover whichever repository their name finds. To bind one, set it again with `faucet clients update`. That ends the client's membership subscriptions, as any change of a grant does.
 - **The migrations** are `000029_repo_names`, `000030_raw_lease_repos` and `000031_repo_grant_ids`. The first reads `faucet_events` once, for the names that its events carried. `faucet_repo_renames` stays and has no reader.
 - **A rolling deploy:** an instance of the build before that is already running keeps working, and renews by name as before. It reads no `repo:` grant with an ID, so set no `repo:` grant until every instance runs the new build. One that starts after the migrations can't (`no migration found for version 31`).
-- **A rollback** past these migrations must also apply their down files, the newest first (see [deploy.md](deploy.md#rolling-back)). They forget which repository each subscription had and take the IDs off the `repo:` grants, which the build before reads by name. So before a rollback, compare the grants in `faucet clients list` with the names on GitHub, because another repository can have a grant's name by now.
+- **A rollback** past these migrations must also apply their down files, the newest first (see [deploy.md](deploy.md#rolling-back)). They forget which repository each subscription had and take the IDs off the `repo:` grants, which the build before reads by name. So before a rollback, compare the grants in `faucet clients list` with the names on GitHub, because another repository can have a grant's name by now. The down file of migration 31 also ends the membership subscriptions of every client whose `repo:` grant has an ID, because the database takes the grant without its ID for another one. Their subscribers must subscribe again.
 - **A host that embeds Superblink Events:** `Service.RedeliveryWants` and `Store.RenameRepository` are gone. Give `Service.RawWants` to `redelivery.Deps.Wants`. An `Authorizer` needs `RepoByIDFresh`, `EventFilter.Repos` replaces `RepoNames`, and a `Store` of your own must pass the new `storetest` subtests.
 
 ## To one MCP endpoint for all webhook sources

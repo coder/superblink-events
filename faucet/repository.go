@@ -149,6 +149,37 @@ func (s *Service) recordRepository(ctx context.Context, logger slog.Logger, deli
 	}
 }
 
+// deletionMembers are the members of the body of GitHub's repository event for
+// a deletion.
+var deletionMembers = []string{"action", "repository", "organization", "enterprise", "installation", "sender"}
+
+// recordDeletion records that GitHub deleted the repository that a delivery
+// of its repository event names. A deleted repository sends no later delivery
+// that could repair a failed write, so the caller must not answer that the
+// delivery arrived. GitHub signs the body and not the event's name, and other
+// events have an action deleted too, so the body must be one of this event.
+func (s *Service) recordDeletion(ctx context.Context, logger slog.Logger, eventName string, payload []byte) error {
+	if eventName != "repository" {
+		return nil
+	}
+	var body map[string]json.RawMessage
+	var action string
+	if json.Unmarshal(payload, &body) != nil || json.Unmarshal(body["action"], &action) != nil || action != "deleted" {
+		return nil
+	}
+	for name := range body {
+		if !slices.Contains(deletionMembers, name) {
+			logger.Warn(ctx, "the deletion of a repository has a member that its event does not have, so it is not recorded", slog.F("member", name))
+			return nil
+		}
+	}
+	repo, ok := repositoryOf(payload)
+	if !ok {
+		return nil
+	}
+	return s.store.RecordRepositoryDeleted(ctx, repo.ID, s.clock.Now())
+}
+
 // replayed reports whether redelivery asked GitHub to send the delivery of
 // deliveryID again. When it cannot tell, it says yes, and the next delivery
 // gives the repository its names.
@@ -159,6 +190,41 @@ func (s *Service) replayed(ctx context.Context, logger slog.Logger, deliveryID s
 		return true
 	}
 	return replay
+}
+
+// heldRepos returns the repositories of bound that a renewal keeps. One that
+// GitHub deleted gives its place to the repository that has its name by now,
+// so its name is left out. Without the deletion, another repository under the
+// name says only that the one of bound has left it, which a rename does too, so
+// the renewal keeps that one. No event may come from it again, and the log says
+// so, because nothing else does.
+func (s *Service) heldRepos(ctx context.Context, logger slog.Logger, bound NamedRepos) (NamedRepos, error) {
+	if len(bound) == 0 {
+		return bound, nil
+	}
+	found, err := s.store.RepositoryIDs(ctx, bound.Names())
+	if err != nil {
+		return nil, err
+	}
+	deleted, err := s.store.DeletedRepositories(ctx, slices.Collect(maps.Values(bound)))
+	if err != nil {
+		return nil, err
+	}
+	held := maps.Clone(bound)
+	for name, id := range bound {
+		logger := logger.With(slog.F("name", name), slog.F("repo_id", id), slog.F("named_repo_id", found[name]))
+		replaced, gone := found[name] > 0 && found[name] != id, slices.Contains(deleted, id)
+		switch {
+		case replaced && gone:
+			delete(held, name)
+			logger.Info(ctx, "the repository of the subscription was deleted, so the subscription takes the one that has its name now")
+		case replaced:
+			logger.Warn(ctx, "another repository has the name that the subscription was made with, and the subscription keeps the one that it had; if that one was deleted, unsubscribe and subscribe again")
+		case gone:
+			logger.Warn(ctx, "the repository of the subscription was deleted, and no other one has the name that the subscription was made with")
+		}
+	}
+	return held, nil
 }
 
 // nameRepos returns the repositories that names, in lower case, mean: the ID

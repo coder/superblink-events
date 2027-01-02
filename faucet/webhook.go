@@ -100,6 +100,11 @@ func (s *Service) serveWebhook(w http.ResponseWriter, r *http.Request) {
 
 	if s.recordRepos {
 		s.recordRepository(r.Context(), logger, deliveryID, body)
+		if err := s.recordDeletion(r.Context(), logger, eventName, body); err != nil {
+			logger.Error(r.Context(), "could not record that the repository was deleted", slog.Error(err))
+			reply(w, http.StatusInternalServerError, "could not record the deletion")
+			return
+		}
 	}
 	if eventName == "ping" {
 		logger.Debug(r.Context(), "webhook ping")

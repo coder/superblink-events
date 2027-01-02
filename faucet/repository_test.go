@@ -145,6 +145,46 @@ func TestWebhookRecordsNoRepositoryUnlessTheHostAsks(t *testing.T) {
 	require.Zero(t, store.repoWrites)
 }
 
+// GitHub signs the body of a delivery and not the name of its event, and many
+// events have an action deleted, so a deletion is one only when the signed body
+// is that of a repository event.
+func TestWebhookRecordsADeletionOnlyFromARepositoryEvent(t *testing.T) {
+	t.Parallel()
+	const repo = `"repository":{"id":5,"full_name":"coder/faucet","owner":{"id":9,"login":"coder"}}`
+	for name, c := range map[string]struct {
+		event, body string
+		want        []int64
+	}{
+		"deleted":                          {"repository", `{"action":"deleted",` + repo + `,"organization":{"id":9,"login":"coder"},"sender":{"id":1},"installation":{"id":2},"enterprise":{"id":3}}`, []int64{5}},
+		"another action":                   {"repository", `{"action":"archived",` + repo + `}`, nil},
+		"another event":                    {"label", `{"action":"deleted",` + repo + `}`, nil},
+		"another event's body":             {"repository", `{"action":"deleted","label":{"id":1},` + repo + `}`, nil},
+		"a repository that Validate fails": {"repository", `{"action":"deleted","repository":{"id":5}}`, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			store, _, handler := newRepositoryHarness(t)
+			rec := serveWebhook(handler, newRequest(http.MethodPost, []byte(c.body), c.event, "d-1"))
+			require.Equal(t, http.StatusAccepted, rec.Code)
+			got, err := store.DeletedRepositories(context.Background(), []int64{5})
+			require.NoError(t, err)
+			require.Equal(t, c.want, got)
+		})
+	}
+}
+
+// No later delivery of a deleted repository repairs a write that failed, so
+// GitHub must show the delivery as failed, for someone to send it again.
+func TestWebhookFailsADeletionThatItCannotRecord(t *testing.T) {
+	t.Parallel()
+	store, _, handler := newRepositoryHarness(t)
+	store.repoErr = xerrors.New("connection to db-host-canary refused")
+	body := []byte(`{"action":"deleted","repository":{"id":5,"full_name":"coder/faucet","owner":{"id":9,"login":"coder"}}}`)
+	rec := serveWebhook(handler, newRequest(http.MethodPost, body, "repository", "d-1"))
+	require.Equal(t, http.StatusInternalServerError, rec.Code)
+	require.NotContains(t, rec.Body.String(), "db-host-canary")
+}
+
 // A repository takes the names that its latest delivery gives it, whatever the
 // event, so a hook that sends no Repositories events learns a rename too.
 func TestWebhookTakesTheNamesOfTheLatestDelivery(t *testing.T) {

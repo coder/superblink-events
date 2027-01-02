@@ -223,6 +223,7 @@ type FaucetRepo struct {
 	FullName      string
 	SeenAt        time.Time
 	QuarantinedAt sql.NullTime
+	DeletedAt     sql.NullTime
 }
 
 type FaucetRepoFormerName struct {

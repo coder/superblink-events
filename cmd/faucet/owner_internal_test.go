@@ -129,11 +129,16 @@ func waitFor(ctx context.Context, t *testing.T, session *mcp.ClientSession, argu
 
 func subscribeOwner(ctx context.Context, t *testing.T, session *mcp.ClientSession, callbackURL string, arguments map[string]any) {
 	t.Helper()
+	require.NoError(t, trySubscribe(ctx, session, callbackURL, arguments))
+}
+
+// trySubscribe is subscribeOwner that returns the error of a refused one.
+func trySubscribe(ctx context.Context, session *mcp.ClientSession, callbackURL string, arguments map[string]any) error {
 	_, err := mcp.CallCustomMethod[*subscribeParams, *eventsResult](ctx, session, "events/subscribe", &subscribeParams{
 		Name: "ci.run_completed", Arguments: arguments,
 		Delivery: map[string]any{"mode": "webhook", "url": callbackURL, "secret": "whsec_" + base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{2}, 32))},
 	})
-	require.NoError(t, err)
+	return err
 }
 
 // A service granted an owner, or every repository, reads a repository of the

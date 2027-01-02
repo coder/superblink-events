@@ -340,12 +340,15 @@ func (s *Service) authorizeTarget(ctx context.Context, logger slog.Logger, p Pri
 // authorizeSubscription is authorizeTarget for a subscribe of key, with the
 // repositories that a names. A repository that a named when key was first
 // subscribed stays the one that it was then, whatever names it and others have
-// by now. It asks the source of the answer again, as every subscribe does, so
+// by now, until GitHub deletes it (heldRepos). It asks the source of the answer again, as every subscribe does, so
 // a renewal checks access again.
 func (s *Service) authorizeSubscription(ctx context.Context, logger slog.Logger, p Principal, key SubscriptionKeyHash, a targetArguments) (Target, NamedRepos, error) {
 	bound, err := s.store.SubscriptionRepos(ctx, key)
 	if err != nil {
 		return Target{}, nil, denied(ctx, logger, "subscribe", xerrors.Errorf("read the repositories of the subscription: %w", err))
+	}
+	if bound, err = s.heldRepos(ctx, logger.With(slog.F("login", p.Login)), bound); err != nil {
+		return Target{}, nil, denied(ctx, logger, "subscribe", xerrors.Errorf("find the repositories that the subscription keeps: %w", err))
 	}
 	if name := strings.ToLower(a.Repo); bound[name] > 0 {
 		id := bound[name]

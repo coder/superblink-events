@@ -69,6 +69,33 @@ func (q *Queries) DeleteUnusedSubscriptionRepos(ctx context.Context, before time
 	return result.RowsAffected()
 }
 
+const deletedRepositories = `-- name: DeletedRepositories :many
+SELECT repo_id FROM faucet_repos WHERE repo_id = ANY($1::bigint[]) AND deleted_at IS NOT NULL
+`
+
+func (q *Queries) DeletedRepositories(ctx context.Context, repoIds []int64) ([]int64, error) {
+	rows, err := q.db.QueryContext(ctx, deletedRepositories, pq.Array(repoIds))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var repo_id int64
+		if err := rows.Scan(&repo_id); err != nil {
+			return nil, err
+		}
+		items = append(items, repo_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const doubtOwner = `-- name: DoubtOwner :exec
 UPDATE faucet_repos SET quarantined_at = COALESCE(quarantined_at, $1::timestamptz) WHERE repo_id = $2
 `
@@ -127,23 +154,23 @@ CROSS JOIN LATERAL (
   SELECT c.repo_id, c.owner_id, o.login AS owner_login, (o.login || '/' || split_part(c.full_name, '/', 2))::text AS full_name,
     o.quarantined_at, c.owner_in_doubt
   FROM (
-    SELECT r.repo_id, r.owner_id, r.full_name, (r.quarantined_at IS NOT NULL)::boolean AS owner_in_doubt, 0 AS past, r.seen_at AS at
+    SELECT r.repo_id, r.owner_id, r.full_name, (r.quarantined_at IS NOT NULL)::boolean AS owner_in_doubt, 0 AS past, r.deleted_at IS NOT NULL AS deleted, r.seen_at AS at
     FROM faucet_owners h
     JOIN faucet_repos r ON r.owner_id = h.owner_id
     WHERE lower(h.login) = split_part(n.name, '/', 1) AND h.quarantined_at IS NULL
       AND lower(split_part(r.full_name, '/', 2)) = split_part(n.name, '/', 2)
     UNION ALL
-    SELECT r.repo_id, r.owner_id, r.full_name, r.quarantined_at IS NOT NULL, 1, r.seen_at
+    SELECT r.repo_id, r.owner_id, r.full_name, r.quarantined_at IS NOT NULL, 1, r.deleted_at IS NOT NULL, r.seen_at
     FROM faucet_repos r
     WHERE lower(r.full_name) = n.name
     UNION ALL
-    SELECT r.repo_id, r.owner_id, r.full_name, r.quarantined_at IS NOT NULL, 1, f.left_at
+    SELECT r.repo_id, r.owner_id, r.full_name, r.quarantined_at IS NOT NULL, 1, r.deleted_at IS NOT NULL, f.left_at
     FROM faucet_repo_former_names f
     JOIN faucet_repos r ON r.repo_id = f.repo_id
     WHERE f.full_name = n.name
   ) c
   JOIN faucet_owners o ON o.owner_id = c.owner_id
-  ORDER BY c.past, c.at DESC, c.repo_id DESC
+  ORDER BY c.past, (c.past = 0 AND c.deleted), c.at DESC, c.repo_id DESC
   LIMIT 1
 ) found
 WHERE found.quarantined_at IS NULL
@@ -163,7 +190,8 @@ type GetRepositoriesByNameRow struct {
 // repository holds now is the login that its owner holds now, which its row
 // lacks when GitHub renamed the owner and no delivery named the repository
 // since. Of two rows with one name, as when a repository was deleted and
-// another took its name, the one that a delivery named latest holds it. When
+// another took its name, one that is not known to be deleted holds it, and of
+// those the one that a delivery named latest. When
 // the owner of the one found is quarantined, the name finds none, and not an
 // older one.
 func (q *Queries) GetRepositoriesByName(ctx context.Context, names []string) ([]GetRepositoriesByNameRow, error) {
@@ -365,7 +393,8 @@ INSERT INTO faucet_repos (repo_id, owner_id, owner_login, full_name, seen_at)
 VALUES ($1, $2, $3, $4, $5)
 ON CONFLICT (repo_id) DO UPDATE
 SET owner_id = excluded.owner_id, owner_login = excluded.owner_login,
-    full_name = excluded.full_name, seen_at = excluded.seen_at
+    full_name = excluded.full_name, seen_at = excluded.seen_at,
+    deleted_at = CASE WHEN lower(faucet_repos.full_name) = lower(excluded.full_name) THEN faucet_repos.deleted_at END
 WHERE faucet_repos.seen_at <= excluded.seen_at AND excluded.seen_at > to_timestamp(0)
 `
 
@@ -378,7 +407,8 @@ type RecordRepositoryParams struct {
 }
 
 // A delivery that came before the one that wrote the row changes nothing, and
-// neither does one that is known to be late (faucet.RepositorySeenLate).
+// neither does one that is known to be late (faucet.RepositorySeenLate). A
+// deleted repository that takes another name was restored.
 func (q *Queries) RecordRepository(ctx context.Context, arg RecordRepositoryParams) error {
 	_, err := q.db.ExecContext(ctx, recordRepository,
 		arg.RepoID,
@@ -387,6 +417,20 @@ func (q *Queries) RecordRepository(ctx context.Context, arg RecordRepositoryPara
 		arg.FullName,
 		arg.SeenAt,
 	)
+	return err
+}
+
+const recordRepositoryDeleted = `-- name: RecordRepositoryDeleted :exec
+UPDATE faucet_repos SET deleted_at = COALESCE(deleted_at, $1::timestamptz) WHERE repo_id = $2
+`
+
+type RecordRepositoryDeletedParams struct {
+	At     time.Time
+	RepoID int64
+}
+
+func (q *Queries) RecordRepositoryDeleted(ctx context.Context, arg RecordRepositoryDeletedParams) error {
+	_, err := q.db.ExecContext(ctx, recordRepositoryDeleted, arg.At, arg.RepoID)
 	return err
 }
 

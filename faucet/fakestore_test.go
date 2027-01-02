@@ -31,6 +31,7 @@ type fakeRepo struct {
 	seenAt time.Time
 	// inDoubt is set once deliveries disagree about the owner.
 	inDoubt bool
+	deleted bool
 }
 
 // fakeFormerName is a full name, in lower case, that the repository id had.
@@ -88,7 +89,7 @@ func (s *fakeStore) RecordRepository(_ context.Context, repo faucet.Repository, 
 		s.formerNames = slices.DeleteFunc(s.formerNames, func(f fakeFormerName) bool { return f.id == repo.ID && f.name == name })
 		s.formerNames = append(s.formerNames, fakeFormerName{id: repo.ID, name: name, leftAt: seenAt})
 	}
-	s.repos[i] = fakeRepo{repo: repo, seenAt: seenAt, inDoubt: held.inDoubt}
+	s.repos[i] = fakeRepo{repo: repo, seenAt: seenAt, inDoubt: held.inDoubt, deleted: held.deleted && strings.EqualFold(held.repo.FullName, repo.FullName)}
 	return nil
 }
 
@@ -236,27 +237,39 @@ func (s *fakeStore) RepositoryByName(_ context.Context, fullName string) (faucet
 
 func (s *fakeStore) repositoryByNameLocked(fullName string) (faucet.Repository, error) {
 	type candidate struct {
-		repo faucet.Repository
-		past bool
-		at   time.Time
+		repo    faucet.Repository
+		past    bool
+		deleted bool
+		at      time.Time
 	}
 	var found *candidate
 	consider := func(c candidate) {
-		if found == nil || !c.past && found.past || c.past == found.past && (c.at.After(found.at) || c.at.Equal(found.at) && c.repo.ID > found.repo.ID) {
-			found = &c
+		switch {
+		case found == nil:
+		case c.past != found.past:
+			if c.past {
+				return
+			}
+		case !c.past && c.deleted != found.deleted:
+			if c.deleted {
+				return
+			}
+		case c.at.Before(found.at), c.at.Equal(found.at) && c.repo.ID <= found.repo.ID:
+			return
 		}
+		found = &c
 	}
 	for _, r := range s.repos {
 		owner := s.owners[r.repo.OwnerID]
 		if !owner.quarantined && strings.EqualFold(s.currentNameLocked(r.repo), fullName) {
-			consider(candidate{repo: r.repo, at: r.seenAt})
+			consider(candidate{repo: r.repo, deleted: r.deleted, at: r.seenAt})
 		}
 		if strings.EqualFold(r.repo.FullName, fullName) {
-			consider(candidate{repo: r.repo, past: true, at: r.seenAt})
+			consider(candidate{repo: r.repo, past: true, deleted: r.deleted, at: r.seenAt})
 		}
 		for _, f := range s.formerNames {
 			if f.id == r.repo.ID && f.name == fullName {
-				consider(candidate{repo: r.repo, past: true, at: f.leftAt})
+				consider(candidate{repo: r.repo, past: true, deleted: r.deleted, at: f.leftAt})
 			}
 		}
 	}
@@ -284,6 +297,33 @@ func (s *fakeStore) RepositoryIDs(_ context.Context, names []string) (map[string
 		}
 	}
 	return ids, nil
+}
+
+func (s *fakeStore) RecordRepositoryDeleted(_ context.Context, id int64, _ time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.repoErr != nil {
+		return s.repoErr
+	}
+	for i := range s.repos {
+		s.repos[i].deleted = s.repos[i].deleted || s.repos[i].repo.ID == id
+	}
+	return nil
+}
+
+func (s *fakeStore) DeletedRepositories(_ context.Context, ids []int64) ([]int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.repoErr != nil {
+		return nil, s.repoErr
+	}
+	var deleted []int64
+	for _, r := range s.repos {
+		if r.deleted && slices.Contains(ids, r.repo.ID) {
+			deleted = append(deleted, r.repo.ID)
+		}
+	}
+	return deleted, nil
 }
 
 func (s *fakeStore) SubscriptionRepos(_ context.Context, key faucet.SubscriptionKeyHash) (faucet.NamedRepos, error) {

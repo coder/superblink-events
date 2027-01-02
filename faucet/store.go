@@ -487,7 +487,8 @@ type Store interface {
 	// ignoring case as GitHub does: its latest delivery gave it the name part,
 	// and the account that owns it holds the owner part as its login. When
 	// more than one holds the name, as when a repository was deleted and
-	// another took its name, it is the one that a delivery named latest. When
+	// another took its name, it is one that RecordRepositoryDeleted did not
+	// record, and of those the one that a delivery named latest. When
 	// none holds the name, it is the one that held it last, so a name from
 	// before a rename still finds its repository until another takes the name.
 	// The result has the names that the repository holds now, and the OwnerID
@@ -498,6 +499,15 @@ type Store interface {
 	// RepositoryIDs returns, for each of names that RepositoryByName finds,
 	// the ID of its repository. names are in lower case, as the keys are.
 	RepositoryIDs(ctx context.Context, names []string) (map[string]int64, error)
+	// RecordRepositoryDeleted records that GitHub said at at that the
+	// repository of id was deleted. It does nothing for one that the store
+	// lacks. The repository keeps its names, so they find it until another one
+	// takes them, and a RecordRepository that gives it another name takes the
+	// deletion back, because GitHub can restore a repository.
+	RecordRepositoryDeleted(ctx context.Context, id int64, at time.Time) error
+	// DeletedRepositories returns those of ids whose deletion
+	// RecordRepositoryDeleted recorded.
+	DeletedRepositories(ctx context.Context, ids []int64) ([]int64, error)
 	// SubscriptionRepos returns the repositories that UpsertSubscription
 	// recorded for key, and none when it recorded none.
 	SubscriptionRepos(ctx context.Context, key SubscriptionKeyHash) (NamedRepos, error)
