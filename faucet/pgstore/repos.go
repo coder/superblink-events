@@ -253,6 +253,25 @@ func (s *Store) RepositoryIDs(ctx context.Context, names []string) (_ map[string
 	return ids, nil
 }
 
+// RecordRepositoryDeleted implements faucet.Store.
+func (s *Store) RecordRepositoryDeleted(ctx context.Context, id int64, at time.Time) (err error) {
+	defer func() { err = endedBy(ctx, err) }()
+	if err := s.q.RecordRepositoryDeleted(ctx, database.RecordRepositoryDeletedParams{RepoID: id, At: at}); err != nil {
+		return xerrors.Errorf("record the deletion of the repository: %w", err)
+	}
+	return nil
+}
+
+// DeletedRepositories implements faucet.Store.
+func (s *Store) DeletedRepositories(ctx context.Context, ids []int64) (_ []int64, err error) {
+	defer func() { err = endedBy(ctx, err) }()
+	deleted, err := s.q.DeletedRepositories(ctx, ids)
+	if err != nil {
+		return nil, xerrors.Errorf("read the deleted repositories: %w", err)
+	}
+	return deleted, nil
+}
+
 // SubscriptionRepos implements faucet.Store.
 func (s *Store) SubscriptionRepos(ctx context.Context, key faucet.SubscriptionKeyHash) (_ faucet.NamedRepos, err error) {
 	defer func() { err = endedBy(ctx, err) }()

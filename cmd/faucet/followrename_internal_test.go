@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"net/http"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -112,4 +114,87 @@ func TestNoOrgGrantCoversARepositoryWhoseOwnerIsInDoubt(t *testing.T) {
 		}
 	}
 	waitFor(ctx, t, sessions["repo-only"], secretRepo)
+}
+
+// A repository that was deleted and made again under its name has a new ID.
+// Once GitHub's repository event tells of the deletion, a renewal takes the new
+// one. Without it the renewal keeps the repository that it had, because a
+// rename looks the same. A grant of the deleted one covers no other, so a
+// subscription under it ends, and does not stay silent.
+func TestASubscriptionTakesTheRepositoryThatReplacedADeletedOne(t *testing.T) {
+	t.Parallel()
+	for name, deleted := range map[string]bool{"deleted": true, "not known to be deleted": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			hooks := newCallbacks(t)
+			key, err := faucet.NewWebhookKey(bytes.Repeat([]byte{1}, 32))
+			require.NoError(t, err)
+			allow, err := faucet.NewCallbackAllowlist([]string{hooks.URL}, true)
+			require.NoError(t, err)
+			srv := newLoginServer(t, func(c *loginConfig) {
+				c.webhook = &faucet.WebhookDeps{Key: key, Callbacks: allow, AllowInsecureLoopback: true}
+			})
+			first := deliveredRepo{id: 721, fullName: "coder/app"}
+			again := deliveredRepo{id: 722, fullName: "coder/app"}
+			srv.deliverRunOf(t, "first-1", first)
+			ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+			defer cancel()
+			connect := func(id, grant string) *mcp.ClientSession {
+				return connectSubscriber(ctx, t, &testServer{Server: srv.Server, mcpPath: "/github/mcp"}, srv.token(t, id, srv.client(t, id, "/github/mcp", bothScopes, grant)))
+			}
+			org, granted := connect("org-watcher", "org:coder"), connect("repo-watcher", "repo:coder/app")
+			byRepo := map[string]any{"repo": "coder/app"}
+			byFilter := map[string]any{"owner": "coder", "repos": []string{"coder/app"}}
+			renew := func() {
+				t.Helper()
+				subscribeOwner(ctx, t, org, hooks.URL+"/repo", byRepo)
+				subscribeOwner(ctx, t, org, hooks.URL+"/filter", byFilter)
+			}
+			requireRuns := func(byRepo, byFilter int) {
+				t.Helper()
+				_, err := srv.svc.DeliverDue(ctx)
+				require.NoError(t, err)
+				require.Len(t, hooks.runsOf("/repo"), byRepo)
+				require.Len(t, hooks.runsOf("/filter"), byFilter)
+				require.Empty(t, hooks.runsOf("/granted"))
+			}
+			renew()
+			subscribeOwner(ctx, t, granted, hooks.URL+"/granted", byRepo)
+
+			if deleted {
+				srv.postRepositoryDeleted(t, "gone", first)
+			}
+			// No repository has the name yet, so the renewal has nothing to take.
+			renew()
+			subscribeOwner(ctx, t, granted, hooks.URL+"/granted", byRepo)
+			requireRuns(0, 0)
+
+			srv.deliverRunOf(t, "again-1", again)
+			requireRuns(0, 0)
+			renew()
+			srv.deliverRunOf(t, "again-2", again)
+			if !deleted {
+				requireRuns(0, 0)
+				subscribeOwner(ctx, t, granted, hooks.URL+"/granted", byRepo)
+				return
+			}
+			// The renewal goes on from the same point in time on the line of the new
+			// repository, so the event before it comes too. The line of the owner
+			// was read past it already.
+			requireRuns(2, 1)
+			require.ErrorContains(t, trySubscribe(ctx, granted, hooks.URL+"/granted", byRepo), "names a repository that has another name now, and coder/app is another one")
+			require.Equal(t, []string{""}, hooks.runsOf("/granted"), "the notice that the subscription ended, which names no run")
+		})
+	}
+}
+
+// postRepositoryDeleted posts GitHub's repository event for the deletion of
+// repo, a repository of coder.
+func (s *loginServer) postRepositoryDeleted(t *testing.T, delivery string, repo deliveredRepo) {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{"action": "deleted", "repository": map[string]any{
+		"id": repo.id, "full_name": repo.fullName, "owner": map[string]any{"id": coderID, "login": "coder", "type": "Organization"},
+	}})
+	require.NoError(t, err)
+	s.postAnswered(t, "repository", delivery, body, http.StatusAccepted)
 }

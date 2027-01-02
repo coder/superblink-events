@@ -13,13 +13,21 @@ FOR UPDATE OF r;
 
 -- name: RecordRepository :exec
 -- A delivery that came before the one that wrote the row changes nothing, and
--- neither does one that is known to be late (faucet.RepositorySeenLate).
+-- neither does one that is known to be late (faucet.RepositorySeenLate). A
+-- deleted repository that takes another name was restored.
 INSERT INTO faucet_repos (repo_id, owner_id, owner_login, full_name, seen_at)
 VALUES (@repo_id, @owner_id, @owner_login, @full_name, @seen_at)
 ON CONFLICT (repo_id) DO UPDATE
 SET owner_id = excluded.owner_id, owner_login = excluded.owner_login,
-    full_name = excluded.full_name, seen_at = excluded.seen_at
+    full_name = excluded.full_name, seen_at = excluded.seen_at,
+    deleted_at = CASE WHEN lower(faucet_repos.full_name) = lower(excluded.full_name) THEN faucet_repos.deleted_at END
 WHERE faucet_repos.seen_at <= excluded.seen_at AND excluded.seen_at > to_timestamp(0);
+
+-- name: RecordRepositoryDeleted :exec
+UPDATE faucet_repos SET deleted_at = COALESCE(deleted_at, @at::timestamptz) WHERE repo_id = @repo_id;
+
+-- name: DeletedRepositories :many
+SELECT repo_id FROM faucet_repos WHERE repo_id = ANY(@repo_ids::bigint[]) AND deleted_at IS NOT NULL;
 
 -- name: IsFormerOwner :one
 SELECT EXISTS (

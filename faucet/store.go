@@ -498,6 +498,15 @@ type Store interface {
 	// RepositoryIDs returns, for each of names that RepositoryByName finds,
 	// the ID of its repository. names are in lower case, as the keys are.
 	RepositoryIDs(ctx context.Context, names []string) (map[string]int64, error)
+	// RecordRepositoryDeleted records that GitHub said at at that the
+	// repository of id was deleted. It does nothing for one that the store
+	// lacks. The repository keeps its names, so they find it until another one
+	// takes them, and a RecordRepository that gives it another name takes the
+	// deletion back, because GitHub can restore a repository.
+	RecordRepositoryDeleted(ctx context.Context, id int64, at time.Time) error
+	// DeletedRepositories returns those of ids whose deletion
+	// RecordRepositoryDeleted recorded.
+	DeletedRepositories(ctx context.Context, ids []int64) ([]int64, error)
 	// SubscriptionRepos returns the repositories that UpsertSubscription
 	// recorded for key, and none when it recorded none.
 	SubscriptionRepos(ctx context.Context, key SubscriptionKeyHash) (NamedRepos, error)

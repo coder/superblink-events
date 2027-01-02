@@ -60,6 +60,12 @@ A caller names a repository, and Superblink Events finds its ID once. Access, su
 - **A `repo:` grant** keeps the ID of its repository (see [service-accounts.md](service-accounts.md#grants)). One that was set before a delivery named the repository has no ID, and covers whichever repository its name finds.
 - **A wait or a poll** looks its names up at every call.
 
+**A repository that is deleted and made again under its name is another repository**, with another ID. Superblink Events learns of the deletion only from GitHub's `repository` event, so tick **Repositories** in the GitHub webhook's events.
+
+- **With that event**, the next renewal of a subscription moves to the new repository once a delivery has named it, if the caller may read that one. A subscription by `repo` also gets the events that the new repository sent before the renewal. One with `repos` gets those after it.
+- **Without it**, a deletion looks the same as a rename that no delivery has shown yet, so the subscription stays with the old repository. It renews and gets no event. Every renewal logs `another repository has the name that the subscription was made with`. Unsubscribe and subscribe again.
+- **A `repo:` grant never moves**, because that would give access that no operator gave. Set it again. A subscription under it that would move is refused, and ends.
+
 A repository's name is the one that its latest delivery carried, whatever the event, and GitHub is not asked. A name from before a rename still finds the repository until another repository takes the name.
 
 GitHub signs the body of a delivery and no header, and the body holds no time that orders deliveries, so Superblink Events cannot tell a delivery that GitHub just sent from one that someone kept. GitHub shows each delivery's body and signature to whoever can read the hook's recent deliveries, for 3 days, so a hook admin can keep one and send it again under any delivery GUID.

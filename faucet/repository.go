@@ -116,8 +116,9 @@ var RepositorySeenLate = time.Unix(0, 0)
 // decides what an owner target and the owner part of a name mean, so it
 // changes only to the one that GitHub, asked for the ID, gives now
 // (recordOwner). A failed write is logged, and the delivery goes on: the next
-// one that names the repository writes it.
-func (s *Service) recordRepository(ctx context.Context, logger slog.Logger, deliveryID string, payload []byte) {
+// one that names the repository writes it. A deletion is GitHub's last word on
+// the ID, so a late delivery records it too.
+func (s *Service) recordRepository(ctx context.Context, logger slog.Logger, eventName, deliveryID string, payload []byte) {
 	// The lookups below can wait for seconds, in which a newer delivery can be
 	// recorded, so the time is the one at which this one arrived.
 	seenAt := s.clock.Now()
@@ -147,6 +148,11 @@ func (s *Service) recordRepository(ctx context.Context, logger slog.Logger, deli
 	case err != nil:
 		logger.Warn(ctx, "could not record the repository", slog.Error(err))
 	}
+	if eventName == "repository" && actionOf(payload) == "deleted" {
+		if err := s.store.RecordRepositoryDeleted(ctx, repo.ID, s.clock.Now()); err != nil {
+			logger.Warn(ctx, "could not record that the repository was deleted", slog.F("repo_id", repo.ID), slog.Error(err))
+		}
+	}
 }
 
 // replayed reports whether redelivery asked GitHub to send the delivery of
@@ -159,6 +165,49 @@ func (s *Service) replayed(ctx context.Context, logger slog.Logger, deliveryID s
 		return true
 	}
 	return replay
+}
+
+// heldRepos returns the repositories of bound that a renewal keeps. One that
+// GitHub deleted gives its place to the repository that has its name by now,
+// so its name is left out. Without the deletion, another repository under the
+// name says only that the one of bound has left it, which a rename does too, so
+// the renewal keeps that one. No event may come from it again, and the log says
+// so, because nothing else does.
+func (s *Service) heldRepos(ctx context.Context, logger slog.Logger, bound NamedRepos) (NamedRepos, error) {
+	if len(bound) == 0 {
+		return bound, nil
+	}
+	found, err := s.store.RepositoryIDs(ctx, bound.Names())
+	if err != nil {
+		return nil, err
+	}
+	var left []int64
+	for name, id := range bound {
+		if found[name] > 0 && found[name] != id {
+			left = append(left, id)
+		}
+	}
+	if len(left) == 0 {
+		return bound, nil
+	}
+	deleted, err := s.store.DeletedRepositories(ctx, left)
+	if err != nil {
+		return nil, err
+	}
+	held := maps.Clone(bound)
+	for name, id := range bound {
+		if found[name] == 0 || found[name] == id {
+			continue
+		}
+		logger := logger.With(slog.F("name", name), slog.F("repo_id", id), slog.F("named_repo_id", found[name]))
+		if slices.Contains(deleted, id) {
+			delete(held, name)
+			logger.Info(ctx, "the repository of the subscription was deleted, so the subscription takes the one that has its name now")
+			continue
+		}
+		logger.Warn(ctx, "another repository has the name that the subscription was made with, and the subscription keeps the one that it had; if that one was deleted, unsubscribe and subscribe again")
+	}
+	return held, nil
 }
 
 // nameRepos returns the repositories that names, in lower case, mean: the ID
@@ -229,6 +278,17 @@ func (s *Service) recordOwner(ctx context.Context, logger slog.Logger, owner Own
 	case err != nil:
 		logger.Warn(ctx, "could not record the owner", slog.Error(err))
 	}
+}
+
+// actionOf returns the action of a delivery's payload, and "" without one.
+func actionOf(payload []byte) string {
+	var body struct {
+		Action string `json:"action"`
+	}
+	if err := json.Unmarshal(payload, &body); err != nil {
+		return ""
+	}
+	return body.Action
 }
 
 // organizationOf returns the organization that a delivery's payload names,

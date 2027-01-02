@@ -31,6 +31,7 @@ type fakeRepo struct {
 	seenAt time.Time
 	// inDoubt is set once deliveries disagree about the owner.
 	inDoubt bool
+	deleted bool
 }
 
 // fakeFormerName is a full name, in lower case, that the repository id had.
@@ -88,7 +89,7 @@ func (s *fakeStore) RecordRepository(_ context.Context, repo faucet.Repository, 
 		s.formerNames = slices.DeleteFunc(s.formerNames, func(f fakeFormerName) bool { return f.id == repo.ID && f.name == name })
 		s.formerNames = append(s.formerNames, fakeFormerName{id: repo.ID, name: name, leftAt: seenAt})
 	}
-	s.repos[i] = fakeRepo{repo: repo, seenAt: seenAt, inDoubt: held.inDoubt}
+	s.repos[i] = fakeRepo{repo: repo, seenAt: seenAt, inDoubt: held.inDoubt, deleted: held.deleted && strings.EqualFold(held.repo.FullName, repo.FullName)}
 	return nil
 }
 
@@ -284,6 +285,33 @@ func (s *fakeStore) RepositoryIDs(_ context.Context, names []string) (map[string
 		}
 	}
 	return ids, nil
+}
+
+func (s *fakeStore) RecordRepositoryDeleted(_ context.Context, id int64, _ time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.repoErr != nil {
+		return s.repoErr
+	}
+	for i := range s.repos {
+		s.repos[i].deleted = s.repos[i].deleted || s.repos[i].repo.ID == id
+	}
+	return nil
+}
+
+func (s *fakeStore) DeletedRepositories(_ context.Context, ids []int64) ([]int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.repoErr != nil {
+		return nil, s.repoErr
+	}
+	var deleted []int64
+	for _, r := range s.repos {
+		if r.deleted && slices.Contains(ids, r.repo.ID) {
+			deleted = append(deleted, r.repo.ID)
+		}
+	}
+	return deleted, nil
 }
 
 func (s *fakeStore) SubscriptionRepos(_ context.Context, key faucet.SubscriptionKeyHash) (faucet.NamedRepos, error) {

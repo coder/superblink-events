@@ -69,6 +69,33 @@ func (q *Queries) DeleteUnusedSubscriptionRepos(ctx context.Context, before time
 	return result.RowsAffected()
 }
 
+const deletedRepositories = `-- name: DeletedRepositories :many
+SELECT repo_id FROM faucet_repos WHERE repo_id = ANY($1::bigint[]) AND deleted_at IS NOT NULL
+`
+
+func (q *Queries) DeletedRepositories(ctx context.Context, repoIds []int64) ([]int64, error) {
+	rows, err := q.db.QueryContext(ctx, deletedRepositories, pq.Array(repoIds))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var repo_id int64
+		if err := rows.Scan(&repo_id); err != nil {
+			return nil, err
+		}
+		items = append(items, repo_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const doubtOwner = `-- name: DoubtOwner :exec
 UPDATE faucet_repos SET quarantined_at = COALESCE(quarantined_at, $1::timestamptz) WHERE repo_id = $2
 `
@@ -365,7 +392,8 @@ INSERT INTO faucet_repos (repo_id, owner_id, owner_login, full_name, seen_at)
 VALUES ($1, $2, $3, $4, $5)
 ON CONFLICT (repo_id) DO UPDATE
 SET owner_id = excluded.owner_id, owner_login = excluded.owner_login,
-    full_name = excluded.full_name, seen_at = excluded.seen_at
+    full_name = excluded.full_name, seen_at = excluded.seen_at,
+    deleted_at = CASE WHEN lower(faucet_repos.full_name) = lower(excluded.full_name) THEN faucet_repos.deleted_at END
 WHERE faucet_repos.seen_at <= excluded.seen_at AND excluded.seen_at > to_timestamp(0)
 `
 
@@ -378,7 +406,8 @@ type RecordRepositoryParams struct {
 }
 
 // A delivery that came before the one that wrote the row changes nothing, and
-// neither does one that is known to be late (faucet.RepositorySeenLate).
+// neither does one that is known to be late (faucet.RepositorySeenLate). A
+// deleted repository that takes another name was restored.
 func (q *Queries) RecordRepository(ctx context.Context, arg RecordRepositoryParams) error {
 	_, err := q.db.ExecContext(ctx, recordRepository,
 		arg.RepoID,
@@ -387,6 +416,20 @@ func (q *Queries) RecordRepository(ctx context.Context, arg RecordRepositoryPara
 		arg.FullName,
 		arg.SeenAt,
 	)
+	return err
+}
+
+const recordRepositoryDeleted = `-- name: RecordRepositoryDeleted :exec
+UPDATE faucet_repos SET deleted_at = COALESCE(deleted_at, $1::timestamptz) WHERE repo_id = $2
+`
+
+type RecordRepositoryDeletedParams struct {
+	At     time.Time
+	RepoID int64
+}
+
+func (q *Queries) RecordRepositoryDeleted(ctx context.Context, arg RecordRepositoryDeletedParams) error {
+	_, err := q.db.ExecContext(ctx, recordRepositoryDeleted, arg.At, arg.RepoID)
 	return err
 }
 
