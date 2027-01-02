@@ -169,6 +169,11 @@ func (*cronStore) PurgeSourceSecrets(context.Context, time.Time) (int64, error) 
 func (*cronStore) DeleteExpiredSubscriptions(context.Context, time.Time) (int64, error) {
 	return 2, nil
 }
+
+func (*cronStore) DeleteUnusedSubscriptionRepos(context.Context, time.Time) (int64, error) {
+	return 0, nil
+}
+
 func (s *cronStore) purgeTimes() []time.Time {
 	s.mu.Lock()
 	defer s.mu.Unlock()

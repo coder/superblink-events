@@ -19,6 +19,9 @@ type AccessCheck struct {
 	Repo string
 	// RepoID is the ID of the repository for a pass, and 0 for a denial.
 	RepoID int64
+	// DeniedID is the ID of the repository for a denial of a lookup by ID, and
+	// 0 otherwise. A store does not keep it.
+	DeniedID int64
 	// CheckedAt is when the lookup that GitHub answered started, never when
 	// the answer came.
 	CheckedAt  time.Time
@@ -37,6 +40,8 @@ func (c AccessCheck) Validate() error {
 		return xerrors.New("an access check needs its repository, in lower case")
 	case c.RepoID < 0:
 		return xerrors.New("an access check needs the ID of its repository, or 0 for a denial")
+	case c.DeniedID < 0 || c.DeniedID > 0 && c.RepoID > 0:
+		return xerrors.New("only a denial names a repository that was denied")
 	case c.CheckedAt.IsZero() || c.LastUsedAt.IsZero():
 		return xerrors.New("an access check needs the time of its lookup and of its last use")
 	}
@@ -61,8 +66,8 @@ type AccessCheckStore interface {
 	// time unless c is a denial, which wins such a tie. The last use becomes
 	// the later of the two. A denial also turns into denials, as of c's start, the
 	// connection's checks of the repository that the stored check of c.Repo
-	// held, under its other names, which a renamed repository has, when
-	// their lookup started at or before c's.
+	// held and of c.DeniedID, under their other names, which a renamed
+	// repository has, when their lookup started at or before c's.
 	// It returns ErrUnknownConnection when there is no such connection, and
 	// fails when c is not valid.
 	StoreAccessCheck(ctx context.Context, c AccessCheck) error

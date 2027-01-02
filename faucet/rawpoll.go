@@ -82,6 +82,10 @@ func (s *Service) pollRaw(ctx context.Context, entry *rawEntry, p *eventsPollPar
 	if err != nil {
 		return nil, accessError(err)
 	}
+	repos, err := s.nameRepos(ctx, req.args.repoNames(), nil)
+	if err != nil {
+		return nil, readError(storeError(ctx, logger, err))
+	}
 	release, err := s.startPoll(ctx, logger, principal)
 	if err != nil {
 		return nil, err
@@ -105,7 +109,7 @@ func (s *Service) pollRaw(ctx context.Context, entry *rawEntry, p *eventsPollPar
 		Actions:   req.args.Actions,
 		Fields:    req.args.Fields,
 		Target:    target,
-		RepoNames: req.args.Repos,
+		Repos:     repos,
 		ExpiresAt: now.Add(rawLeaseTTL),
 	}
 	if _, err := rand.Read(lease.ID[:]); err != nil {

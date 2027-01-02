@@ -271,12 +271,9 @@ func TestDeliverDueEndsEveryRawDeliveryItCannotSendWithAReason(t *testing.T) {
 		}},
 		// The event is outside what the subscription is granted, so it was
 		// never the subscriber's to lose.
-		"the name now means another repository": {faucet.GiveUpRepoMismatch, 1, func(d *deliverHarness, ep hookEndpoint) (faucet.DeliverResult, string) {
+		"the subscription's target is another repository": {faucet.GiveUpRepoMismatch, 1, func(d *deliverHarness, _ hookEndpoint) (faucet.DeliverResult, string) {
 			waiting(d)
-			d.authz.mu.Lock()
-			d.authz.repos[testRepo] = deniedRepoID
-			d.authz.mu.Unlock()
-			d.subscribeRaw("github.push", ep)
+			d.store.retarget(d.rows()[0].KeyHash.ID(), faucet.RepoTarget(deniedRepoID))
 			return d.deliverDue(), ""
 		}},
 	} {

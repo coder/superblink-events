@@ -167,6 +167,11 @@ func (g grantChecks) RepoIDFresh(ctx context.Context, p faucet.Principal, repo s
 	return g.RepoID(ctx, p, repo)
 }
 
+func (g grantChecks) RepoByIDFresh(ctx context.Context, p faucet.Principal, _ int64, repo string) error {
+	_, err := g.RepoID(ctx, p, repo)
+	return err
+}
+
 type testServer struct {
 	*httptest.Server
 	store  *stubStore

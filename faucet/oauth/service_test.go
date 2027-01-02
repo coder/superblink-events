@@ -55,6 +55,15 @@ func (r fakeRepos) RepositoryByName(_ context.Context, fullName string) (faucet.
 	return faucet.Repository{}, faucet.ErrUnknownRepository
 }
 
+func (r fakeRepos) RepositoryByID(_ context.Context, id int64) (faucet.Repository, error) {
+	for _, repo := range r.repos {
+		if repo.ID == id {
+			return repo, nil
+		}
+	}
+	return faucet.Repository{}, faucet.ErrUnknownRepository
+}
+
 func (r fakeRepos) OwnerByLogin(_ context.Context, login string) (faucet.Owner, error) {
 	o, ok := r.owners[strings.ToLower(login)]
 	if !ok {
@@ -120,6 +129,51 @@ func TestAServiceReadsTheRepositoriesItsGrantsName(t *testing.T) {
 		require.Error(t, err)
 		require.NotErrorIs(t, err, faucet.ErrNoAccess, "a malformed name is the caller's mistake")
 	}
+}
+
+// A subscription asks for its repository by ID. A grant covers it by the
+// repository's ID, by its owner's account, or while it names no ID by a name
+// that finds the repository.
+func TestAServiceReadsARepositoryByIDUnderItsGrants(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, tc := range []struct {
+		grant   string
+		covered []int64
+	}{
+		{"repo:coder/was-faucet#42", []int64{42}},
+		{"repo:coder/coder#42", []int64{42}},
+		{"repo:coder/coder", []int64{43}},
+		{"repo:coder/unseen", nil},
+		{"org:was-coder#7", []int64{42, 43, 44}},
+		{"all", []int64{42, 43, 44, 45}},
+	} {
+		store, access, p := newServiceAccessWith(t, "repo:octo/none")
+		store.mu.Lock()
+		store.clients[0].Grants = []string{tc.grant}
+		store.mu.Unlock()
+		for id := int64(42); id <= 46; id++ {
+			err := access.RepoByIDFresh(ctx, p, id, "coder/whatever")
+			if slices.Contains(tc.covered, id) {
+				require.NoError(t, err, "%s covers %d", tc.grant, id)
+				continue
+			}
+			require.ErrorIs(t, err, faucet.ErrNoAccess, "%s does not cover %d", tc.grant, id)
+		}
+		require.ErrorIs(t, access.RepoByID(ctx, p, 42, "coder/faucet"), faucet.ErrNoAccess, "the cached check uses the grants of the principal")
+	}
+
+	// The name of a bound grant finds another repository by now.
+	store, access, p := newServiceAccessWith(t, "repo:octo/none")
+	store.mu.Lock()
+	store.clients[0].Grants = []string{"repo:coder/coder#42"}
+	store.mu.Unlock()
+	_, err := access.RepoIDFresh(ctx, p, "coder/coder")
+	require.ErrorIs(t, err, faucet.ErrNoAccess)
+	require.ErrorContains(t, err, "the grant repo:coder/coder names a repository that has another name now")
+	id, err := access.RepoIDFresh(ctx, p, "coder/faucet")
+	require.NoError(t, err, "the grant covers its repository under the name that it has now")
+	require.Equal(t, int64(42), id)
 }
 
 func TestOnlyAServiceIsCheckedByGrants(t *testing.T) {

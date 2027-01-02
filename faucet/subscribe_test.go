@@ -1259,6 +1259,10 @@ func (k perKind) RepoIDFresh(ctx context.Context, p faucet.Principal, repo strin
 	return k.token.RepoIDFresh(ctx, p, repo)
 }
 
+func (k perKind) RepoByIDFresh(ctx context.Context, p faucet.Principal, id int64, repo string) error {
+	return k.token.RepoByIDFresh(ctx, p, id, repo)
+}
+
 func TestSubscribeRenewalChecksAccessAgainBehindAnAuthorizerPerKind(t *testing.T) {
 	t.Parallel()
 

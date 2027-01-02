@@ -234,8 +234,8 @@ func (s *Service) subscribeMethod(ctx context.Context, _ *mcp.ServerSession, p *
 		name:      req.entry.name,
 		types:     req.entry.types(req.arguments.Actions),
 		arguments: canonicalArguments(req.arguments.eventArguments, membership),
-		authorize: func() (Target, error) {
-			return s.authorizeFreshTarget(ctx, logger, principal, "subscribe", req.arguments.targetArguments)
+		authorize: func(key SubscriptionKeyHash) (Target, NamedRepos, error) {
+			return s.authorizeSubscription(ctx, logger, principal, key, req.arguments.targetArguments)
 		},
 	}, req.terms)
 }
@@ -247,14 +247,15 @@ type subscribedEvents struct {
 	types []string
 	// arguments are in their one spelling.
 	arguments json.RawMessage
-	// authorize returns the target when the caller may read it now.
-	authorize func() (Target, error)
+	// authorize returns the target when the caller may read it now, and the
+	// repositories that the arguments of the subscription of key name.
+	authorize func(key SubscriptionKeyHash) (Target, NamedRepos, error)
 }
 
 // subscribe makes or renews the subscription of principal to ev.
 func (s *Service) subscribe(ctx context.Context, logger slog.Logger, wh *webhookState, principal Principal, ev subscribedEvents, req subscribeTerms) (*eventsSubscribeResult, error) {
 	key := NewSubscriptionKeyHash(principal.Login, req.callbackURL, ev.name, ev.arguments)
-	target, err := ev.authorize()
+	target, repos, err := ev.authorize(key)
 	if err != nil {
 		if xerrors.Is(err, ErrNoAccess) {
 			s.endRevokedSubscription(ctx, logger, wh, principal, key)
@@ -287,6 +288,7 @@ func (s *Service) subscribe(ctx context.Context, logger slog.Logger, wh *webhook
 		EventTypes:  ev.types,
 		Arguments:   ev.arguments,
 		Target:      target,
+		Repos:       repos,
 		SecretEnc:   sealed,
 		Cursor:      start.After,
 		Position:    start.Position,

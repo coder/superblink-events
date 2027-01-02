@@ -1,6 +1,8 @@
 package faucet
 
 import (
+	"maps"
+	"slices"
 	"strings"
 
 	"golang.org/x/xerrors"
@@ -123,6 +125,29 @@ func (t Target) Covers(repoID, ownerID int64) bool {
 		return false
 	}
 }
+
+// NamedRepos are the repositories that a caller named. Each full name, in lower
+// case, maps to the ID of the repository that it means, or to 0 while no
+// delivery has named one so. The ID decides which events match, so a rename
+// changes nothing. A name without an ID matches the name that an event carried.
+type NamedRepos map[string]int64
+
+// Match reports whether an event of the repository repoID, which carried
+// repoName, is one of a repository of n. An empty n limits nothing.
+func (n NamedRepos) Match(repoID int64, repoName string) bool {
+	if len(n) == 0 {
+		return true
+	}
+	for name, id := range n {
+		if id > 0 && id == repoID || id == 0 && name == strings.ToLower(repoName) {
+			return true
+		}
+	}
+	return false
+}
+
+// Names returns the names of n in order.
+func (n NamedRepos) Names() []string { return slices.Sorted(maps.Keys(n)) }
 
 // targetArguments are the arguments that name what a read covers: exactly
 // one of repo, owner and all. repos narrows an owner or all target to the

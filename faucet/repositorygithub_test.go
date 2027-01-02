@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -22,15 +21,13 @@ import (
 // The IDs of the answers that testdata/githubapi holds, which api.github.com
 // gave to requests with no token on 2026-11-23.
 const (
-	coderOrgID   int64 = 95932066   // user_95932066.json: the organization coder
-	thomasID     int64 = 2198487    // user_2198487.json: the user ThomasK33
-	publicRepoID int64 = 1456631239 // repositories_public.json: coder/superblink-events
-	acmeID       int64 = 4242
+	coderOrgID int64 = 95932066 // user_95932066.json: the organization coder
+	thomasID   int64 = 2198487  // user_2198487.json: the user ThomasK33
 )
 
 // namesStub is the part of GitHub's REST API that faucet asks, with no
-// token, for the login of an account and the names of a repository. A path
-// that it was not given answers as GitHub answers for a private repository.
+// token, for the login of an account. A path that it was not given answers as
+// GitHub answers for an account that does not exist.
 type namesStub struct {
 	url    string
 	client *http.Client
@@ -56,8 +53,7 @@ type githubAnswer struct {
 func newNamesStub(t *testing.T) *namesStub {
 	t.Helper()
 	g := &namesStub{arrived: make(chan struct{}, 16), answers: map[string]githubAnswer{}, asked: map[string]int{}}
-	notFound := recorded(t, "repositories_private_404.json")
-	notFound.status = http.StatusNotFound
+	notFound := githubAnswer{status: http.StatusNotFound, body: []byte(`{"message":"Not Found"}`)}
 	released := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
@@ -116,8 +112,6 @@ func askingGitHub(g *namesStub) func(*faucet.Deps) {
 
 func userPath(id int64) string { return fmt.Sprintf("/user/%d", id) }
 
-func repoPath(id int64) string { return fmt.Sprintf("/repositories/%d", id) }
-
 // recorded is an answer that api.github.com gave.
 func recorded(t *testing.T, name string) githubAnswer {
 	t.Helper()
@@ -132,18 +126,6 @@ func githubUser(t *testing.T, id int64, login string) githubAnswer {
 	t.Helper()
 	return edited(t, recorded(t, "user_2198487.json"), func(doc map[string]any) {
 		doc["id"], doc["login"] = id, login
-	})
-}
-
-// githubRepository is the recorded answer for the public repository
-// coder/superblink-events, given other names.
-func githubRepository(t *testing.T, id, ownerID int64, fullName string) githubAnswer {
-	t.Helper()
-	owner, name, _ := strings.Cut(fullName, "/")
-	return edited(t, recorded(t, "repositories_public.json"), func(doc map[string]any) {
-		doc["id"], doc["name"], doc["full_name"] = id, name, fullName
-		o := doc["owner"].(map[string]any)
-		o["id"], o["login"] = ownerID, owner
 	})
 }
 
@@ -206,18 +188,11 @@ func requireNoOwner(t *testing.T, store *fakeStore, login string) {
 	require.ErrorIs(t, err, faucet.ErrUnknownOwner, login)
 }
 
-// lifecycleBodyOf is lifecycleBody for the repository id.
-func lifecycleBodyOf(id int64, action, fullName string, ownerID int64, changes string) []byte {
-	owner, name, _ := strings.Cut(fullName, "/")
-	return fmt.Appendf(nil, `{"action":%q,"changes":%s,"repository":{"id":%d,"name":%q,"full_name":%q,"owner":{"id":%d,"login":%q}}}`,
-		action, changes, id, name, fullName, ownerID, owner)
-}
-
 // GitHub signs a delivery's body and nothing else, so whoever kept a body can
 // send it again under a new delivery GUID after the account that it names was
-// renamed. The replay must not give the account its former login back, so
-// that a grant of a repository under that login stays without access. When
-// GitHub has no such account, limits faucet's rate or answers nothing, faucet
+// renamed. The replay must not give the account its former login back, because
+// an owner target and the owner part of a name mean the account that holds the
+// login. When GitHub has no such account, limits faucet's rate or answers nothing, faucet
 // cannot tell the replay from a rename, so the account holds neither login.
 func TestAReplayedDeliveryGivesAnAccountNoFormerLoginBack(t *testing.T) {
 	t.Parallel()
@@ -248,16 +223,18 @@ func TestAReplayedDeliveryGivesAnAccountNoFormerLoginBack(t *testing.T) {
 			} else {
 				requireAcknowledged(t, handler, "push", "d-3", kept)
 			}
-			requireUnbound(t, store, "coder-legacy/tap")
 			requireNoOwner(t, store, "coder-legacy")
 			require.Equal(t, 2, github.askedFor(userPath(coderOrgID)), "Superblink Events asks GitHub before it moves a login")
 			if name != "GitHubNamesTheCurrentLogin" {
 				requireNoOwner(t, store, "coder")
 				requireUnbound(t, store, "coder/tap")
+				requireUnbound(t, store, "coder-legacy/tap")
 				return
 			}
 			requireOwner(t, store, "coder", coderOrgID)
-			requireBoundTo(t, store, "coder/tap", faucet.Repository{ID: 70, OwnerID: coderOrgID, OwnerLogin: "coder", FullName: "coder/tap"})
+			for _, name := range []string{"coder/tap", "coder-legacy/tap"} {
+				requireBoundTo(t, store, name, faucet.Repository{ID: 70, OwnerID: coderOrgID, OwnerLogin: "coder", FullName: "coder/tap"})
+			}
 		})
 	}
 }
@@ -332,88 +309,7 @@ func TestALoginMovesToAnotherAccountOnlyWhenGitHubGivesItThere(t *testing.T) {
 	requireOwner(t, store, "ThomasK33", thomasID)
 	requireBoundTo(t, store, "ThomasK33/faucet", faucet.Repository{ID: 81, OwnerID: thomasID, OwnerLogin: "ThomasK33", FullName: "ThomasK33/faucet"})
 	requireOwner(t, store, "tk-former", formerID)
-	requireUnbound(t, store, "ThomasK33/dotfiles")
-}
-
-// A rename that never reached faucet leaves it with the name from before,
-// and the transfer after it quarantines the repository. Whoever kept the body
-// of the missed rename can send it again under a new GUID, fresh, and its
-// from is the name that faucet holds. It must not lift the quarantine, or a
-// grant of the name that it gives would read a repository that moved away.
-// Only GitHub's answer for the repository's ID lifts it, and GitHub gives
-// none for a private repository to a client with no token.
-func TestAMissedRenameSentAgainLiftsNoQuarantine(t *testing.T) {
-	t.Parallel()
-	t.Run("Private", func(t *testing.T) {
-		t.Parallel()
-		github := newNamesStub(t)
-		store, clock, handler := newRepositoryHarness(t, askingGitHub(github))
-		requireAcknowledged(t, handler, "push", "d-1", pushNaming(5, 9, "coder/r"))
-		requireAcknowledged(t, handler, "repository", "d-2", lifecycleBody("transferred", "acme/s", 10, transferredFromOrg("coder")))
-		clock.Advance(time.Minute)
-		requireAcknowledged(t, handler, "repository", "d-3", lifecycleBody("renamed", "coder/s", 9, renamedFromName("r")))
-		for _, name := range []string{"coder/r", "coder/s", "acme/s"} {
-			requireUnbound(t, store, name)
-		}
-		require.Equal(t, 2, github.askedFor(repoPath(5)), "Superblink Events asks GitHub about each rename and transfer")
-	})
-	t.Run("Public", func(t *testing.T) {
-		t.Parallel()
-		github := newNamesStub(t)
-		store, clock, handler := newRepositoryHarness(t, askingGitHub(github))
-		github.answer(repoPath(publicRepoID), rateLimited())
-		requireAcknowledged(t, handler, "push", "d-1", pushNaming(publicRepoID, coderOrgID, "coder/faucet"))
-		requireAcknowledged(t, handler, "repository", "d-2", lifecycleBodyOf(publicRepoID, "transferred", "acme/superblink-events", acmeID, transferredFromOrg("coder")))
-		clock.Advance(time.Minute)
-		requireAcknowledged(t, handler, "repository", "d-3", lifecycleBodyOf(publicRepoID, "renamed", "coder/superblink-events", coderOrgID, renamedFromName("faucet")))
-		for _, name := range []string{"coder/faucet", "coder/superblink-events", "acme/superblink-events"} {
-			requireUnbound(t, store, name)
-		}
-
-		github.answer(repoPath(publicRepoID), recorded(t, "repositories_public.json"))
-		clock.Advance(time.Minute)
-		requireAcknowledged(t, handler, "repository", "d-4", lifecycleBodyOf(publicRepoID, "transferred", "coder/superblink-events", coderOrgID, transferredFromOrg("acme")))
-		requireBoundTo(t, store, "coder/superblink-events", faucet.Repository{ID: publicRepoID, OwnerID: coderOrgID, OwnerLogin: "coder", FullName: "coder/superblink-events"})
-		requireUnbound(t, store, "coder/faucet")
-		requireUnbound(t, store, "acme/superblink-events")
-	})
-}
-
-// A transfer whose body faucet never judged, such as one signed before faucet
-// kept the bodies it judged, can come again after the repository came back to
-// the name that the transfer moved it from. GitHub then names the repository
-// by that name, which an answer that lags the transfer gives too, so faucet
-// binds neither name and keeps the body judged: the transfer gives the
-// repository no name back.
-func TestAKeptTransferGivesAPublicRepositoryNoNameBack(t *testing.T) {
-	t.Parallel()
-	github := newNamesStub(t)
-	store, clock, handler := newRepositoryHarness(t, askingGitHub(github))
-	atCoder := faucet.Repository{ID: publicRepoID, OwnerID: coderOrgID, OwnerLogin: "coder", FullName: "coder/superblink-events"}
-	atAcme := faucet.Repository{ID: publicRepoID, OwnerID: acmeID, OwnerLogin: "acme", FullName: "acme/superblink-events"}
-	requireAcknowledged(t, handler, "push", "d-1", pushNaming(publicRepoID, coderOrgID, "coder/superblink-events"))
-
-	away := lifecycleBodyOf(publicRepoID, "transferred", "acme/superblink-events", acmeID, transferredFromOrg("coder"))
-	github.answer(repoPath(publicRepoID), githubRepository(t, publicRepoID, acmeID, "acme/superblink-events"))
-	requireAcknowledged(t, handler, "repository", "d-2", away)
-	requireBoundTo(t, store, "acme/superblink-events", atAcme)
-
-	github.answer(repoPath(publicRepoID), recorded(t, "repositories_public.json"))
-	clock.Advance(time.Minute)
-	requireAcknowledged(t, handler, "repository", "d-3", lifecycleBodyOf(publicRepoID, "transferred", "coder/superblink-events", coderOrgID, transferredFromOrg("acme")))
-	requireBoundTo(t, store, "coder/superblink-events", atCoder)
-
-	neverJudged := fmt.Appendf(nil, `{"action":"transferred","changes":%s,"repository":{"id":%d,"name":"superblink-events","full_name":"acme/superblink-events","owner":{"id":%d,"login":"acme"}},"sender":{"login":"someone"}}`,
-		transferredFromOrg("coder"), publicRepoID, acmeID)
-	clock.Advance(time.Minute)
-	requireAcknowledged(t, handler, "repository", "replay-0", away)
-	requireBoundTo(t, store, "coder/superblink-events", atCoder)
-	requireUnbound(t, store, "acme/superblink-events")
-
-	clock.Advance(time.Minute)
-	requireAcknowledged(t, handler, "repository", "replay-1", neverJudged)
-	requireUnbound(t, store, "acme/superblink-events")
-	requireUnbound(t, store, "coder/superblink-events")
+	requireBoundTo(t, store, "ThomasK33/dotfiles", faucet.Repository{ID: 80, OwnerID: formerID, OwnerLogin: "tk-former", FullName: "tk-former/dotfiles"})
 }
 
 // While an account holds no login because GitHub did not confirm one, every
@@ -436,8 +332,9 @@ func TestAQuarantinedAccountHealsOnTheNextDeliveryAfterGitHubAnswers(t *testing.
 			clock.Advance(time.Minute)
 			requireAcknowledged(t, handler, "push", "d-3", pushNaming(70, coderOrgID, login+"/tap"))
 			requireOwner(t, store, "coder", coderOrgID)
-			requireBoundTo(t, store, "coder/tap", faucet.Repository{ID: 70, OwnerID: coderOrgID, OwnerLogin: "coder", FullName: "coder/tap"})
-			requireUnbound(t, store, "coder-legacy/tap")
+			for _, name := range []string{"coder/tap", "coder-legacy/tap"} {
+				requireBoundTo(t, store, name, faucet.Repository{ID: 70, OwnerID: coderOrgID, OwnerLogin: "coder", FullName: "coder/tap"})
+			}
 		})
 	}
 }
@@ -447,48 +344,4 @@ func serveAsync(handler http.Handler, event, delivery string, body []byte) <-cha
 	served := make(chan *httptest.ResponseRecorder, 1)
 	go func() { served <- serveWebhook(handler, newRequest(http.MethodPost, body, event, delivery)) }()
 	return served
-}
-
-// Two deliveries that rename or transfer one repository can ask GitHub at
-// once, and the one that asked first can get the older names. faucet writes
-// GitHub's answers for one repository in the order in which it asked, so an
-// older answer never replaces a newer one.
-func TestAnOlderAnswerFromGitHubNeverReplacesANewerOne(t *testing.T) {
-	t.Parallel()
-	github := newNamesStub(t)
-	store, _, handler := newRepositoryHarness(t, askingGitHub(github))
-	requireAcknowledged(t, handler, "push", "d-1", pushNaming(publicRepoID, coderOrgID, "coder/superblink-events"))
-
-	release := make(chan struct{})
-	before := recorded(t, "repositories_public.json")
-	before.release = release
-	github.answer(repoPath(publicRepoID), before)
-	kept := serveAsync(handler, "repository", "d-2", lifecycleBodyOf(publicRepoID, "renamed", "coder/superblink-events", coderOrgID, renamedFromName("faucet")))
-	select {
-	case <-github.arrived:
-	case <-time.After(10 * time.Second):
-		t.Fatal("Superblink Events did not ask GitHub")
-	}
-
-	github.answer(repoPath(publicRepoID), githubRepository(t, publicRepoID, acmeID, "acme/superblink-events"))
-	transfer := serveAsync(handler, "repository", "d-3", lifecycleBodyOf(publicRepoID, "transferred", "acme/superblink-events", acmeID, transferredFromOrg("coder")))
-	var transferred *httptest.ResponseRecorder
-	select {
-	case transferred = <-transfer:
-	case <-time.After(300 * time.Millisecond):
-	}
-	close(release)
-	for _, served := range []<-chan *httptest.ResponseRecorder{kept, transfer} {
-		if served == transfer && transferred != nil {
-			continue
-		}
-		select {
-		case rec := <-served:
-			require.Less(t, rec.Code, 300, rec.Body.String())
-		case <-time.After(10 * time.Second):
-			t.Fatal("a delivery did not end")
-		}
-	}
-	requireBoundTo(t, store, "acme/superblink-events", faucet.Repository{ID: publicRepoID, OwnerID: acmeID, OwnerLogin: "acme", FullName: "acme/superblink-events"})
-	requireUnbound(t, store, "coder/superblink-events")
 }

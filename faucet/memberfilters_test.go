@@ -3,6 +3,7 @@ package faucet_test
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -161,64 +162,69 @@ type renameDuringVerification struct {
 
 func (v renameDuringVerification) VerifyCallback(ctx context.Context, _ faucet.CallbackRequest) error {
 	repo := faucet.Repository{ID: repoID, OwnerID: 7, OwnerLogin: "octo", FullName: "octo/renamed"}
-	_, err := v.store.RenameRepository(ctx, faucet.RepositoryRename{Repo: repo, From: testRepo}, time.Now(),
-		faucet.Lookup[faucet.Repository]{Ask: func() (faucet.Repository, error) { return repo, nil }})
-	if err != nil || !v.reuseName {
+	if err := v.store.RecordRepository(ctx, repo, time.Now()); err != nil || !v.reuseName {
 		return err
 	}
 	repo.ID, repo.FullName = otherRepoID, testRepo
 	return v.store.RecordRepository(ctx, repo, time.Now())
 }
 
-func TestMembershipRevocationDropsThePendingRetry(t *testing.T) {
+// A subscription keeps its repository when the repository is renamed and
+// another one takes its name, also when that happens between the access check
+// and the write, which checks the grants again.
+func TestAMembershipSubscriptionFollowsItsRepositoryThroughARename(t *testing.T) {
 	t.Parallel()
-	for _, change := range []string{"grant removed", "repo renamed", "name reused"} {
-		t.Run(change, func(t *testing.T) {
+	for name, reuse := range map[string]bool{"renamed": false, "renamed and the name reused": true} {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			ctx, db := t.Context(), postgresDB(t)
 			store, configure := memberService(t, db)
+			_, err := db.ExecContext(ctx, `UPDATE faucet_service_clients SET grants = ARRAY[$1::text,'members:7'] WHERE client_id = 'ci'`, fmt.Sprintf("repo:%s#%d", testRepo, repoID))
+			require.NoError(t, err)
 			d := newDeliverHarness(t, configure)
 			d.ledgerSkip = true
 			ep := d.endpoint("/members", "sender_member_of", []string{"coder"})
 			params := &rawParams{Name: "pr.activity", Arguments: raw(ep.args), Delivery: deliveryTo(d.rcv.url(ep.path), ep.secret)}
 			sub := d.subscribe(params)
-			checked, err := store.MemberSyncTime(ctx)
-			require.NoError(t, err)
-			require.NoError(t, store.SaveMembers(ctx, 7, checked, []int64{11}))
-			_, _, err = store.InsertEvent(ctx, faucet.Event{Source: "github", DeliveryID: "pending", Type: "pr.closed",
-				RepoID: repoID, OwnerID: 7, RepoName: testRepo, Data: raw(map[string]int{"sender_id": 11})})
-			require.NoError(t, err)
-			d.rcv.answer(ep.path, always(http.StatusServiceUnavailable))
-			require.Equal(t, 1, d.deliverDue().Retried)
-			d.rcv.answer(ep.path, always(http.StatusOK))
-
-			if change == "grant removed" {
-				_, err := db.ExecContext(ctx, `UPDATE faucet_service_clients SET grants = ARRAY[$1::text] WHERE client_id = 'ci'`, "repo:"+testRepo)
-				require.NoError(t, err)
-			} else {
-				// Another instance must verify the callback again. Rename the
-				// repository after the initial access check but before the write.
-				renew := newWebhookHarness(t, configure, func(deps *faucet.Deps) {
-					deps.Clock = d.clock
-					deps.Webhook.AllowInsecureLoopback = true
-					deps.Webhook.Callbacks = renameDuringVerification{store: store, reuseName: change == "name reused"}
-				})
-				params.Delivery = deliveryTo(d.rcv.url(ep.path), newSecret(t, 32))
-				denied := renew.subscribeError(params)
-				require.EqualValues(t, codeForbidden, denied.Code)
-				require.Equal(t, faucet.ErrMembershipAccess.Error(), denied.Message)
-			}
-			_, claimed, err := store.ClaimDelivery(ctx, d.clock.Now().Add(time.Minute), time.Minute, nil)
-			require.NoError(t, err)
-			require.False(t, claimed, "the retry was still queued after revocation")
-			remaining, err := store.DeleteSubscriptionsOf(ctx, "svc:ci")
-			require.NoError(t, err)
-			require.Zero(t, remaining)
-			if change != "grant removed" {
-				notices := d.rcv.envelopesOf(ep.path, "terminated")
-				require.Len(t, notices, 1)
-				d.requireEnvelope(notices[0], "terminated", ep.secret, sub.ID)
-			}
+			renew := newWebhookHarness(t, configure, func(deps *faucet.Deps) {
+				deps.Clock = d.clock
+				deps.Webhook.AllowInsecureLoopback = true
+				deps.Webhook.Callbacks = renameDuringVerification{store: store, reuseName: reuse}
+			})
+			params.Delivery = deliveryTo(d.rcv.url(ep.path), newSecret(t, 32))
+			require.Equal(t, sub.ID, renew.subscribe(params).ID)
+			var target int64
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT repo_id FROM faucet_subscriptions`).Scan(&target))
+			require.EqualValues(t, repoID, target)
+			require.Empty(t, d.rcv.envelopesOf(ep.path, "terminated"))
 		})
 	}
+}
+
+func TestMembershipRevocationDropsThePendingRetry(t *testing.T) {
+	t.Parallel()
+	ctx, db := t.Context(), postgresDB(t)
+	store, configure := memberService(t, db)
+	d := newDeliverHarness(t, configure)
+	d.ledgerSkip = true
+	ep := d.endpoint("/members", "sender_member_of", []string{"coder"})
+	d.subscribe(&rawParams{Name: "pr.activity", Arguments: raw(ep.args), Delivery: deliveryTo(d.rcv.url(ep.path), ep.secret)})
+	checked, err := store.MemberSyncTime(ctx)
+	require.NoError(t, err)
+	require.NoError(t, store.SaveMembers(ctx, 7, checked, []int64{11}))
+	_, _, err = store.InsertEvent(ctx, faucet.Event{Source: "github", DeliveryID: "pending", Type: "pr.closed",
+		RepoID: repoID, OwnerID: 7, RepoName: testRepo, Data: raw(map[string]int{"sender_id": 11})})
+	require.NoError(t, err)
+	d.rcv.answer(ep.path, always(http.StatusServiceUnavailable))
+	require.Equal(t, 1, d.deliverDue().Retried)
+	d.rcv.answer(ep.path, always(http.StatusOK))
+
+	_, err = db.ExecContext(ctx, `UPDATE faucet_service_clients SET grants = ARRAY[$1::text] WHERE client_id = 'ci'`, "repo:"+testRepo)
+	require.NoError(t, err)
+	_, claimed, err := store.ClaimDelivery(ctx, d.clock.Now().Add(time.Minute), time.Minute, nil)
+	require.NoError(t, err)
+	require.False(t, claimed, "the retry was still queued after revocation")
+	remaining, err := store.DeleteSubscriptionsOf(ctx, "svc:ci")
+	require.NoError(t, err)
+	require.Zero(t, remaining)
 }

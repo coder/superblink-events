@@ -185,7 +185,10 @@ func (e sourceEndpoint) subscribeMethod(ctx context.Context, _ *mcp.ServerSessio
 	}
 	return e.svc.subscribe(ctx, logger, wh, principal, subscribedEvents{
 		name: e.name, types: []string{e.name}, arguments: sourceArgumentsOf(principal),
-		authorize: func() (Target, error) { return e.authorize(ctx, logger, principal, "subscribe") },
+		authorize: func(SubscriptionKeyHash) (Target, NamedRepos, error) {
+			target, err := e.authorize(ctx, logger, principal, "subscribe")
+			return target, nil, err
+		},
 	}, terms)
 }
 

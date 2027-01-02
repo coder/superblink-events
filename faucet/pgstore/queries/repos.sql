@@ -1,61 +1,107 @@
--- name: RecordRepository :exec
-INSERT INTO faucet_repos (repo_id, owner_id, owner_login, full_name, seen_at)
-VALUES (@repo_id, @owner_id, @owner_login, @full_name, @seen_at)
-ON CONFLICT (repo_id) DO NOTHING;
+-- name: GetRepository :one
+SELECT repo_id, owner_id, owner_login, full_name, seen_at, (quarantined_at IS NOT NULL)::boolean AS owner_in_doubt
+FROM faucet_repos
+WHERE repo_id = @repo_id;
 
--- name: RecordRepositoryRename :execrows
--- A body that the store judged before writes nothing.
-INSERT INTO faucet_repo_renames (body_sha256, repo_id, seen_at)
-VALUES (@body_sha256, @repo_id, @seen_at)
-ON CONFLICT (body_sha256) DO NOTHING;
-
--- name: LockName :exec
--- Holds a lock of the account or the repository that key names until the
--- transaction ends, so that GitHub's answers for one are written in the order
--- in which they were asked.
-SELECT pg_advisory_xact_lock(hashtextextended(@key::text, 0));
-
--- name: LockRepositoryHolding :one
--- holds_from says whether the row's full name is @from_full_name, as the row
--- holds it or under the login that the row's owner holds now. GitHub writes
--- the name from under the owner's login now, which the row lacks when the
--- owner was renamed after the row was first seen.
-SELECT (lower(r.full_name) = lower(@from_full_name::text) OR EXISTS (
-     SELECT 1 FROM faucet_owners o
-     WHERE o.owner_id = r.owner_id
-       AND lower(o.login || '/' || split_part(r.full_name, '/', 2)) = lower(@from_full_name::text)
-   ))::boolean AS holds_from,
-   (r.quarantined_at IS NOT NULL)::boolean AS quarantined
+-- name: LockRepository :one
+-- current_name is the name under the login that the owner holds now.
+SELECT r.owner_id, r.seen_at, (r.quarantined_at IS NOT NULL)::boolean AS owner_in_doubt, r.full_name, COALESCE(o.login || '/' || split_part(r.full_name, '/', 2), r.full_name)::text AS current_name
 FROM faucet_repos r
+LEFT JOIN faucet_owners o ON o.owner_id = r.owner_id
 WHERE r.repo_id = @repo_id
 FOR UPDATE OF r;
 
--- name: RenameRepository :exec
+-- name: RecordRepository :exec
+-- A delivery that came before the one that wrote the row changes nothing.
 INSERT INTO faucet_repos (repo_id, owner_id, owner_login, full_name, seen_at)
 VALUES (@repo_id, @owner_id, @owner_login, @full_name, @seen_at)
 ON CONFLICT (repo_id) DO UPDATE
 SET owner_id = excluded.owner_id, owner_login = excluded.owner_login,
-    full_name = excluded.full_name, seen_at = excluded.seen_at,
-    quarantined_at = NULL;
+    full_name = excluded.full_name, seen_at = excluded.seen_at
+WHERE faucet_repos.seen_at <= excluded.seen_at;
 
--- name: QuarantineRepository :exec
-UPDATE faucet_repos
-SET quarantined_at = COALESCE(quarantined_at, @seen_at)
-WHERE repo_id = @repo_id;
+-- name: IsFormerOwner :one
+SELECT EXISTS (
+  SELECT 1 FROM faucet_repo_former_owners WHERE repo_id = @repo_id AND owner_id = @owner_id
+)::boolean AS former;
 
--- name: GetRepositoryByName :one
--- The owner part of the name is the login of the account that holds it now,
--- and the name part is the one that the row was first seen or renamed under.
--- A quarantined row resolves no name, so the caller refuses it rather than
--- take an older row that held the name.
-SELECT r.repo_id, r.owner_id, o.login AS owner_login, (o.login || '/' || split_part(r.full_name, '/', 2))::text AS full_name,
-       (r.quarantined_at IS NOT NULL)::boolean AS quarantined
-FROM faucet_owners o
-JOIN faucet_repos r ON r.owner_id = o.owner_id
-WHERE lower(o.login) = lower(@owner_login::text) AND o.quarantined_at IS NULL
-  AND lower(split_part(r.full_name, '/', 2)) = lower(@name::text)
-ORDER BY r.seen_at DESC, r.repo_id DESC
-LIMIT 1;
+-- name: RecordFormerOwner :exec
+INSERT INTO faucet_repo_former_owners (repo_id, owner_id, left_at)
+VALUES (@repo_id, @owner_id, @left_at)
+ON CONFLICT (repo_id, owner_id) DO UPDATE SET left_at = excluded.left_at;
+
+-- name: DoubtOwner :exec
+UPDATE faucet_repos SET quarantined_at = COALESCE(quarantined_at, @at::timestamptz) WHERE repo_id = @repo_id;
+
+-- name: RecordFormerNames :exec
+-- Records each of names, in any case, but the one that the repository takes.
+INSERT INTO faucet_repo_former_names (repo_id, full_name, left_at)
+SELECT DISTINCT @repo_id::bigint, lower(n.name), @left_at::timestamptz
+FROM unnest(@names::text[]) AS n(name)
+WHERE lower(n.name) <> lower(@taken::text)
+ON CONFLICT (repo_id, full_name) DO UPDATE SET left_at = excluded.left_at;
+
+-- name: GetRepositoriesByName :many
+-- For each name, in lower case, the repository that holds it now, and without
+-- one the repository that held it last. The owner part of a name that a
+-- repository holds now is the login that its owner holds now, which its row
+-- lacks when GitHub renamed the owner and no delivery named the repository
+-- since. Of two rows with one name, as when a repository was deleted and
+-- another took its name, the one that a delivery named latest holds it. When
+-- the owner of the one found is quarantined, the name finds none, and not an
+-- older one.
+SELECT n.name::text AS name, found.repo_id, found.owner_id, found.owner_login, found.full_name, found.owner_in_doubt
+FROM unnest(@names::text[]) AS n(name)
+CROSS JOIN LATERAL (
+  SELECT c.repo_id, c.owner_id, o.login AS owner_login, (o.login || '/' || split_part(c.full_name, '/', 2))::text AS full_name,
+    o.quarantined_at, c.owner_in_doubt
+  FROM (
+    SELECT r.repo_id, r.owner_id, r.full_name, (r.quarantined_at IS NOT NULL)::boolean AS owner_in_doubt, 0 AS past, r.seen_at AS at
+    FROM faucet_owners h
+    JOIN faucet_repos r ON r.owner_id = h.owner_id
+    WHERE lower(h.login) = split_part(n.name, '/', 1) AND h.quarantined_at IS NULL
+      AND lower(split_part(r.full_name, '/', 2)) = split_part(n.name, '/', 2)
+    UNION ALL
+    SELECT r.repo_id, r.owner_id, r.full_name, r.quarantined_at IS NOT NULL, 1, r.seen_at
+    FROM faucet_repos r
+    WHERE lower(r.full_name) = n.name
+    UNION ALL
+    SELECT r.repo_id, r.owner_id, r.full_name, r.quarantined_at IS NOT NULL, 1, f.left_at
+    FROM faucet_repo_former_names f
+    JOIN faucet_repos r ON r.repo_id = f.repo_id
+    WHERE f.full_name = n.name
+  ) c
+  JOIN faucet_owners o ON o.owner_id = c.owner_id
+  ORDER BY c.past, c.at DESC, c.repo_id DESC
+  LIMIT 1
+) found
+WHERE found.quarantined_at IS NULL;
+
+-- name: RecordSubscriptionRepos :exec
+INSERT INTO faucet_subscription_repos (key_hash, name, principal, repo_id, used_at)
+SELECT @key_hash::bytea, n.name, @principal::text, i.repo_id, @used_at::timestamptz
+FROM unnest(@names::text[]) WITH ORDINALITY AS n(name, at)
+JOIN unnest(@repo_ids::bigint[]) WITH ORDINALITY AS i(repo_id, at) USING (at)
+WHERE i.repo_id > 0
+ON CONFLICT (key_hash, name) DO UPDATE SET repo_id = excluded.repo_id, used_at = excluded.used_at;
+
+-- name: SubscriptionRepos :many
+SELECT name, repo_id FROM faucet_subscription_repos WHERE key_hash = @key_hash;
+
+-- name: DeleteSubscriptionRepos :exec
+DELETE FROM faucet_subscription_repos WHERE key_hash = @key_hash AND principal = @principal;
+
+-- name: DeleteSubscriptionReposOf :exec
+DELETE FROM faucet_subscription_repos WHERE principal = @principal;
+
+-- name: DeleteUnusedSubscriptionRepos :execrows
+DELETE FROM faucet_subscription_repos WHERE used_at < @before;
+
+-- name: LockName :exec
+-- Holds a lock of the account that key names until the transaction ends, so
+-- that GitHub's answers for one are written in the order in which they were
+-- asked.
+SELECT pg_advisory_xact_lock(hashtextextended(@key::text, 0));
 
 -- name: ReleaseOwnerLogin :exec
 -- Another account that holds the login gives it up, because one login names

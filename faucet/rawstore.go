@@ -192,9 +192,9 @@ type RawLease struct {
 	Actions []string
 	Fields  []string
 	Target  Target
-	// RepoNames limits the lease to events of these lower-case full names.
-	// Empty means every repository that Target covers.
-	RepoNames []string
+	// Repos limits the lease to events of these repositories. Empty means
+	// every repository that Target covers.
+	Repos     NamedRepos
 	ExpiresAt time.Time
 }
 

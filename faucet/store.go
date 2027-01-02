@@ -96,9 +96,9 @@ func (e Event) Validate() error {
 // EventFilter selects the events one reader wants to see.
 type EventFilter struct {
 	Target Target
-	// RepoNames limits the result to events whose RepoName, in lower case,
-	// is one of these lower-case full names. Empty means no limit.
-	RepoNames []string
+	// Repos limits the result to events of these repositories. Empty means no
+	// limit.
+	Repos NamedRepos
 	// Types limits the result to these event types. Empty means every type.
 	Types []string
 	// HeadSHA limits the result to events with this head SHA. Empty means no limit.
@@ -392,10 +392,12 @@ type Store interface {
 	// expired counts as absent and is replaced whole. When the principal
 	// already holds maxLive live subscriptions under other keys it returns
 	// ErrSubscriptionLimit and writes nothing. maxLive must be positive.
+	// With the row it records the IDs in sub.Repos for SubscriptionRepos,
+	// which outlive the row when it expires.
 	// A store that supports membership filters must check sub.MembershipRequirements
 	// at the write and return ErrMembershipAccess if either grant was revoked.
-	// If the target is no longer accessible or resolves to a different ID,
-	// atomically delete the live row matching sub.KeyHash, Principal and Target
+	// If the grants no longer cover the target, or an owner's login names
+	// another account than the target's, atomically delete the live row matching sub.KeyHash, Principal and Target
 	// and its deliveries. Return that row with ErrMembershipAccess so the caller
 	// can send the termination notice. Return a zero Subscription on any other
 	// failure, including when no matching row was removed.
@@ -408,12 +410,15 @@ type Store interface {
 	UpsertSubscription(ctx context.Context, sub Subscription, now time.Time, maxLive int) (Subscription, error)
 	// DeleteSubscription deletes the subscription with this key if it belongs
 	// to principal, live or not, and reports whether it did. Another
-	// principal's subscription is never deleted, whatever key is given.
+	// principal's subscription is never deleted, whatever key is given. It
+	// forgets the repositories of the key, as DeleteLiveSubscription and
+	// DeleteSubscriptionsOf do, so a later subscribe looks its names up anew.
 	DeleteSubscription(ctx context.Context, principal string, key SubscriptionKeyHash) (bool, error)
 	// DeleteLiveSubscription deletes the subscription with this key if it
 	// belongs to principal and is live at now, and returns the row it deleted.
 	// found is false, and nothing is deleted, for another principal's key, an
-	// unknown key and a row that has expired, which counts as absent. Of
+	// unknown key and a row that has expired, which counts as absent, but the
+	// repositories of a key of principal are forgotten in each case. Of
 	// concurrent callers for one row, exactly one gets found=true.
 	DeleteLiveSubscription(ctx context.Context, principal string, key SubscriptionKeyHash, now time.Time) (deleted Subscription, found bool, err error)
 	// DeleteSubscriptionsOf deletes every subscription of principal, live or
@@ -421,56 +426,25 @@ type Store interface {
 	// it deleted. It deletes no other principal's subscription.
 	DeleteSubscriptionsOf(ctx context.Context, principal string) (int64, error)
 	// DeleteExpiredSubscriptions deletes every subscription that expired at or
-	// before now and returns how many it deleted.
+	// before now and returns how many it deleted. The repositories of its key
+	// stay, so that a subscriber that comes back reads the same ones.
 	DeleteExpiredSubscriptions(ctx context.Context, now time.Time) (int64, error)
 	// ClearExpiredPreviousSecrets removes the previous secret of every
 	// subscription whose PreviousSecretUntil is at or before now, and returns
 	// how many rows it cleared.
 	ClearExpiredPreviousSecrets(ctx context.Context, now time.Time) (int64, error)
-	// RecordRepository records repo, which a signed delivery named, at
-	// seenAt, the time of record, when the store holds no row of its ID. A
-	// row that exists keeps its names, so a replayed or late delivery cannot
-	// move a name back to it. The login of repo's owner is RecordOwner's or
-	// AddOwner's to record. It calls repo.Validate.
+	// RecordRepository records the names that a signed delivery gave repo at
+	// seenAt, the time of record. The latest delivery counts: a repository
+	// that the store holds under another name takes repo's, and its full name
+	// until then becomes a former one. A call with a seenAt before the one that
+	// the store holds for the repository changes nothing. When repo names an
+	// owner that the repository had before its current one, the owner is in
+	// doubt from then on: this call, and each later one that names another
+	// owner than the store holds, changes no name and returns ErrOwnerInDoubt.
+	// A store may leave seenAt up to RepositorySeenInterval behind when the
+	// names are the ones that it holds. The login of repo's owner is
+	// RecordOwner's or AddOwner's to record. It calls repo.Validate.
 	RecordRepository(ctx context.Context, repo Repository, seenAt time.Time) error
-	// RenameRepository applies a repository event that renamed or transferred
-	// a repository, and judges each body once: a rename whose Body it judged
-	// before changes nothing (RenameSeenBefore) and asks nothing, so a replay
-	// of a transfer cannot give the repository a name back after it returned
-	// to the name that the transfer moved it from. Otherwise it calls
-	// lookup.Ask, which asks GitHub for the repository's names now, while it
-	// holds the lock of rename.Repo.ID, so that two calls for one repository
-	// write GitHub's answers in the order in which they asked. When another
-	// call holds the lock for longer than lookup.Wait, it returns ErrNameBusy
-	// and records nothing. An answer gives the row of the ID the answer's
-	// names, inserting one when it holds none, and the answer's owner its
-	// login as RecordOwner does, and lifts a quarantine (RenameConfirmed). An
-	// answer that gives rename.From and not the rename's own name can be
-	// GitHub lagging behind the rename or a kept rename that GitHub undid
-	// since, so it quarantines the row, inserting one when it holds none
-	// (RenameQuarantined). The body stays judged: sent again it asks nothing,
-	// and only a later rename that GitHub answers, or the operator, lifts the
-	// quarantine. An error from Ask leaves the names to the
-	// rename:
-	// with no row of rename.Repo.ID, it inserts one (Renamed). When the row's
-	// full name is rename.From, ignoring case, either as the row holds it or
-	// under the login that the row's owner holds now, it gives the row the
-	// names of rename.Repo at seenAt (Renamed). GitHub writes From under the
-	// owner's login at the time, which the row lacks when the owner was
-	// renamed after it was seen. Any other name is stale or newer: a rename
-	// that is not Late quarantines the row (RenameQuarantined) and keeps its
-	// names, so that neither a missed rename nor an old body sent again binds
-	// a name to the repository, and a Late one changes nothing (RenameLate).
-	// Kept bodies can chain, so a quarantine keeps no name of the rename that
-	// caused it, and only an answer from ask lifts it: a missed rename can
-	// come fresh after the transfer that quarantined the row, from the name
-	// that the row holds. A quarantined row gets the outcome that a row
-	// holding another name gets, resolves no name in RepositoryByName, and
-	// RecordRepository leaves it so. The store records the Body in the same
-	// transaction as the names, and a failed call records neither. It calls
-	// rename.Repo.Validate, and takes an answer that is not valid, or of
-	// another ID, as an error.
-	RenameRepository(ctx context.Context, rename RepositoryRename, seenAt time.Time, lookup Lookup[Repository]) (RenameOutcome, error)
 	// RecordOwner records that GitHub gives the account owner.ID the login
 	// owner.Login, and lifts its quarantine. The account keeps the login of
 	// its latest call, because GitHub sends no event for each repository of
@@ -503,15 +477,33 @@ type Store interface {
 	// ErrQuarantinedOwner with the account and the last login that it held
 	// when it is quarantined.
 	OwnerByID(ctx context.Context, id int64) (Owner, error)
-	// RepositoryByName returns the repository written fullName, ignoring case
-	// as GitHub does: a repository whose name, as it was first seen or renamed
-	// to, is the name part, of the account that holds the owner part as its
-	// login now. When more than one row holds the name, as when a repository
-	// was deleted with no event that says so and another took its name, it
-	// returns the one that took the name latest. The result's names are the
-	// ones that it matched. It returns ErrUnknownRepository when no row holds
-	// the name.
+	// RepositoryByID returns the repository of id with the names that its
+	// latest delivery gave it, and ErrUnknownRepository when no delivery named
+	// it. Its OwnerID is 0 while the owner is in doubt (ErrOwnerInDoubt), so
+	// that no grant of an account covers it.
+	RepositoryByID(ctx context.Context, id int64) (Repository, error)
+	// RepositoryByName returns the repository that holds fullName now,
+	// ignoring case as GitHub does: its latest delivery gave it the name part,
+	// and the account that owns it holds the owner part as its login. When
+	// more than one holds the name, as when a repository was deleted and
+	// another took its name, it is the one that a delivery named latest. When
+	// none holds the name, it is the one that held it last, so a name from
+	// before a rename still finds its repository until another takes the name.
+	// The result has the names that the repository holds now, and the OwnerID
+	// that RepositoryByID returns. It returns
+	// ErrUnknownRepository when no repository held the name, and when the
+	// owner of the one found is quarantined.
 	RepositoryByName(ctx context.Context, fullName string) (Repository, error)
+	// RepositoryIDs returns, for each of names that RepositoryByName finds,
+	// the ID of its repository. names are in lower case, as the keys are.
+	RepositoryIDs(ctx context.Context, names []string) (map[string]int64, error)
+	// SubscriptionRepos returns the repositories that UpsertSubscription
+	// recorded for key, and none when it recorded none.
+	SubscriptionRepos(ctx context.Context, key SubscriptionKeyHash) (NamedRepos, error)
+	// DeleteUnusedSubscriptionRepos deletes what UpsertSubscription recorded
+	// of the repositories of every subscription that it last wrote before
+	// before, and returns how many names it deleted.
+	DeleteUnusedSubscriptionRepos(ctx context.Context, before time.Time) (int64, error)
 	// OwnerByLogin returns the account that holds login now, ignoring case,
 	// with the login as RecordOwner or AddOwner last wrote it. It returns
 	// ErrUnknownOwner when no account holds it, a quarantined one included.

@@ -101,7 +101,7 @@ func (s *Service) subscribeRaw(ctx context.Context, wh *webhookState, entry *raw
 	}
 	canonical := req.args.canonical()
 	key := NewSubscriptionKeyHash(principal.Login, req.callbackURL, entry.name, canonical)
-	target, err := s.authorizeFreshTarget(ctx, logger, principal, "subscribe", req.args.targetArguments)
+	target, repos, err := s.authorizeSubscription(ctx, logger, principal, key, req.args.targetArguments)
 	if err != nil {
 		if xerrors.Is(err, ErrNoAccess) {
 			s.endRevokedSubscription(ctx, logger, wh, principal, key)
@@ -135,6 +135,7 @@ func (s *Service) subscribeRaw(ctx context.Context, wh *webhookState, entry *raw
 		EventTypes:    []string{entry.name},
 		Arguments:     canonical,
 		Target:        target,
+		Repos:         repos,
 		SecretEnc:     sealSecret(wh.aead, wh.nonceKey, req.secret, key[:]),
 		Cursor:        math.MaxInt64,
 		ExpiresAt:     expiresAt,

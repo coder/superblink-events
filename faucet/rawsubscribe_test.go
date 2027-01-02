@@ -331,6 +331,10 @@ func (a *cachingAuthorizer) RepoID(ctx context.Context, p faucet.Principal, repo
 	return a.RepoIDFresh(ctx, p, repo)
 }
 
+func (a *cachingAuthorizer) RepoByIDFresh(ctx context.Context, p faucet.Principal, id int64, repo string) error {
+	return a.inner.RepoByIDFresh(ctx, p, id, repo)
+}
+
 func (a *cachingAuthorizer) RepoIDFresh(ctx context.Context, p faucet.Principal, repo string) (int64, error) {
 	id, err := a.inner.RepoID(ctx, p, repo)
 	a.mu.Lock()
