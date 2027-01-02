@@ -170,7 +170,7 @@ CROSS JOIN LATERAL (
     WHERE f.full_name = n.name
   ) c
   JOIN faucet_owners o ON o.owner_id = c.owner_id
-  ORDER BY c.past, c.deleted, c.at DESC, c.repo_id DESC
+  ORDER BY c.past, (c.past = 0 AND c.deleted), c.at DESC, c.repo_id DESC
   LIMIT 1
 ) found
 WHERE found.quarantined_at IS NULL

@@ -250,7 +250,7 @@ func (s *fakeStore) repositoryByNameLocked(fullName string) (faucet.Repository, 
 			if c.past {
 				return
 			}
-		case c.deleted != found.deleted:
+		case !c.past && c.deleted != found.deleted:
 			if c.deleted {
 				return
 			}
