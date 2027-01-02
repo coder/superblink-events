@@ -48,17 +48,18 @@ type fakeStore struct {
 	deliveries    map[fakeDeliveryKey]*fakeDelivery
 	gaps          map[faucet.SubscriptionKeyHash]*fakeGap
 	repos         []fakeRepo
-	renameBodies  map[[32]byte]bool
+	formerNames   []fakeFormerName
+	subRepos      map[faucet.SubscriptionKeyHash]fakeSubRepos
 	owners        map[int64]fakeRepoOwner
 	sources       map[int64]*fakeSource
 	lastSourceID  int64
 	sourceKeys    []faucet.SourceKey
-	// nameLocks are the locks of accounts and repositories that the store
-	// holds while it asks GitHub.
+	// nameLocks are the locks of accounts that the store holds while it asks
+	// GitHub.
 	nameLocks   map[string]chan struct{}
 	ownerWrites int
 	repoWrites  int
-	// repoErr fails UpsertRepository and RepositoryByName.
+	// repoErr fails every call for a repository or an owner.
 	repoErr error
 
 	rawEvents     []faucet.RawEvent

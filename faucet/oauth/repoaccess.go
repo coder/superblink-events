@@ -54,37 +54,48 @@ type repoAccess struct {
 	repos  RepoChecker
 }
 
-// ask asks GitHub whether the connection of session can read repo, with its
-// GitHub token refreshed first when it expires within a minute. When GitHub
-// rejects the token, it refreshes the token once and asks once more. repo is
-// in lower case, and the answer counts from the time before the lookup. An
+// repoQuestion is the repository that GitHub is asked about: the one of id,
+// or without an id the one that GitHub finds by repo. repo is in lower case.
+type repoQuestion struct {
+	repo string
+	id   int64
+}
+
+// ask asks GitHub whether the connection of session can read the repository
+// of q, with its GitHub token refreshed first when it expires within a minute.
+// When GitHub rejects the token, it refreshes the token once and asks once
+// more. The answer counts from the time before the lookup. An
 // answer that takes the check away stands even when recording it fails,
-// which it logs. A pass that it cannot record is an error.
-func (r repoAccess) ask(ctx context.Context, session faucet.OAuthSession, repo string) (int64, error) {
+// which it logs. A pass that it cannot record is an error. A pass by ID is not
+// recorded, because a check is of a name, which can find another repository.
+func (r repoAccess) ask(ctx context.Context, session faucet.OAuthSession, q repoQuestion) (int64, error) {
 	logger := r.tokens.logger.With(slog.F("session_id", session.SessionID), slog.F("connection_id", session.ConnectionID))
 	started := r.tokens.clock.Now()
 	token, answer := r.tokens.accessToken(ctx, session.ConnectionID, r.tokens.expiresWithin(userTokenMargin))
 	var id int64
 	if answer == nil {
-		id, answer = r.lookup(ctx, logger, session.ConnectionID, token, repo)
+		id, answer = r.lookup(ctx, logger, session.ConnectionID, token, q)
 	}
-	check := AccessCheck{ConnectionID: session.ConnectionID, Repo: repo, RepoID: id, CheckedAt: started, LastUsedAt: started}
+	if answer == nil && q.id > 0 {
+		return id, nil
+	}
+	check := AccessCheck{ConnectionID: session.ConnectionID, Repo: q.repo, RepoID: id, DeniedID: q.id, CheckedAt: started, LastUsedAt: started}
 	err := r.record(ctx, check, answer)
 	switch {
 	case err == nil:
 		return id, answer
 	case refused(answer):
-		logger.Warn(ctx, "could not store the denial of a repository that GitHub refused, the refusal stands", slog.F("repo", repo), slog.Error(err))
+		logger.Warn(ctx, "could not store the denial of a repository that GitHub refused, the refusal stands", slog.F("repo", q.repo), slog.Error(err))
 		return 0, answer
 	}
 	return 0, err
 }
 
-// lookup asks GitHub with token whether it can read repo. When GitHub
+// lookup asks GitHub with token whether it can read the repository of q. When GitHub
 // rejects the token, it refreshes the token of the connection once and asks
 // once more with the new one.
-func (r repoAccess) lookup(ctx context.Context, logger slog.Logger, connectionID string, token githubToken, repo string) (int64, error) {
-	id, err := r.check(ctx, token, repo)
+func (r repoAccess) lookup(ctx context.Context, logger slog.Logger, connectionID string, token githubToken, q repoQuestion) (int64, error) {
+	id, err := r.check(ctx, token, q)
 	if !xerrors.Is(err, faucet.ErrInvalidToken) {
 		return id, err
 	}
@@ -94,15 +105,18 @@ func (r repoAccess) lookup(ctx context.Context, logger slog.Logger, connectionID
 	if err != nil {
 		return 0, err
 	}
-	return r.check(ctx, fresh, repo)
+	return r.check(ctx, fresh, q)
 }
 
-func (r repoAccess) check(ctx context.Context, token githubToken, repo string) (int64, error) {
+func (r repoAccess) check(ctx context.Context, token githubToken, q repoQuestion) (int64, error) {
 	p, err := token.principal()
 	if err != nil {
 		return 0, err
 	}
-	return r.repos.RepoIDFresh(ctx, p, repo)
+	if q.id > 0 {
+		return q.id, r.repos.RepoByIDFresh(ctx, p, q.id, q.repo)
+	}
+	return r.repos.RepoIDFresh(ctx, p, q.repo)
 }
 
 // record keeps answer, GitHub's answer to the lookup of c: c is stored when
@@ -262,7 +276,7 @@ func (r repoAccess) recheck(ctx context.Context, session Session, now time.Time,
 // GitHub's answer, and the error of the record.
 func (r repoAccess) recheckOne(ctx context.Context, token githubToken, c AccessCheck) (started time.Time, answer, recordErr error) {
 	started = r.tokens.clock.Now()
-	c.RepoID, answer = r.check(ctx, token, c.Repo)
+	c.RepoID, answer = r.check(ctx, token, repoQuestion{repo: c.Repo})
 	c.CheckedAt = started
 	return started, answer, r.record(ctx, c, answer)
 }

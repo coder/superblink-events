@@ -454,6 +454,10 @@ func (a kindAuthorizer) RepoIDFresh(ctx context.Context, p faucet.Principal, rep
 	return a.of(p).RepoIDFresh(ctx, p, repo)
 }
 
+func (a kindAuthorizer) RepoByIDFresh(ctx context.Context, p faucet.Principal, id int64, repo string) error {
+	return a.of(p).RepoByIDFresh(ctx, p, id, repo)
+}
+
 // newServices builds the event service and, when a webhook to redeliver is
 // configured, the redelivery runner. Both use one store, which also holds
 // the raw events, and the runner asks the service which failed deliveries
@@ -475,7 +479,6 @@ func newServices(cfg config, store *pgstore.Store, checks access, clock quartz.C
 		// The grants of services name repositories and owners, which the
 		// login server finds by the deliveries that named them.
 		RecordRepositories: true,
-		Redelivered:        store.Redelivered,
 		GitHubAPIURL:       cfg.githubAPI,
 		GitHubClient:       &http.Client{Timeout: githubTimeout},
 	})
@@ -485,7 +488,7 @@ func newServices(cfg config, store *pgstore.Store, checks access, clock quartz.C
 	if cfg.hookAdmin == nil {
 		return svc, nil, nil
 	}
-	redeliverer, err := redelivery.New(redelivery.Deps{Store: store, Hooks: cfg.hookAdmin, Clock: clock, Logger: logger, Wants: svc.RedeliveryWants})
+	redeliverer, err := redelivery.New(redelivery.Deps{Store: store, Hooks: cfg.hookAdmin, Clock: clock, Logger: logger, Wants: svc.RawWants})
 	if err != nil {
 		return nil, nil, xerrors.Errorf("create service: redelivery: %w", err)
 	}

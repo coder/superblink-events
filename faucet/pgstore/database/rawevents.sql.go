@@ -633,7 +633,7 @@ func (q *Queries) InsertRawEvent(ctx context.Context, arg InsertRawEventParams) 
 }
 
 const insertRawLease = `-- name: InsertRawLease :one
-INSERT INTO faucet_raw_leases (id, key_hash, principal, event, actions, fields, target_kind, repo_id, owner_id, repos, acked_through, created_at, polled_at, expires_at)
+INSERT INTO faucet_raw_leases (id, key_hash, principal, event, actions, fields, target_kind, repo_id, owner_id, repos, repo_ids, acked_through, created_at, polled_at, expires_at)
 VALUES (
   $1,
   $2,
@@ -645,10 +645,11 @@ VALUES (
   $8,
   $9,
   $10::text[],
+  $11::bigint[],
   (SELECT COALESCE(MAX(e.id), 0) FROM faucet_raw_events e),
-  $11,
-  $11,
-  $12
+  $12,
+  $12,
+  $13
 )
 RETURNING acked_through
 `
@@ -664,6 +665,7 @@ type InsertRawLeaseParams struct {
 	RepoID     int64
 	OwnerID    int64
 	Repos      []string
+	RepoIds    []int64
 	Now        time.Time
 	ExpiresAt  time.Time
 }
@@ -680,6 +682,7 @@ func (q *Queries) InsertRawLease(ctx context.Context, arg InsertRawLeaseParams) 
 		arg.RepoID,
 		arg.OwnerID,
 		pq.Array(arg.Repos),
+		pq.Array(arg.RepoIds),
 		arg.Now,
 		arg.ExpiresAt,
 	)
@@ -867,15 +870,15 @@ WITH subs AS (
   SELECT s.key_hash, s.principal, s.callback_url, s.event_type, s.arguments, s.repo_id, s.secret_enc, s.cursor, s.created_at, s.updated_at, s.expires_at, s.scanned_through, s.last_delivery_at, s.last_error, s.failed_since, s.previous_secret_enc, s.previous_secret_until, s.gap_through, s.gap_lease_until, s.event_types, s.target_kind, s.owner_id, s.position, s.lost_through, s.lost_after, s.gap_attempts, s.source_id FROM faucet_subscriptions s
   WHERE s.target_kind = 'all' AND s.event_type = 'github.' || $2::text
 ), leases AS (
-  SELECT l.id, l.key_hash, l.principal, l.event, l.actions, l.fields, l.repo_id, l.acked_through, l.created_at, l.polled_at, l.expires_at, l.target_kind, l.owner_id, l.repos FROM faucet_raw_leases l
+  SELECT l.id, l.key_hash, l.principal, l.event, l.actions, l.fields, l.repo_id, l.acked_through, l.created_at, l.polled_at, l.expires_at, l.target_kind, l.owner_id, l.repos, l.repo_ids FROM faucet_raw_leases l
   WHERE l.target_kind = 'repo' AND l.repo_id = $1::bigint AND $1::bigint > 0
     AND l.event = $2::text
   UNION ALL
-  SELECT l.id, l.key_hash, l.principal, l.event, l.actions, l.fields, l.repo_id, l.acked_through, l.created_at, l.polled_at, l.expires_at, l.target_kind, l.owner_id, l.repos FROM faucet_raw_leases l
+  SELECT l.id, l.key_hash, l.principal, l.event, l.actions, l.fields, l.repo_id, l.acked_through, l.created_at, l.polled_at, l.expires_at, l.target_kind, l.owner_id, l.repos, l.repo_ids FROM faucet_raw_leases l
   WHERE l.target_kind = 'owner' AND l.owner_id = $3::bigint AND $3::bigint > 0
     AND l.event = $2::text
   UNION ALL
-  SELECT l.id, l.key_hash, l.principal, l.event, l.actions, l.fields, l.repo_id, l.acked_through, l.created_at, l.polled_at, l.expires_at, l.target_kind, l.owner_id, l.repos FROM faucet_raw_leases l
+  SELECT l.id, l.key_hash, l.principal, l.event, l.actions, l.fields, l.repo_id, l.acked_through, l.created_at, l.polled_at, l.expires_at, l.target_kind, l.owner_id, l.repos, l.repo_ids FROM faucet_raw_leases l
   WHERE l.target_kind = 'all' AND l.event = $2::text
 )
 SELECT
@@ -885,7 +888,11 @@ SELECT
 FROM subs s
 WHERE s.expires_at > $4
   AND (NOT (s.arguments ? 'actions') OR (s.arguments -> 'actions') ? $5::text)
-  AND (NOT (s.arguments ? 'repos') OR (s.arguments -> 'repos') ? lower($6::text))
+  AND (NOT (s.arguments ? 'repos') OR EXISTS (
+    SELECT 1 FROM jsonb_array_elements_text(s.arguments -> 'repos') AS n(name)
+    LEFT JOIN faucet_subscription_repos b ON b.key_hash = s.key_hash AND b.name = n.name
+    WHERE CASE WHEN b.repo_id > 0 THEN b.repo_id = $1::bigint ELSE n.name = lower($6::text) END
+  ))
 UNION ALL
 SELECT
   true, l.id, l.created_at, l.fields,
@@ -893,7 +900,10 @@ SELECT
 FROM leases l
 WHERE l.expires_at > $4
   AND (cardinality(l.actions) = 0 OR $5::text = ANY(l.actions))
-  AND (cardinality(l.repos) = 0 OR lower($6::text) = ANY(l.repos))
+  AND (cardinality(l.repos) = 0 OR EXISTS (
+    SELECT 1 FROM generate_subscripts(l.repos, 1) AS i
+    WHERE CASE WHEN l.repo_ids[i] > 0 THEN l.repo_ids[i] = $1::bigint ELSE l.repos[i] = lower($6::text) END
+  ))
 ORDER BY is_lease, id
 `
 
@@ -918,7 +928,9 @@ type RawInterestsRow struct {
 // faucet_subscriptions_raw and faucet_raw_leases_match for a repository, and
 // the partial indexes of owner and all targets. A delivery with no repository
 // has repo_id 0 and repo_name ”, so it reaches no repo target and passes no
-// list of repository names.
+// list of repositories. A name in a list is the repository whose ID the
+// subscription or the lease holds for it, and without an ID the name that the
+// delivery carries.
 func (q *Queries) RawInterests(ctx context.Context, arg RawInterestsParams) ([]RawInterestsRow, error) {
 	rows, err := q.db.QueryContext(ctx, rawInterests,
 		arg.RepoID,

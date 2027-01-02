@@ -14,119 +14,45 @@ import (
 	"github.com/coder/superblink-events/faucet/pgstore/database"
 )
 
-// RecordRepository implements faucet.Store. A row of the same ID makes it
-// write nothing.
+// RecordRepository implements faucet.Store. Nearly every delivery gives a
+// repository the names that it has, so the first read, without a lock, ends
+// the call for those.
 func (s *Store) RecordRepository(ctx context.Context, repo faucet.Repository, seenAt time.Time) (err error) {
 	defer func() { err = endedBy(ctx, err) }()
 	if err := repo.Validate(); err != nil {
 		return xerrors.Errorf("validate repository: %w", err)
 	}
-	if err := s.q.RecordRepository(ctx, database.RecordRepositoryParams{
-		RepoID: repo.ID, OwnerID: repo.OwnerID, OwnerLogin: repo.OwnerLogin, FullName: repo.FullName, SeenAt: seenAt,
-	}); err != nil {
-		return xerrors.Errorf("record repository: %w", err)
-	}
-	return nil
-}
-
-// RenameRepository implements faucet.Store. The row of the body, which comes
-// first, makes a concurrent call with the same body wait, and then find it.
-// The lock of the repository orders concurrent calls for it, and holds one
-// connection while lookup.Ask runs.
-func (s *Store) RenameRepository(ctx context.Context, rename faucet.RepositoryRename, seenAt time.Time, lookup faucet.Lookup[faucet.Repository]) (_ faucet.RenameOutcome, err error) {
-	defer func() { err = endedBy(ctx, err) }()
-	repo := rename.Repo
-	if err := repo.Validate(); err != nil {
-		return 0, xerrors.Errorf("validate repository: %w", err)
-	}
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
-	if err != nil {
-		return 0, xerrors.Errorf("begin transaction: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	q := s.q.WithTx(tx)
-	recorded, err := q.RecordRepositoryRename(ctx, database.RecordRepositoryRenameParams{BodySha256: rename.Body[:], RepoID: repo.ID, SeenAt: seenAt})
-	switch {
-	case err != nil:
-		return 0, xerrors.Errorf("record the body of the rename: %w", err)
-	case recorded == 0:
-		return faucet.RenameSeenBefore, nil
-	}
-	if err := lockName(ctx, tx, q, repositoryLock(repo.ID), max(lookup.Wait, time.Millisecond)); err != nil {
-		return 0, xerrors.Errorf("lock repository: %w", err)
-	}
-	outcome, err := renameLocked(ctx, q, rename, seenAt, lookup.Ask)
-	if err != nil {
-		return 0, err
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, xerrors.Errorf("commit: %w", err)
-	}
-	return outcome, nil
-}
-
-func renameLocked(ctx context.Context, q *database.Queries, rename faucet.RepositoryRename, seenAt time.Time, ask func() (faucet.Repository, error)) (faucet.RenameOutcome, error) {
-	current, err := ask()
-	answered := err == nil && current.ID == rename.Repo.ID && current.Validate() == nil
-	if answered && strings.EqualFold(current.FullName, rename.From) && !strings.EqualFold(current.FullName, rename.Repo.FullName) {
-		return quarantineAnswered(ctx, q, current, seenAt)
-	}
-	if answered {
-		if err := recordOwner(ctx, q, faucet.Owner{ID: current.OwnerID, Login: current.OwnerLogin}); err != nil {
-			return 0, err
-		}
-		if err := q.RenameRepository(ctx, database.RenameRepositoryParams{
-			RepoID: current.ID, OwnerID: current.OwnerID, OwnerLogin: current.OwnerLogin, FullName: current.FullName, SeenAt: seenAt,
-		}); err != nil {
-			return 0, xerrors.Errorf("rename repository: %w", err)
-		}
-		return faucet.RenameConfirmed, nil
-	}
-	repo := rename.Repo
-	held, err := q.LockRepositoryHolding(ctx, database.LockRepositoryHoldingParams{RepoID: repo.ID, FromFullName: rename.From})
-	outcome := faucet.Renamed
+	held, err := s.q.GetRepository(ctx, repo.ID)
 	switch {
 	case xerrors.Is(err, sql.ErrNoRows):
 	case err != nil:
-		return 0, xerrors.Errorf("read repository: %w", err)
-	case rename.Late && (held.Quarantined || !held.HoldsFrom):
-		outcome = faucet.RenameLate
-	case held.Quarantined || !held.HoldsFrom:
-		outcome = faucet.RenameQuarantined
+		return xerrors.Errorf("read repository: %w", err)
+	case repo == repositoryOf(held) && seenAt.Sub(held.SeenAt) < faucet.RepositorySeenInterval:
+		return nil
 	}
-	switch outcome {
-	case faucet.Renamed:
-		if err := q.RenameRepository(ctx, database.RenameRepositoryParams{
+	return s.inTx(ctx, func(q *database.Queries) error {
+		before, err := q.LockRepository(ctx, repo.ID)
+		if err != nil && !xerrors.Is(err, sql.ErrNoRows) {
+			return xerrors.Errorf("lock repository: %w", err)
+		}
+		if err == nil {
+			if err := q.RecordFormerNames(ctx, database.RecordFormerNamesParams{
+				RepoID: repo.ID, Names: []string{before.FullName, before.CurrentName}, Taken: repo.FullName, LeftAt: seenAt,
+			}); err != nil {
+				return xerrors.Errorf("record the former names of the repository: %w", err)
+			}
+		}
+		if err := q.RecordRepository(ctx, database.RecordRepositoryParams{
 			RepoID: repo.ID, OwnerID: repo.OwnerID, OwnerLogin: repo.OwnerLogin, FullName: repo.FullName, SeenAt: seenAt,
 		}); err != nil {
-			return 0, xerrors.Errorf("rename repository: %w", err)
+			return xerrors.Errorf("record repository: %w", err)
 		}
-	case faucet.RenameQuarantined:
-		if err := q.QuarantineRepository(ctx, database.QuarantineRepositoryParams{
-			RepoID: repo.ID, SeenAt: sql.NullTime{Time: seenAt, Valid: true},
-		}); err != nil {
-			return 0, xerrors.Errorf("quarantine repository: %w", err)
-		}
-	}
-	return outcome, nil
+		return nil
+	})
 }
 
-// quarantineAnswered quarantines the repository of a rename that GitHub
-// answered with the rename's from name, inserting a row of current when the
-// store holds none. The body stays judged, so that sent again it asks GitHub
-// nothing and can never fall back to the held-name rules.
-func quarantineAnswered(ctx context.Context, q *database.Queries, current faucet.Repository, seenAt time.Time) (faucet.RenameOutcome, error) {
-	if err := q.RecordRepository(ctx, database.RecordRepositoryParams{
-		RepoID: current.ID, OwnerID: current.OwnerID, OwnerLogin: current.OwnerLogin, FullName: current.FullName, SeenAt: seenAt,
-	}); err != nil {
-		return 0, xerrors.Errorf("record repository: %w", err)
-	}
-	if err := q.QuarantineRepository(ctx, database.QuarantineRepositoryParams{
-		RepoID: current.ID, SeenAt: sql.NullTime{Time: seenAt, Valid: true},
-	}); err != nil {
-		return 0, xerrors.Errorf("quarantine repository: %w", err)
-	}
-	return faucet.RenameQuarantined, nil
+func repositoryOf(row database.GetRepositoryRow) faucet.Repository {
+	return faucet.Repository{ID: row.RepoID, OwnerID: row.OwnerID, OwnerLogin: row.OwnerLogin, FullName: row.FullName}
 }
 
 // lockName takes the lock of key for the transaction, waiting at most wait
@@ -155,8 +81,6 @@ func lockName(ctx context.Context, tx *sql.Tx, q *database.Queries, key string, 
 // lockNotAvailable is Postgres's lock_not_available, which a lock wait past
 // lock_timeout ends with.
 const lockNotAvailable = "55P03"
-
-func repositoryLock(id int64) string { return fmt.Sprintf("faucet_repos:%d", id) }
 
 func ownerLock(id int64) string { return fmt.Sprintf("faucet_owners:%d", id) }
 
@@ -241,21 +165,79 @@ func (s *Store) AddOwner(ctx context.Context, owner faucet.Owner) (_ bool, err e
 	return added == 1, nil
 }
 
-// RepositoryByName implements faucet.Store.
-func (s *Store) RepositoryByName(ctx context.Context, fullName string) (_ faucet.Repository, err error) {
+// RepositoryByID implements faucet.Store.
+func (s *Store) RepositoryByID(ctx context.Context, id int64) (_ faucet.Repository, err error) {
 	defer func() { err = endedBy(ctx, err) }()
-	owner, name, ok := strings.Cut(fullName, "/")
-	if !ok {
-		return faucet.Repository{}, faucet.ErrUnknownRepository
-	}
-	row, err := s.q.GetRepositoryByName(ctx, database.GetRepositoryByNameParams{OwnerLogin: owner, Name: name})
+	row, err := s.q.GetRepository(ctx, id)
 	switch {
-	case xerrors.Is(err, sql.ErrNoRows), err == nil && row.Quarantined:
+	case xerrors.Is(err, sql.ErrNoRows):
 		return faucet.Repository{}, faucet.ErrUnknownRepository
 	case err != nil:
 		return faucet.Repository{}, xerrors.Errorf("read repository: %w", err)
 	}
-	return faucet.Repository{ID: row.RepoID, OwnerID: row.OwnerID, OwnerLogin: row.OwnerLogin, FullName: row.FullName}, nil
+	return repositoryOf(row), nil
+}
+
+// RepositoryByName implements faucet.Store.
+func (s *Store) RepositoryByName(ctx context.Context, fullName string) (_ faucet.Repository, err error) {
+	defer func() { err = endedBy(ctx, err) }()
+	rows, err := s.q.GetRepositoriesByName(ctx, []string{strings.ToLower(fullName)})
+	switch {
+	case err != nil:
+		return faucet.Repository{}, xerrors.Errorf("read repository: %w", err)
+	case len(rows) == 0:
+		return faucet.Repository{}, faucet.ErrUnknownRepository
+	}
+	return faucet.Repository{ID: rows[0].RepoID, OwnerID: rows[0].OwnerID, OwnerLogin: rows[0].OwnerLogin, FullName: rows[0].FullName}, nil
+}
+
+// RepositoryIDs implements faucet.Store.
+func (s *Store) RepositoryIDs(ctx context.Context, names []string) (_ map[string]int64, err error) {
+	defer func() { err = endedBy(ctx, err) }()
+	rows, err := s.q.GetRepositoriesByName(ctx, nonNil(names))
+	if err != nil {
+		return nil, xerrors.Errorf("read repositories: %w", err)
+	}
+	ids := make(map[string]int64, len(rows))
+	for _, row := range rows {
+		ids[row.Name] = row.RepoID
+	}
+	return ids, nil
+}
+
+// SubscriptionRepos implements faucet.Store.
+func (s *Store) SubscriptionRepos(ctx context.Context, key faucet.SubscriptionKeyHash) (_ faucet.NamedRepos, err error) {
+	defer func() { err = endedBy(ctx, err) }()
+	rows, err := s.q.SubscriptionRepos(ctx, key[:])
+	if err != nil {
+		return nil, xerrors.Errorf("read the repositories of the subscription: %w", err)
+	}
+	repos := make(faucet.NamedRepos, len(rows))
+	for _, row := range rows {
+		repos[row.Name] = row.RepoID
+	}
+	return repos, nil
+}
+
+// DeleteUnusedSubscriptionRepos implements faucet.Store.
+func (s *Store) DeleteUnusedSubscriptionRepos(ctx context.Context, before time.Time) (_ int64, err error) {
+	defer func() { err = endedBy(ctx, err) }()
+	deleted, err := s.q.DeleteUnusedSubscriptionRepos(ctx, before)
+	if err != nil {
+		return 0, xerrors.Errorf("delete the repositories of old subscriptions: %w", err)
+	}
+	return deleted, nil
+}
+
+// repoLists returns the names of repos in order, and at the same places their
+// IDs, 0 for a name without one.
+func repoLists(repos faucet.NamedRepos) (names []string, ids []int64) {
+	names = nonNil(repos.Names())
+	ids = make([]int64, len(names))
+	for i, name := range names {
+		ids[i] = repos[name]
+	}
+	return names, ids
 }
 
 // OwnerByLogin implements faucet.Store.

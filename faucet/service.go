@@ -58,16 +58,10 @@ type Deps struct {
 	// services by repo grants can find a granted repository's ID. A failed
 	// write is logged, and the delivery goes on.
 	RecordRepositories bool
-	// Redelivered reports whether faucet's redelivery asked GitHub to send
-	// the delivery of this ID again. Such a rename or transfer can come after
-	// a newer one, so it changes no name that GitHub did not confirm.
-	// RecordRepositories needs it: pgstore.Store.Redelivered, or a func that
-	// answers false when the host runs no redelivery.
-	Redelivered func(ctx context.Context, deliveryID string) (bool, error)
 	// GitHubAPIURL is GitHub's REST API, such as https://api.github.com,
 	// which RecordRepositories needs. Before a delivery changes the login of
-	// an account or the names of a repository that the store holds, faucet
-	// asks it, with no token, for the names that GitHub gives them now.
+	// an account that the store holds, faucet asks it, with no token, for the
+	// login that GitHub gives the account now.
 	GitHubAPIURL string
 	// GitHubClient sends those requests. Nil uses http.DefaultClient. The
 	// requests of one delivery end 4 seconds after the first one starts.
@@ -131,7 +125,6 @@ type Service struct {
 	clock         quartz.Clock
 	webhook       *webhookState
 	recordRepos   bool
-	redelivered   func(ctx context.Context, deliveryID string) (bool, error)
 	names         *githubNames
 	waits         *loginLimiter
 	polls         *loginLimiter
@@ -157,8 +150,6 @@ func New(d Deps) (*Service, error) {
 		return nil, xerrors.New("clock is required")
 	case len(d.RawEvents) > 0 && d.RawStore == nil:
 		return nil, xerrors.New("raw events need a RawStore")
-	case d.RecordRepositories && d.Redelivered == nil:
-		return nil, xerrors.New("recording repositories needs Redelivered: pgstore.Store.Redelivered, or a func that answers false when the host runs no redelivery")
 	}
 	offered, err := offeredRawEntries(d.RawEvents)
 	if err != nil {
@@ -183,7 +174,6 @@ func New(d Deps) (*Service, error) {
 		principalFrom: d.PrincipalFrom,
 		clock:         d.Clock,
 		recordRepos:   d.RecordRepositories,
-		redelivered:   d.Redelivered,
 		names:         names,
 		waits:         newLoginLimiter(d.MaxWaitsPerLogin, defaultMaxWaitsPerLogin),
 		polls:         newLoginLimiter(d.MaxPollsPerLogin, defaultMaxPollsPerLogin),

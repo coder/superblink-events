@@ -355,7 +355,7 @@ func TestRawIngestRecordsTheRepository(t *testing.T) {
 
 	github := newNamesStub(t)
 	recording := func(d *faucet.Deps) {
-		d.RecordRepositories, d.Redelivered = true, noRedeliveries
+		d.RecordRepositories = true
 		askingGitHub(github)(d)
 	}
 	named := func(fullName string) map[string]any {
@@ -369,12 +369,11 @@ func TestRawIngestRecordsTheRepository(t *testing.T) {
 		t.Parallel()
 		h := newIngestHarness(t, recording)
 		body := rawPayload(repoID, "", named(testRepo))
-		first := h.clock.Now()
 		code, msg := h.post("push", "d-1", body)
 		require.Equal(t, http.StatusAccepted, code)
 		require.Equal(t, "ignored", msg)
 		require.Zero(t, h.head())
-		require.Equal(t, recorded(testRepo, first), h.store.repos, "a delivery that no interest wants names its repository too")
+		require.Equal(t, recorded(testRepo, h.clock.Now()), h.store.repos, "a delivery that no interest wants names its repository too")
 
 		h.clock.Advance(time.Minute)
 		lease := h.openLease(ingestInterest{})
@@ -384,7 +383,7 @@ func TestRawIngestRecordsTheRepository(t *testing.T) {
 		page := lease.poll()
 		require.Len(t, page.Events, 1)
 		require.Equal(t, body, []byte(page.Events[0].Body))
-		require.Equal(t, recorded(testRepo, first), h.store.repos, "the repository keeps the row of its first delivery")
+		require.Equal(t, recorded(testRepo, h.clock.Now()), h.store.repos, "the repository keeps one row, which says when it was last seen")
 	})
 
 	// The Repositories event that renames a granted repository is a raw event

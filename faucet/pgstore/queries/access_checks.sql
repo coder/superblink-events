@@ -25,14 +25,16 @@ SELECT repo_id::bigint FROM fresh;
 -- unless that one started later, or at the same time when only the stored one
 -- is a denial. A conflict always updates the row, so no
 -- row means no connection. A denial also turns into denials the connection's
--- checks of the repository that the stored check held under its other names,
--- a repository renamed since, whose lookup started at or before the
+-- checks of the repository that the stored check held, and of denied_id, under
+-- its other names, a repository renamed since, whose lookup started at or before the
 -- denial's, so that an older pass of one of those names cannot come back.
 WITH aliased AS (
   SELECT a.repo_id
   FROM faucet_access_checks a
   WHERE @repo_id::bigint = 0 AND a.connection_id = @connection_id AND a.repo = @repo::text
     AND a.repo_id IS NOT NULL
+  UNION
+  SELECT @denied_id::bigint WHERE @denied_id::bigint > 0
 ), aliases AS (
   UPDATE faucet_access_checks a
   SET repo_id = NULL, checked_at = @checked_at::timestamptz

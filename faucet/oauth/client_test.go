@@ -138,8 +138,46 @@ func TestBindGrantsNamesTheAccountThatHoldsTheLoginNow(t *testing.T) {
 	require.Equal(t, []string{"org:Coder#7"}, bound)
 	_, err = oauth.BindGrants(ctx, owners, []string{"org:coder#8"})
 	require.ErrorContains(t, err, "org:coder#8 names account 8, and Superblink Events' latest delivery gives coder to account 7")
-	for _, grant := range []string{"org:coder#07", "org:coder#", "org:#7", "org:coder/faucet", "repo:coder", "everything"} {
+	for _, grant := range []string{"org:coder#07", "org:coder#", "org:#7", "org:coder/faucet", "repo:coder", "repo:coder/faucet#", "repo:coder/faucet#07", "repo:#7", "everything"} {
 		_, err = oauth.BindGrants(ctx, owners, []string{grant})
-		require.ErrorContains(t, err, "is not repo:<owner>/<name>, org:<login>, org:<login>#<account ID>, members:<account ID>, source:<name>, source:<name>#<source ID> or all", grant)
+		require.ErrorContains(t, err, "is not repo:<owner>/<name>, repo:<owner>/<name>#<repository ID>, org:<login>, org:<login>#<account ID>, members:<account ID>, source:<name>, source:<name>#<source ID> or all", grant)
 	}
+}
+
+// An operator writes a repo grant by name, and the client holds it for the
+// repository that the name finds now. One that no delivery has named yet keeps
+// the name alone, so that an operator can grant it ahead.
+func TestBindGrantsNamesTheRepositoryThatTheNameFindsNow(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	board := faucet.Repository{ID: 42, OwnerID: 7, OwnerLogin: "coder", FullName: "coder/Board"}
+	repos := fakeRepos{repos: map[string]faucet.Repository{"coder/Board": board, "coder/coord": board}}
+
+	bound, err := oauth.BindGrants(ctx, repos, []string{"repo:CODER/board", "repo:coder/coord", "repo:coder/board#42", "repo:coder/later"})
+	require.NoError(t, err)
+	require.Equal(t, []string{"repo:coder/Board#42", "repo:coder/Board#42", "repo:coder/Board#42", "repo:coder/later"}, bound)
+	_, err = oauth.BindGrants(ctx, repos, []string{"repo:coder/board#41"})
+	require.ErrorContains(t, err, "repo:coder/board#41 names repository 41, and coder/board is repository 42 now")
+	_, err = oauth.BindGrants(ctx, repos, []string{"repo:coder/later#50"})
+	require.ErrorIs(t, err, faucet.ErrUnknownRepository)
+}
+
+// An update keeps a repo grant that the client holds, and refuses a name that
+// would move it to another repository unseen.
+func TestRebindGrantsKeepsTheRepositoriesThatTheClientHolds(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	repos := fakeRepos{repos: map[string]faucet.Repository{"coder/coord": {ID: 43, OwnerID: 7, OwnerLogin: "coder", FullName: "coder/coord"}}}
+	held := []string{"repo:coder/coord#42", "repo:coder/later"}
+
+	got, err := oauth.RebindGrants(ctx, repos, held, []string{"repo:coder/coord#42", "repo:coder/later"})
+	require.NoError(t, err)
+	require.Equal(t, held, got)
+	_, err = oauth.RebindGrants(ctx, repos, held, []string{"repo:coder/coord"})
+	require.ErrorContains(t, err, "the client holds repo:coder/coord#42, and coder/coord is repository 43 now: write repo:coder/coord#42 to keep that grant, or repo:coder/coord#43 for the repository that holds the name now")
+	got, err = oauth.RebindGrants(ctx, repos, held, []string{"repo:coder/coord#43"})
+	require.NoError(t, err, "naming the repository is a choice")
+	require.Equal(t, []string{"repo:coder/coord#43"}, got)
+	_, err = oauth.RebindGrants(ctx, fakeRepos{}, held, []string{"repo:coder/coord"})
+	require.ErrorContains(t, err, "no repository holds the name coder/coord now, and the client holds repo:coder/coord#42")
 }

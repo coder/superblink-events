@@ -64,6 +64,23 @@ func (a *fakeAuthorizer) RepoIDFresh(ctx context.Context, p faucet.Principal, re
 	return a.RepoID(ctx, p, repo)
 }
 
+// RepoByIDFresh lets p read a repository that it can read under some name. A
+// call is recorded with the ID that it asked for.
+func (a *fakeAuthorizer) RepoByIDFresh(_ context.Context, p faucet.Principal, id int64, _ string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.calls = append(a.calls, fmt.Sprintf("%s #%d", p.Login, id))
+	if a.err != nil {
+		return a.err
+	}
+	for _, readable := range a.repos {
+		if readable == id {
+			return nil
+		}
+	}
+	return faucet.ErrNoAccess
+}
+
 func (a *fakeAuthorizer) callCount() int {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -279,10 +296,7 @@ func TestNewRequiresCollaborators(t *testing.T) {
 		"authorizer":     func(d *faucet.Deps) { d.Authorizer = nil },
 		"principal from": func(d *faucet.Deps) { d.PrincipalFrom = nil },
 		"clock":          func(d *faucet.Deps) { d.Clock = nil },
-		"redelivered": func(d *faucet.Deps) {
-			d.RecordRepositories, d.GitHubAPIURL = true, "https://api.github.com"
-		},
-		"github api url": func(d *faucet.Deps) { d.RecordRepositories, d.Redelivered = true, noRedeliveries },
+		"github api url": func(d *faucet.Deps) { d.RecordRepositories = true },
 	} {
 		deps := testDeps(&fakeStore{})
 		mutate(&deps)

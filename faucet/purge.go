@@ -9,6 +9,12 @@ import (
 	"cdr.dev/slog/v3"
 )
 
+// subscriptionReposTTL is how long after its last subscribe a subscription's
+// repositories are kept, so that a subscriber that was down comes back to the
+// same ones. An event is kept for as long by default, so a subscriber that
+// stays away longer has lost events too.
+const subscriptionReposTTL = 30 * 24 * time.Hour
+
 // Purge deletes the events received before the given time. Hosts call it on a
 // schedule with the time that their retention rule gives, for example 30 days
 // ago. It refuses the zero time and a time in the future, because either would
@@ -17,7 +23,9 @@ import (
 // Purge also deletes the webhook subscriptions that have expired, because
 // each holds a sealed secret that no longer has a use. It does that whether or
 // not webhook delivery is on. The deliveries that such a subscription still
-// held end with it, and the result counts them in EndedDeliveries.
+// held end with it, and the result counts them in EndedDeliveries. Which
+// repositories its names meant stays for subscriptionReposTTL after its last
+// subscribe.
 //
 // Purge records the highest ID it deleted as the purge mark. A wait or poll
 // whose cursor is below the mark learns that events were lost, through
@@ -48,6 +56,10 @@ func (s *Service) Purge(ctx context.Context, before time.Time) (PurgeResult, err
 	if err != nil {
 		return PurgeResult{}, xerrors.Errorf("purge subscriptions: %w", err)
 	}
+	forgotten, err := s.store.DeleteUnusedSubscriptionRepos(ctx, now.Add(-subscriptionReposTTL))
+	if err != nil {
+		return PurgeResult{}, xerrors.Errorf("purge the repositories of old subscriptions: %w", err)
+	}
 	res, err := s.store.Purge(ctx, before)
 	if err != nil {
 		return PurgeResult{}, xerrors.Errorf("purge events: %w", err)
@@ -55,7 +67,7 @@ func (s *Service) Purge(ctx context.Context, before time.Time) (PurgeResult, err
 	res.ExpiredSubscriptions, res.EndedDeliveries = subscriptions, ended
 	fields := []slog.Field{
 		slog.F("deleted", res.Deleted), slog.F("purged_through", res.PurgedThrough), slog.F("before", before),
-		slog.F("expired_subscriptions_deleted", subscriptions),
+		slog.F("expired_subscriptions_deleted", subscriptions), slog.F("subscription_repos_deleted", forgotten),
 	}
 	if s.raw != nil {
 		res = s.purgeRaw(ctx, res, now, before)

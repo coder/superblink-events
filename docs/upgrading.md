@@ -2,6 +2,17 @@
 
 The server applies every schema change at start (on Vercel, in production only, see [deploy.md](deploy.md#previews-are-off-on-purpose)). This page lists what else an upgrade asks of you.
 
+## To subscriptions that follow a repository (migrations 29 to 31)
+
+A subscription, the `repos` of a subscription, and a `repo:` grant now follow a repository by its ID, so a rename ends none of them (see [security.md](security.md#repository-names)). Superblink Events takes a repository's name from its latest delivery, whatever the event, and no longer asks GitHub about repositories. What the sections below say about a quarantined repository, and about fixing its row by hand, no longer applies. A quarantined account works as before.
+
+- **Stale names correct themselves** with the next delivery of each repository. A subscription by `repo` that is live at the upgrade keeps the repository that it had. One with `repos` takes the repositories that its names find at its next renewal, so one that lists an old name which another repository holds by now gets that one: subscribe again with the current name.
+- **`repo:` grants made before** hold no ID, and cover whichever repository their name finds. To bind one, set it again with `faucet clients update`. That ends the client's membership subscriptions, as any change of a grant does.
+- **The migrations** are `000029_repo_names`, `000030_raw_lease_repos` and `000031_repo_grant_ids`. The first reads `faucet_events` once, for the names that its events carried. `faucet_repos.quarantined_at` and `faucet_repo_renames` stay and have no reader.
+- **A rolling deploy:** an instance of the build before that is already running keeps working, and renews by name as before. It reads no `repo:` grant with an ID, so set no `repo:` grant until every instance runs the new build. One that starts after the migrations can't (`no migration found for version 31`).
+- **A rollback** past these migrations must also apply their down files, the newest first (see [deploy.md](deploy.md#rolling-back)). They forget which repository each subscription had and take the IDs off the `repo:` grants.
+- **A host that embeds Superblink Events:** `Deps.Redelivered`, `Service.RedeliveryWants` and `Store.RenameRepository` are gone. Give `Service.RawWants` to `redelivery.Deps.Wants`. An `Authorizer` needs `RepoByIDFresh`, `EventFilter.Repos` replaces `RepoNames`, and a `Store` of your own must pass the new `storetest` subtests.
+
 ## To one MCP endpoint for all webhook sources
 
 `/webhooks/mcp` serves every [webhook source](webhook-sources.md#read-several-sources) that the caller may read, with one login. The endpoint of each source stays as it is, and so does every client. There is no migration, and the firewall rule "Rate limit MCP" already covers the path.

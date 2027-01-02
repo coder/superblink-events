@@ -479,19 +479,20 @@ WITH line AS (
       OR ($1::text = 'all' AND e.source_id = 0
         AND e.id - e.all_offset > $5::bigint AND e.id - e.all_offset <= $6::bigint)
     )
-    AND (cardinality($7::text[]) = 0 OR lower(e.repo_name) = ANY($7::text[]))
-    AND (cardinality($8::text[]) = 0 OR e.type = ANY($8::text[]))
-    AND ($9::text = '' OR e.head_sha = $9::text)
-    AND ($10::int = 0 OR $10::int = ANY(e.prs))
-    AND ($11::bigint = 0 OR faucet_matches_membership(
-      e.id, $11::bigint, $12::boolean, $13::boolean))
+    AND (cardinality($7::bigint[]) + cardinality($8::text[]) = 0
+      OR e.repo_id = ANY($7::bigint[]) OR lower(e.repo_name) = ANY($8::text[]))
+    AND (cardinality($9::text[]) = 0 OR e.type = ANY($9::text[]))
+    AND ($10::text = '' OR e.head_sha = $10::text)
+    AND ($11::int = 0 OR $11::int = ANY(e.prs))
+    AND ($12::bigint = 0 OR faucet_matches_membership(
+      e.id, $12::bigint, $13::boolean, $14::boolean))
     AND NOT EXISTS (
-      SELECT 1 FROM jsonb_to_recordset($14::text::jsonb) AS f(field text, matches text[], types text[], ignore_case boolean)
+      SELECT 1 FROM jsonb_to_recordset($15::text::jsonb) AS f(field text, matches text[], types text[], ignore_case boolean)
       WHERE e.type = ANY(f.types)
         AND NOT COALESCE(CASE WHEN f.ignore_case THEN lower(e.data ->> f.field) ELSE e.data ->> f.field END = ANY(f.matches), false)
     )
   ORDER BY CASE $1::text WHEN 'repo' THEN e.repo_seq WHEN 'owner' THEN e.owner_seq WHEN 'source' THEN e.source_seq ELSE e.id - e.all_offset END
-  LIMIT $15
+  LIMIT $16
 )
 SELECT
   line.head,
@@ -510,6 +511,7 @@ type PollLineParams struct {
 	SourceID     int64
 	After        int64
 	Through      int64
+	RepoIds      []int64
 	RepoNames    []string
 	Types        []string
 	HeadSha      string
@@ -560,6 +562,7 @@ func (q *Queries) PollLine(ctx context.Context, arg PollLineParams) ([]PollLineR
 		arg.SourceID,
 		arg.After,
 		arg.Through,
+		pq.Array(arg.RepoIds),
 		pq.Array(arg.RepoNames),
 		pq.Array(arg.Types),
 		arg.HeadSha,
@@ -692,21 +695,22 @@ WITH mark AS (
       OR ($1::text = 'source' AND e.source_id = $4::bigint AND e.source_id > 0)
       OR ($1::text = 'all' AND e.source_id = 0)
     )
-    AND (cardinality($5::text[]) = 0 OR lower(e.repo_name) = ANY($5::text[]))
-    AND e.id > $6
-    AND e.id <= $7::bigint
-    AND (cardinality($8::text[]) = 0 OR e.type = ANY($8::text[]))
-    AND ($9::text = '' OR e.head_sha = $9::text)
-    AND ($10::int = 0 OR $10::int = ANY(e.prs))
-    AND ($11::bigint = 0 OR faucet_matches_membership(
-      e.id, $11::bigint, $12::boolean, $13::boolean))
+    AND (cardinality($5::bigint[]) + cardinality($6::text[]) = 0
+      OR e.repo_id = ANY($5::bigint[]) OR lower(e.repo_name) = ANY($6::text[]))
+    AND e.id > $7
+    AND e.id <= $8::bigint
+    AND (cardinality($9::text[]) = 0 OR e.type = ANY($9::text[]))
+    AND ($10::text = '' OR e.head_sha = $10::text)
+    AND ($11::int = 0 OR $11::int = ANY(e.prs))
+    AND ($12::bigint = 0 OR faucet_matches_membership(
+      e.id, $12::bigint, $13::boolean, $14::boolean))
     AND NOT EXISTS (
-      SELECT 1 FROM jsonb_to_recordset($14::text::jsonb) AS f(field text, matches text[], types text[], ignore_case boolean)
+      SELECT 1 FROM jsonb_to_recordset($15::text::jsonb) AS f(field text, matches text[], types text[], ignore_case boolean)
       WHERE e.type = ANY(f.types)
         AND NOT COALESCE(CASE WHEN f.ignore_case THEN lower(e.data ->> f.field) ELSE e.data ->> f.field END = ANY(f.matches), false)
     )
   ORDER BY e.id
-  LIMIT $15
+  LIMIT $16
 )
 SELECT
   head.max_id AS head,
@@ -721,6 +725,7 @@ type ScanEventsParams struct {
 	RepoID       int64
 	OwnerID      int64
 	SourceID     int64
+	RepoIds      []int64
 	RepoNames    []string
 	AfterID      int64
 	Through      int64
@@ -751,6 +756,7 @@ func (q *Queries) ScanEvents(ctx context.Context, arg ScanEventsParams) ([]ScanE
 		arg.RepoID,
 		arg.OwnerID,
 		arg.SourceID,
+		pq.Array(arg.RepoIds),
 		pq.Array(arg.RepoNames),
 		arg.AfterID,
 		arg.Through,
