@@ -42,7 +42,7 @@ The arguments of the wait tool, `events/poll`, `events/subscribe` and `events/un
 
 **`owner` and `all` are for [service clients](service-accounts.md#grants) only.** Any other caller, a user of the [browser login](browser-login.md), gets `Forbidden` (-32024) from `events/poll` and `events/subscribe`, and an error result from the wait tool, which tells it to name one repository with `repo`. A service needs a grant that covers the target.
 
-With `owner` or `all`, `repos` (a list of `owner/name`) keeps the events of those repositories only. It matches the full name that each delivery carried, ignoring case, and with `owner` each entry must be a repository of that owner.
+With `owner` or `all`, `repos` (a list of `owner/name`) keeps the events of those repositories only. Each name means the repository that it finds when the call is made, ignoring case, so the events match under any name that the repository has had or takes later. A subscription keeps those repositories when it renews (see [security.md](security.md#repository-names)). A name that no delivery has carried yet matches the first repository whose deliveries carry it. With `owner`, each entry must start with that owner's login.
 
 An `owner` target reads only the typed events stored since Superblink Events added owner targets, because an older event does not record its owner. An `all` target reads every GitHub event.
 

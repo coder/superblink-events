@@ -8,7 +8,6 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
-	"strings"
 	"sync"
 	"time"
 
@@ -40,17 +39,14 @@ var (
 	// errNoLookupSlot says that the process ran maxConcurrentLookups lookups
 	// for the whole budget of the delivery.
 	errNoLookupSlot = xerrors.New("Superblink Events asked GitHub as often at once as it may for the whole time it may wait")
-	// errGitHubNotFound is GitHub's 404: no such account, or a repository
-	// that is private or deleted, which GitHub does not tell apart for a
-	// client with no token.
+	// errGitHubNotFound is GitHub's 404: no such account.
 	errGitHubNotFound = xerrors.New("GitHub answered 404")
 )
 
-// githubNames asks GitHub's REST API, with no token, for the names that
-// GitHub gives an account or a public repository now. GitHub signs only the
-// body of a delivery and gives no time, so a body that someone kept cannot be
-// told from a fresh one, and only GitHub can say whether its names are
-// current.
+// githubNames asks GitHub's REST API, with no token, for the login that
+// GitHub gives an account now. GitHub signs only the body of a delivery and
+// gives no time, so a body that someone kept cannot be told from a fresh one,
+// and only GitHub can say whether its login is current.
 type githubNames struct {
 	base   *url.URL
 	client *http.Client
@@ -135,28 +131,6 @@ func (a *deliveryAsks) account(id int64) (Owner, error) {
 		return Owner{}, xerrors.New("GitHub answered with another account or a login that is not valid")
 	}
 	return Owner{ID: body.ID, Login: body.Login}, nil
-}
-
-// repository returns the repository id with the names that GitHub gives it
-// now, and errGitHubNotFound when it is private or deleted.
-func (a *deliveryAsks) repository(id int64) (Repository, error) {
-	var body struct {
-		ID       int64  `json:"id"`
-		FullName string `json:"full_name"`
-		Owner    struct {
-			ID    int64  `json:"id"`
-			Login string `json:"login"`
-		} `json:"owner"`
-	}
-	if err := a.names.get(a.context(), fmt.Sprintf("/repositories/%d", id), &body); err != nil {
-		return Repository{}, err
-	}
-	repo := Repository{ID: body.ID, OwnerID: body.Owner.ID, OwnerLogin: body.Owner.Login, FullName: body.FullName}
-	owner, _, err := githubapi.ParseRepo(repo.FullName)
-	if repo.ID != id || err != nil || !strings.EqualFold(owner, repo.OwnerLogin) || repo.Validate() != nil {
-		return Repository{}, xerrors.New("GitHub answered with another repository or names that are not valid")
-	}
-	return repo, nil
 }
 
 // mayAsk records that faucet asks about the account id now, unless it did so

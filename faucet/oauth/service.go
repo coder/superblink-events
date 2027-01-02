@@ -55,6 +55,7 @@ func liveClient(ctx context.Context, store Store, id string) (Client, error) {
 // owners. faucet.Store does.
 type Repositories interface {
 	RepositoryByName(ctx context.Context, fullName string) (faucet.Repository, error)
+	RepositoryByID(ctx context.Context, id int64) (faucet.Repository, error)
 	OwnerByLogin(ctx context.Context, login string) (faucet.Owner, error)
 }
 
@@ -72,8 +73,9 @@ type GrantNames interface {
 
 // ServiceAccess is the faucet.Authorizer and the faucet.ServiceGrants of
 // services. A grant names a repository, an account or every repository, and a
-// grant of an account covers its repositories by the account's ID. Names
-// match as GitHub matches them, ignoring case. The IDs come from the
+// grant of an account covers its repositories by the account's ID. A grant of a
+// repository covers the one of its ID, or without an ID the one that its name
+// finds now. Names match as GitHub matches them, ignoring case. The IDs come from the
 // deliveries that named the repositories, so a service never calls GitHub,
 // and a repository or an owner that no delivery has named yet is not
 // readable.
@@ -114,6 +116,25 @@ func (a ServiceAccess) RepoIDFresh(ctx context.Context, p faucet.Principal, repo
 		return 0, err
 	}
 	return a.repoGranted(ctx, grants, repo)
+}
+
+// RepoByIDFresh implements faucet.Authorizer with the grants that the client
+// holds in the store now.
+func (a ServiceAccess) RepoByIDFresh(ctx context.Context, p faucet.Principal, id int64, repo string) error {
+	grants, err := a.liveGrants(ctx, p)
+	if err != nil {
+		return err
+	}
+	return a.idGranted(ctx, grants, id, repo)
+}
+
+// RepoByID is RepoByIDFresh with the grants that p holds.
+func (a ServiceAccess) RepoByID(ctx context.Context, p faucet.Principal, id int64, repo string) error {
+	grants, err := heldGrants(p)
+	if err != nil {
+		return err
+	}
+	return a.idGranted(ctx, grants, id, repo)
 }
 
 // OwnerID implements faucet.ServiceGrants with the grants that p holds.
@@ -177,22 +198,17 @@ func (a ServiceAccess) liveGrants(ctx context.Context, p faucet.Principal) ([]cl
 	return parseGrants(c.Grants), nil
 }
 
-// repoGranted returns the ID of repo when a grant names it, names every
-// repository, or names the account that owns it.
+// repoGranted returns the ID of repo when a grant covers the repository that
+// the name finds.
 func (a ServiceAccess) repoGranted(ctx context.Context, grants []clientGrant, repo string) (int64, error) {
 	repoOwner, _, err := githubapi.ParseRepo(repo)
 	if err != nil {
 		return 0, err
 	}
-	named := slices.ContainsFunc(grants, func(g clientGrant) bool { return g.all || strings.EqualFold(g.repo, repo) })
-	notGranted := xerrors.Errorf("no grant of this service names %s: %w", repo, faucet.ErrNoAccess)
-	if !named && !slices.ContainsFunc(grants, clientGrant.namesAnAccount) {
-		return 0, notGranted
-	}
 	r, err := a.repos.RepositoryByName(ctx, repo)
 	switch {
 	case xerrors.Is(err, faucet.ErrUnknownRepository):
-		if !named {
+		if !slices.ContainsFunc(grants, func(g clientGrant) bool { return g.all || strings.EqualFold(g.repo, repo) }) {
 			// Only a grant that names the repository or its owner learns
 			// that faucet has not seen it, so a service cannot probe which
 			// repositories of other owners faucet hears from.
@@ -201,16 +217,74 @@ func (a ServiceAccess) repoGranted(ctx context.Context, grants []clientGrant, re
 			case err != nil:
 				return 0, err
 			case !granted:
-				return 0, notGranted
+				return 0, errNotGranted(grants, repo)
 			}
 		}
 		return 0, xerrors.Errorf("Superblink Events has received no webhook delivery from %s yet, so it cannot tell which repository the grant names; it can once GitHub sends one: %w", repo, faucet.ErrNoAccess)
 	case err != nil:
 		return 0, xerrors.Errorf("look up the repository: %w", err)
-	case named || slices.ContainsFunc(grants, func(g clientGrant) bool { return g.accountID == r.OwnerID }):
-		return r.ID, nil
 	}
-	return 0, notGranted
+	granted, err := a.covers(ctx, grants, r)
+	switch {
+	case err != nil:
+		return 0, err
+	case !granted:
+		return 0, errNotGranted(grants, repo)
+	}
+	return r.ID, nil
+}
+
+// idGranted returns nil when a grant covers the repository of id, which the
+// caller named repo.
+func (a ServiceAccess) idGranted(ctx context.Context, grants []clientGrant, id int64, repo string) error {
+	r, err := a.repos.RepositoryByID(ctx, id)
+	switch {
+	case xerrors.Is(err, faucet.ErrUnknownRepository):
+		return errNotGranted(grants, repo)
+	case err != nil:
+		return xerrors.Errorf("look up the repository: %w", err)
+	}
+	granted, err := a.covers(ctx, grants, r)
+	switch {
+	case err != nil:
+		return err
+	case !granted:
+		return errNotGranted(grants, repo)
+	}
+	return nil
+}
+
+// covers reports whether a grant names every repository, the account that
+// owns r, or r: by its ID, or for a grant without one by a name that finds r.
+func (a ServiceAccess) covers(ctx context.Context, grants []clientGrant, r faucet.Repository) (bool, error) {
+	if slices.ContainsFunc(grants, func(g clientGrant) bool {
+		return g.all || g.namesAnAccount() && g.accountID == r.OwnerID || g.repoID > 0 && g.repoID == r.ID
+	}) {
+		return true, nil
+	}
+	for _, g := range grants {
+		if g.repo == "" || g.repoID > 0 {
+			continue
+		}
+		named, err := a.repos.RepositoryByName(ctx, g.repo)
+		switch {
+		case xerrors.Is(err, faucet.ErrUnknownRepository):
+		case err != nil:
+			return false, xerrors.Errorf("look up the repository of a grant: %w", err)
+		case named.ID == r.ID:
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// errNotGranted is the error of a service that may not read repo. A grant that
+// was made for the repository that held the name then says so.
+func errNotGranted(grants []clientGrant, repo string) error {
+	if slices.ContainsFunc(grants, func(g clientGrant) bool { return g.repoID > 0 && strings.EqualFold(g.repo, repo) }) {
+		return xerrors.Errorf("the grant repo:%s names a repository that has another name now, and %s is another one: %w", repo, repo, faucet.ErrNoAccess)
+	}
+	return xerrors.Errorf("no grant of this service names %s: %w", repo, faucet.ErrNoAccess)
 }
 
 // ownerOfGranted reports whether a grant names the account that holds login.

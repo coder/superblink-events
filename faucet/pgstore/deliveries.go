@@ -3,6 +3,7 @@ package pgstore
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"time"
 
 	"golang.org/x/xerrors"
@@ -30,12 +31,17 @@ func (s *Store) ScanTargets(ctx context.Context, now time.Time, maxPending, limi
 		if err != nil {
 			return nil, err
 		}
+		var repos faucet.NamedRepos
+		if err := json.Unmarshal(row.Repos, &repos); err != nil {
+			return nil, xerrors.Errorf("decode the repositories of a subscription: %w", err)
+		}
 		targets[i] = faucet.ScanTarget{
 			KeyHash:        key,
 			Principal:      row.Principal,
 			EventTypes:     row.EventTypes,
 			Arguments:      row.Arguments,
 			Target:         target,
+			Repos:          repos,
 			ScannedThrough: row.ScannedThrough,
 			Pending:        row.Pending,
 		}

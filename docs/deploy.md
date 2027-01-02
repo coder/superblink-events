@@ -7,6 +7,7 @@ Superblink Events is one Go binary plus Postgres 13 or newer. This repository de
 - The server applies pending migrations at startup, before it serves a request.
 - `DATABASE_URL` serves requests and can be a transaction-mode pooler, such as Neon's pooled URL.
 - When `DATABASE_URL_UNPOOLED` is set, migrations run over it instead. They hold a session-level advisory lock that a pooler doesn't keep.
+- Vercel stops a server that doesn't listen within 30 seconds of its start, and the migrations count. One that is stopped halfway leaves the schema dirty, and no instance starts until you [repair it](#a-migration-that-failed). Before you merge a migration that reads or rewrites a large table, time it on a copy with as many rows as production.
 
 ## Vercel
 
@@ -112,6 +113,18 @@ Each `/cron/*` route answers 200 with a JSON object, and the result type in the 
 
 - Redeploy a build that embeds the migration.
 - Roll back, then at once apply the migration's `.down.sql` from `faucet/pgstore/migrations/` with golang-migrate against the `faucet_schema_migrations` table. In that order, because production migrates at start: an instance of the newer build that starts after the down migration applies it again. Between the two steps the older build cannot start, so Superblink Events serves nothing. Read the down file first: some drop state. For example, `000007_gap_pending` drops gaps that are owed but not yet sent.
+
+### A migration that failed
+
+Every start fails with `Dirty database version N`. Each migration runs in one transaction, so one that was stopped leaves nothing behind but the mark.
+
+1. Roll back to the deployment before it with `vercel rollback <deployment>`. It can't start yet.
+2. Wait for a `/cron/deliver` request in the logs of that older deployment, which is at most a minute or two. Until then the cron can still start the newer build, which runs the migration again and sets the mark again.
+3. End what is left of the migration. Postgres can keep running a statement after its server was stopped, and even commit it. Look in `pg_stat_activity` for a session that runs the migration, and end it with `SELECT pg_terminate_backend(<pid>)`.
+4. Check that nothing of migration N exists, then run `UPDATE faucet_schema_migrations SET version = <N - 1>, dirty = false WHERE version = <N> AND dirty`.
+5. Revert the migration on `main`. A rollback stops Vercel from giving new deployments the production domain, so promote the deployment of the revert with `vercel promote <deployment>`, which turns that on again.
+
+GitHub doesn't resend what failed in between unless [redelivery](redelivery.md) is on.
 
 ### Rotate the database credentials
 

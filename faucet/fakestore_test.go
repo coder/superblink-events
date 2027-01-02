@@ -29,9 +29,22 @@ func (s *fakeStore) nowLocked() time.Time {
 type fakeRepo struct {
 	repo   faucet.Repository
 	seenAt time.Time
-	// quarantined is set by a rename from a name that repo did not hold, and
-	// cleared only by an answer of GitHub. A quarantined row resolves no name.
-	quarantined bool
+	// inDoubt is set once deliveries disagree about the owner.
+	inDoubt bool
+}
+
+// fakeFormerName is a full name, in lower case, that the repository id had.
+type fakeFormerName struct {
+	id     int64
+	name   string
+	leftAt time.Time
+}
+
+// fakeSubRepos are the repositories that a subscription's names meant.
+type fakeSubRepos struct {
+	principal string
+	repos     faucet.NamedRepos
+	usedAt    time.Time
 }
 
 type fakeRepoOwner struct {
@@ -40,11 +53,43 @@ type fakeRepoOwner struct {
 }
 
 func (s *fakeStore) RecordRepository(_ context.Context, repo faucet.Repository, seenAt time.Time) error {
-	return s.writeRepository(repo, func() {
-		if !slices.ContainsFunc(s.repos, func(r fakeRepo) bool { return r.repo.ID == repo.ID }) {
-			s.repos = append(s.repos, fakeRepo{repo: repo, seenAt: seenAt})
+	if err := repo.Validate(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.repoWrites++
+	if s.repoErr != nil {
+		return s.repoErr
+	}
+	i := slices.IndexFunc(s.repos, func(r fakeRepo) bool { return r.repo.ID == repo.ID })
+	if i < 0 {
+		s.repos = append(s.repos, fakeRepo{repo: repo, seenAt: seenAt})
+		return nil
+	}
+	held := s.repos[i]
+	if !seenAt.After(faucet.RepositorySeenLate) || held.seenAt.After(seenAt) || held.repo == repo && seenAt.Sub(held.seenAt) < faucet.RepositorySeenInterval {
+		return nil
+	}
+	if held.repo.OwnerID != repo.OwnerID {
+		if s.formerOwners == nil {
+			s.formerOwners = map[[2]int64]bool{}
 		}
-	})
+		s.formerOwners[[2]int64{repo.ID, held.repo.OwnerID}] = true
+		if held.inDoubt || s.formerOwners[[2]int64{repo.ID, repo.OwnerID}] {
+			s.repos[i].inDoubt = true
+			return faucet.ErrOwnerInDoubt
+		}
+	}
+	for _, name := range []string{strings.ToLower(held.repo.FullName), strings.ToLower(s.currentNameLocked(held.repo))} {
+		if name == "" || name == strings.ToLower(repo.FullName) {
+			continue
+		}
+		s.formerNames = slices.DeleteFunc(s.formerNames, func(f fakeFormerName) bool { return f.id == repo.ID && f.name == name })
+		s.formerNames = append(s.formerNames, fakeFormerName{id: repo.ID, name: name, leftAt: seenAt})
+	}
+	s.repos[i] = fakeRepo{repo: repo, seenAt: seenAt, inDoubt: held.inDoubt}
+	return nil
 }
 
 // lockName takes the lock of key, waiting at most wait, as the advisory lock
@@ -68,61 +113,6 @@ func (s *fakeStore) lockName(key string, wait time.Duration) (func(), bool) {
 	case <-timeout.C:
 		return nil, false
 	}
-}
-
-func (s *fakeStore) RenameRepository(_ context.Context, rename faucet.RepositoryRename, seenAt time.Time, lookup faucet.Lookup[faucet.Repository]) (faucet.RenameOutcome, error) {
-	seen := false
-	if err := s.writeRepository(rename.Repo, func() {
-		seen = s.renameBodies[rename.Body]
-		if s.renameBodies == nil {
-			s.renameBodies = map[[32]byte]bool{}
-		}
-		s.renameBodies[rename.Body] = true
-	}); err != nil || seen {
-		return faucet.RenameSeenBefore, err
-	}
-	unlock, ok := s.lockName(fmt.Sprintf("repo:%d", rename.Repo.ID), lookup.Wait)
-	if !ok {
-		s.mu.Lock()
-		delete(s.renameBodies, rename.Body)
-		s.mu.Unlock()
-		return 0, faucet.ErrNameBusy
-	}
-	defer unlock()
-	current, err := lookup.Ask()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	i := slices.IndexFunc(s.repos, func(r fakeRepo) bool { return r.repo.ID == rename.Repo.ID })
-	answered := err == nil && current.ID == rename.Repo.ID && current.Validate() == nil
-	switch {
-	case answered && strings.EqualFold(current.FullName, rename.From) && !strings.EqualFold(current.FullName, rename.Repo.FullName):
-		if i < 0 {
-			s.repos = append(s.repos, fakeRepo{repo: current, seenAt: seenAt})
-			i = len(s.repos) - 1
-		}
-		s.repos[i].quarantined = true
-		return faucet.RenameQuarantined, nil
-	case answered:
-		s.recordOwnerLocked(faucet.Owner{ID: current.OwnerID, Login: current.OwnerLogin})
-		if i >= 0 {
-			s.repos = slices.Delete(s.repos, i, i+1)
-		}
-		s.repos = append(s.repos, fakeRepo{repo: current, seenAt: seenAt})
-		return faucet.RenameConfirmed, nil
-	}
-	held := i >= 0 && s.holdsLocked(s.repos[i].repo, rename.From)
-	switch {
-	case i < 0:
-		s.repos = append(s.repos, fakeRepo{repo: rename.Repo, seenAt: seenAt})
-		return faucet.Renamed, nil
-	case rename.Late && (s.repos[i].quarantined || !held):
-		return faucet.RenameLate, nil
-	case held && !s.repos[i].quarantined:
-		s.repos[i] = fakeRepo{repo: rename.Repo, seenAt: seenAt}
-		return faucet.Renamed, nil
-	}
-	s.repos[i].quarantined = true
-	return faucet.RenameQuarantined, nil
 }
 
 func (s *fakeStore) AddOwner(_ context.Context, owner faucet.Owner) (bool, error) {
@@ -218,20 +208,21 @@ func (s *fakeStore) recordOwnerLocked(owner faucet.Owner) {
 	s.owners[owner.ID] = fakeRepoOwner{login: owner.Login}
 }
 
-// writeRepository counts a write of repo and, unless it fails, runs write
-// under the lock.
-func (s *fakeStore) writeRepository(repo faucet.Repository, write func()) error {
-	if err := repo.Validate(); err != nil {
-		return err
-	}
+func (s *fakeStore) RepositoryByID(_ context.Context, id int64) (faucet.Repository, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.repoWrites++
 	if s.repoErr != nil {
-		return s.repoErr
+		return faucet.Repository{}, s.repoErr
 	}
-	write()
-	return nil
+	for _, r := range s.repos {
+		if r.repo.ID == id {
+			if r.inDoubt {
+				r.repo.OwnerID = 0
+			}
+			return r.repo, nil
+		}
+	}
+	return faucet.Repository{}, faucet.ErrUnknownRepository
 }
 
 func (s *fakeStore) RepositoryByName(_ context.Context, fullName string) (faucet.Repository, error) {
@@ -240,24 +231,111 @@ func (s *fakeStore) RepositoryByName(_ context.Context, fullName string) (faucet
 	if s.repoErr != nil {
 		return faucet.Repository{}, s.repoErr
 	}
-	login, name, _ := strings.Cut(fullName, "/")
-	id, owner, ok := s.ownerLocked(login)
-	if !ok {
-		return faucet.Repository{}, faucet.ErrUnknownRepository
+	return s.repositoryByNameLocked(strings.ToLower(fullName))
+}
+
+func (s *fakeStore) repositoryByNameLocked(fullName string) (faucet.Repository, error) {
+	type candidate struct {
+		repo faucet.Repository
+		past bool
+		at   time.Time
 	}
-	var found *fakeRepo
-	for i, r := range s.repos {
-		_, held, _ := strings.Cut(r.repo.FullName, "/")
-		if r.repo.OwnerID == id && strings.EqualFold(held, name) &&
-			(found == nil || r.seenAt.After(found.seenAt) || r.seenAt.Equal(found.seenAt) && r.repo.ID > found.repo.ID) {
-			found = &s.repos[i]
+	var found *candidate
+	consider := func(c candidate) {
+		if found == nil || !c.past && found.past || c.past == found.past && (c.at.After(found.at) || c.at.Equal(found.at) && c.repo.ID > found.repo.ID) {
+			found = &c
 		}
 	}
-	if found == nil || found.quarantined {
+	for _, r := range s.repos {
+		owner := s.owners[r.repo.OwnerID]
+		if !owner.quarantined && strings.EqualFold(s.currentNameLocked(r.repo), fullName) {
+			consider(candidate{repo: r.repo, at: r.seenAt})
+		}
+		if strings.EqualFold(r.repo.FullName, fullName) {
+			consider(candidate{repo: r.repo, past: true, at: r.seenAt})
+		}
+		for _, f := range s.formerNames {
+			if f.id == r.repo.ID && f.name == fullName {
+				consider(candidate{repo: r.repo, past: true, at: f.leftAt})
+			}
+		}
+	}
+	if found == nil || s.owners[found.repo.OwnerID].quarantined || s.currentNameLocked(found.repo) == "" {
 		return faucet.Repository{}, faucet.ErrUnknownRepository
 	}
-	_, held, _ := strings.Cut(found.repo.FullName, "/")
-	return faucet.Repository{ID: found.repo.ID, OwnerID: id, OwnerLogin: owner.login, FullName: owner.login + "/" + held}, nil
+	repo := found.repo
+	repo.FullName, repo.OwnerLogin = s.currentNameLocked(repo), s.owners[repo.OwnerID].login
+	if slices.ContainsFunc(s.repos, func(r fakeRepo) bool { return r.repo.ID == repo.ID && r.inDoubt }) {
+		repo.OwnerID = 0
+	}
+	return repo, nil
+}
+
+func (s *fakeStore) RepositoryIDs(_ context.Context, names []string) (map[string]int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.repoErr != nil {
+		return nil, s.repoErr
+	}
+	ids := map[string]int64{}
+	for _, name := range names {
+		if repo, err := s.repositoryByNameLocked(name); err == nil {
+			ids[name] = repo.ID
+		}
+	}
+	return ids, nil
+}
+
+func (s *fakeStore) SubscriptionRepos(_ context.Context, key faucet.SubscriptionKeyHash) (faucet.NamedRepos, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.err != nil {
+		return nil, s.err
+	}
+	return maps.Clone(s.subRepos[key].repos), nil
+}
+
+func (s *fakeStore) DeleteUnusedSubscriptionRepos(_ context.Context, before time.Time) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.err != nil {
+		return 0, s.err
+	}
+	var deleted int64
+	for key, r := range s.subRepos {
+		if r.usedAt.Before(before) {
+			deleted += int64(len(r.repos))
+			delete(s.subRepos, key)
+		}
+	}
+	return deleted, nil
+}
+
+// recordSubReposLocked records the repositories of sub that have an ID.
+func (s *fakeStore) recordSubReposLocked(sub faucet.Subscription, now time.Time) {
+	held := maps.Clone(s.subRepos[sub.KeyHash].repos)
+	if held == nil {
+		held = faucet.NamedRepos{}
+	}
+	for name, id := range sub.Repos {
+		if id > 0 {
+			held[name] = id
+		}
+	}
+	if len(held) == 0 {
+		return
+	}
+	if s.subRepos == nil {
+		s.subRepos = map[faucet.SubscriptionKeyHash]fakeSubRepos{}
+	}
+	s.subRepos[sub.KeyHash] = fakeSubRepos{principal: sub.Principal, repos: held, usedAt: now}
+}
+
+// forgetSubReposLocked forgets the repositories of principal's key.
+func (s *fakeStore) forgetSubReposLocked(principal string, key faucet.SubscriptionKeyHash) {
+	if s.subRepos[key].principal == principal {
+		delete(s.subRepos, key)
+	}
 }
 
 func (s *fakeStore) OwnerByLogin(_ context.Context, login string) (faucet.Owner, error) {
@@ -287,12 +365,6 @@ func (s *fakeStore) OwnerByID(_ context.Context, id int64) (faucet.Owner, error)
 		return faucet.Owner{ID: id, Login: o.login}, faucet.ErrQuarantinedOwner
 	}
 	return faucet.Owner{ID: id, Login: o.login}, nil
-}
-
-// holdsLocked reports whether from names repo, as it was seen or under the
-// login that its owner holds now.
-func (s *fakeStore) holdsLocked(repo faucet.Repository, from string) bool {
-	return strings.EqualFold(repo.FullName, from) || strings.EqualFold(s.currentNameLocked(repo), from)
 }
 
 // currentNameLocked is the full name of repo under the login that its owner
@@ -380,7 +452,7 @@ func matches(e faucet.Event, f faucet.EventFilter) bool {
 		return false
 	case !f.Target.CoversEvent(e):
 		return false
-	case len(f.RepoNames) > 0 && !slices.Contains(f.RepoNames, strings.ToLower(e.RepoName)):
+	case !f.Repos.Match(e.RepoID, e.RepoName):
 		return false
 	case len(f.Types) > 0 && !slices.Contains(f.Types, e.Type):
 		return false
@@ -644,6 +716,8 @@ func (s *fakeStore) upsertSubscriptionLocked(sub faucet.Subscription, now time.T
 	} else {
 		s.scanned[sub.KeyHash] = sub.Cursor
 	}
+	s.recordSubReposLocked(sub, now)
+	sub.Repos = nil
 	s.subs[sub.KeyHash] = sub
 	return sub, nil
 }
@@ -654,6 +728,7 @@ func (s *fakeStore) DeleteSubscription(_ context.Context, principal string, key 
 	if s.err != nil {
 		return false, s.err
 	}
+	s.forgetSubReposLocked(principal, key)
 	row, ok := s.subs[key]
 	if !ok || row.Principal != principal {
 		return false, nil
@@ -668,6 +743,7 @@ func (s *fakeStore) DeleteSubscriptionsOf(_ context.Context, principal string) (
 	if s.err != nil {
 		return 0, s.err
 	}
+	maps.DeleteFunc(s.subRepos, func(_ faucet.SubscriptionKeyHash, r fakeSubRepos) bool { return r.principal == principal })
 	var n int64
 	for key, row := range s.subs {
 		if row.Principal == principal {
@@ -684,6 +760,7 @@ func (s *fakeStore) DeleteLiveSubscription(_ context.Context, principal string, 
 	if s.err != nil {
 		return faucet.Subscription{}, false, s.err
 	}
+	s.forgetSubReposLocked(principal, key)
 	row, ok := s.subs[key]
 	if !ok || row.Principal != principal || !row.ExpiresAt.After(now) {
 		return faucet.Subscription{}, false, nil

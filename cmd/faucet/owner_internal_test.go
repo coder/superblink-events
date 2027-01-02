@@ -397,14 +397,14 @@ func TestAnOrgGrantNeverSnapsBackToTheAccountThatGaveItsLoginUp(t *testing.T) {
 	_, err = srv.svc.DeliverDue(ctx)
 	require.NoError(t, err)
 	require.Empty(t, hooks.runsOf("/taker"), "the renewed subscription gets no event of that account")
-	require.Contains(t, waitError(ctx, t, session, map[string]any{"repo": "old-coder/tool"}), "Superblink Events has received no webhook delivery from old-coder/tool yet")
+	require.Contains(t, waitError(ctx, t, session, map[string]any{"repo": "old-coder/tool"}), "no grant of this service names old-coder/tool",
+		"the name still finds the repository of the account that gave the login up, which the grant does not cover")
 }
 
 // GitHub sends no repository event when it renames an organization, so the
 // rows of its repositories keep the old login. The organization's next
 // delivery gives faucet the new login: an org grant and a repo grant of it
-// work, and a later rename of the repository, which GitHub writes under the
-// new login, moves the repository.
+// work, and after a later rename of the repository both its names find it.
 func TestARepositoryOfARenamedOrganizationIsGrantedAndRenamedUnderItsNewLogin(t *testing.T) {
 	t.Parallel()
 	srv := newLoginServer(t, func(c *loginConfig) { c.accounts = map[int64]string{7: "coder"} })
@@ -429,5 +429,5 @@ func TestARepositoryOfARenamedOrganizationIsGrantedAndRenamedUnderItsNewLogin(t 
 	require.NoError(t, err)
 	srv.postAnswered(t, "repository", "renamed-1", renamed, http.StatusAccepted)
 	waitFor(ctx, t, repo, map[string]any{"repo": "coder/tap"})
-	require.Contains(t, waitError(ctx, t, repo, map[string]any{"repo": "coder/faucet"}), "Superblink Events has received no webhook delivery from coder/faucet yet")
+	waitFor(ctx, t, repo, map[string]any{"repo": "coder/faucet"})
 }

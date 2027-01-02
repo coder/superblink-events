@@ -462,6 +462,10 @@ func (r *deliveryRun) ranOutOfTime(ctx context.Context, logger slog.Logger) {
 // short. It moves target on, and reports whether the read is done.
 func (r *deliveryRun) enqueueWindow(ctx, readCtx context.Context, now time.Time, target *ScanTarget, args storedArguments) (bool, error) {
 	s := r.svc
+	repos := make(NamedRepos, len(args.Repos))
+	for _, name := range args.repoNames() {
+		repos[name] = target.Repos[name]
+	}
 	var membership MembershipFilter
 	if args.Membership != nil {
 		membership = *args.Membership
@@ -474,7 +478,7 @@ func (r *deliveryRun) enqueueWindow(ctx, readCtx context.Context, now time.Time,
 			PR:         args.PR,
 			Membership: membership,
 			Fields:     args.fieldFilters(func(string) []string { return target.EventTypes }),
-			RepoNames:  args.repoNames(),
+			Repos:      repos,
 		},
 		After:   target.ScannedThrough,
 		Limit:   MaxPendingDeliveries - target.Pending,

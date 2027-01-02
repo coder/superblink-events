@@ -7,8 +7,9 @@ package database
 
 import (
 	"context"
-	"database/sql"
 	"time"
+
+	"github.com/lib/pq"
 )
 
 const addOwner = `-- name: AddOwner :execrows
@@ -31,6 +32,55 @@ func (q *Queries) AddOwner(ctx context.Context, arg AddOwnerParams) (int64, erro
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const deleteSubscriptionRepos = `-- name: DeleteSubscriptionRepos :exec
+DELETE FROM faucet_subscription_repos WHERE key_hash = $1 AND principal = $2
+`
+
+type DeleteSubscriptionReposParams struct {
+	KeyHash   []byte
+	Principal string
+}
+
+func (q *Queries) DeleteSubscriptionRepos(ctx context.Context, arg DeleteSubscriptionReposParams) error {
+	_, err := q.db.ExecContext(ctx, deleteSubscriptionRepos, arg.KeyHash, arg.Principal)
+	return err
+}
+
+const deleteSubscriptionReposOf = `-- name: DeleteSubscriptionReposOf :exec
+DELETE FROM faucet_subscription_repos WHERE principal = $1
+`
+
+func (q *Queries) DeleteSubscriptionReposOf(ctx context.Context, principal string) error {
+	_, err := q.db.ExecContext(ctx, deleteSubscriptionReposOf, principal)
+	return err
+}
+
+const deleteUnusedSubscriptionRepos = `-- name: DeleteUnusedSubscriptionRepos :execrows
+DELETE FROM faucet_subscription_repos WHERE used_at < $1
+`
+
+func (q *Queries) DeleteUnusedSubscriptionRepos(ctx context.Context, before time.Time) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteUnusedSubscriptionRepos, before)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const doubtOwner = `-- name: DoubtOwner :exec
+UPDATE faucet_repos SET quarantined_at = COALESCE(quarantined_at, $1::timestamptz) WHERE repo_id = $2
+`
+
+type DoubtOwnerParams struct {
+	At     time.Time
+	RepoID int64
+}
+
+func (q *Queries) DoubtOwner(ctx context.Context, arg DoubtOwnerParams) error {
+	_, err := q.db.ExecContext(ctx, doubtOwner, arg.At, arg.RepoID)
+	return err
 }
 
 const getOwnerByID = `-- name: GetOwnerByID :one
@@ -70,89 +120,168 @@ func (q *Queries) GetOwnerByLogin(ctx context.Context, login string) (GetOwnerBy
 	return i, err
 }
 
-const getRepositoryByName = `-- name: GetRepositoryByName :one
-SELECT r.repo_id, r.owner_id, o.login AS owner_login, (o.login || '/' || split_part(r.full_name, '/', 2))::text AS full_name,
-       (r.quarantined_at IS NOT NULL)::boolean AS quarantined
-FROM faucet_owners o
-JOIN faucet_repos r ON r.owner_id = o.owner_id
-WHERE lower(o.login) = lower($1::text) AND o.quarantined_at IS NULL
-  AND lower(split_part(r.full_name, '/', 2)) = lower($2::text)
-ORDER BY r.seen_at DESC, r.repo_id DESC
-LIMIT 1
+const getRepositoriesByName = `-- name: GetRepositoriesByName :many
+SELECT n.name::text AS name, found.repo_id, found.owner_id, found.owner_login, found.full_name, found.owner_in_doubt
+FROM unnest($1::text[]) AS n(name)
+CROSS JOIN LATERAL (
+  SELECT c.repo_id, c.owner_id, o.login AS owner_login, (o.login || '/' || split_part(c.full_name, '/', 2))::text AS full_name,
+    o.quarantined_at, c.owner_in_doubt
+  FROM (
+    SELECT r.repo_id, r.owner_id, r.full_name, (r.quarantined_at IS NOT NULL)::boolean AS owner_in_doubt, 0 AS past, r.seen_at AS at
+    FROM faucet_owners h
+    JOIN faucet_repos r ON r.owner_id = h.owner_id
+    WHERE lower(h.login) = split_part(n.name, '/', 1) AND h.quarantined_at IS NULL
+      AND lower(split_part(r.full_name, '/', 2)) = split_part(n.name, '/', 2)
+    UNION ALL
+    SELECT r.repo_id, r.owner_id, r.full_name, r.quarantined_at IS NOT NULL, 1, r.seen_at
+    FROM faucet_repos r
+    WHERE lower(r.full_name) = n.name
+    UNION ALL
+    SELECT r.repo_id, r.owner_id, r.full_name, r.quarantined_at IS NOT NULL, 1, f.left_at
+    FROM faucet_repo_former_names f
+    JOIN faucet_repos r ON r.repo_id = f.repo_id
+    WHERE f.full_name = n.name
+  ) c
+  JOIN faucet_owners o ON o.owner_id = c.owner_id
+  ORDER BY c.past, c.at DESC, c.repo_id DESC
+  LIMIT 1
+) found
+WHERE found.quarantined_at IS NULL
 `
 
-type GetRepositoryByNameParams struct {
-	OwnerLogin string
-	Name       string
+type GetRepositoriesByNameRow struct {
+	Name         string
+	RepoID       int64
+	OwnerID      int64
+	OwnerLogin   string
+	FullName     string
+	OwnerInDoubt bool
 }
 
-type GetRepositoryByNameRow struct {
-	RepoID      int64
-	OwnerID     int64
-	OwnerLogin  string
-	FullName    string
-	Quarantined bool
+// For each name, in lower case, the repository that holds it now, and without
+// one the repository that held it last. The owner part of a name that a
+// repository holds now is the login that its owner holds now, which its row
+// lacks when GitHub renamed the owner and no delivery named the repository
+// since. Of two rows with one name, as when a repository was deleted and
+// another took its name, the one that a delivery named latest holds it. When
+// the owner of the one found is quarantined, the name finds none, and not an
+// older one.
+func (q *Queries) GetRepositoriesByName(ctx context.Context, names []string) ([]GetRepositoriesByNameRow, error) {
+	rows, err := q.db.QueryContext(ctx, getRepositoriesByName, pq.Array(names))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetRepositoriesByNameRow
+	for rows.Next() {
+		var i GetRepositoriesByNameRow
+		if err := rows.Scan(
+			&i.Name,
+			&i.RepoID,
+			&i.OwnerID,
+			&i.OwnerLogin,
+			&i.FullName,
+			&i.OwnerInDoubt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
-// The owner part of the name is the login of the account that holds it now,
-// and the name part is the one that the row was first seen or renamed under.
-// A quarantined row resolves no name, so the caller refuses it rather than
-// take an older row that held the name.
-func (q *Queries) GetRepositoryByName(ctx context.Context, arg GetRepositoryByNameParams) (GetRepositoryByNameRow, error) {
-	row := q.db.QueryRowContext(ctx, getRepositoryByName, arg.OwnerLogin, arg.Name)
-	var i GetRepositoryByNameRow
+const getRepository = `-- name: GetRepository :one
+SELECT repo_id, owner_id, owner_login, full_name, seen_at, (quarantined_at IS NOT NULL)::boolean AS owner_in_doubt
+FROM faucet_repos
+WHERE repo_id = $1
+`
+
+type GetRepositoryRow struct {
+	RepoID       int64
+	OwnerID      int64
+	OwnerLogin   string
+	FullName     string
+	SeenAt       time.Time
+	OwnerInDoubt bool
+}
+
+func (q *Queries) GetRepository(ctx context.Context, repoID int64) (GetRepositoryRow, error) {
+	row := q.db.QueryRowContext(ctx, getRepository, repoID)
+	var i GetRepositoryRow
 	err := row.Scan(
 		&i.RepoID,
 		&i.OwnerID,
 		&i.OwnerLogin,
 		&i.FullName,
-		&i.Quarantined,
+		&i.SeenAt,
+		&i.OwnerInDoubt,
 	)
 	return i, err
+}
+
+const isFormerOwner = `-- name: IsFormerOwner :one
+SELECT EXISTS (
+  SELECT 1 FROM faucet_repo_former_owners WHERE repo_id = $1 AND owner_id = $2
+)::boolean AS former
+`
+
+type IsFormerOwnerParams struct {
+	RepoID  int64
+	OwnerID int64
+}
+
+func (q *Queries) IsFormerOwner(ctx context.Context, arg IsFormerOwnerParams) (bool, error) {
+	row := q.db.QueryRowContext(ctx, isFormerOwner, arg.RepoID, arg.OwnerID)
+	var former bool
+	err := row.Scan(&former)
+	return former, err
 }
 
 const lockName = `-- name: LockName :exec
 SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))
 `
 
-// Holds a lock of the account or the repository that key names until the
-// transaction ends, so that GitHub's answers for one are written in the order
-// in which they were asked.
+// Holds a lock of the account that key names until the transaction ends, so
+// that GitHub's answers for one are written in the order in which they were
+// asked.
 func (q *Queries) LockName(ctx context.Context, key string) error {
 	_, err := q.db.ExecContext(ctx, lockName, key)
 	return err
 }
 
-const lockRepositoryHolding = `-- name: LockRepositoryHolding :one
-SELECT (lower(r.full_name) = lower($1::text) OR EXISTS (
-     SELECT 1 FROM faucet_owners o
-     WHERE o.owner_id = r.owner_id
-       AND lower(o.login || '/' || split_part(r.full_name, '/', 2)) = lower($1::text)
-   ))::boolean AS holds_from,
-   (r.quarantined_at IS NOT NULL)::boolean AS quarantined
+const lockRepository = `-- name: LockRepository :one
+SELECT r.owner_id, r.seen_at, (r.quarantined_at IS NOT NULL)::boolean AS owner_in_doubt, r.full_name, COALESCE(o.login || '/' || split_part(r.full_name, '/', 2), r.full_name)::text AS current_name
 FROM faucet_repos r
-WHERE r.repo_id = $2
+LEFT JOIN faucet_owners o ON o.owner_id = r.owner_id
+WHERE r.repo_id = $1
 FOR UPDATE OF r
 `
 
-type LockRepositoryHoldingParams struct {
-	FromFullName string
-	RepoID       int64
+type LockRepositoryRow struct {
+	OwnerID      int64
+	SeenAt       time.Time
+	OwnerInDoubt bool
+	FullName     string
+	CurrentName  string
 }
 
-type LockRepositoryHoldingRow struct {
-	HoldsFrom   bool
-	Quarantined bool
-}
-
-// holds_from says whether the row's full name is @from_full_name, as the row
-// holds it or under the login that the row's owner holds now. GitHub writes
-// the name from under the owner's login now, which the row lacks when the
-// owner was renamed after the row was first seen.
-func (q *Queries) LockRepositoryHolding(ctx context.Context, arg LockRepositoryHoldingParams) (LockRepositoryHoldingRow, error) {
-	row := q.db.QueryRowContext(ctx, lockRepositoryHolding, arg.FromFullName, arg.RepoID)
-	var i LockRepositoryHoldingRow
-	err := row.Scan(&i.HoldsFrom, &i.Quarantined)
+// current_name is the name under the login that the owner holds now.
+func (q *Queries) LockRepository(ctx context.Context, repoID int64) (LockRepositoryRow, error) {
+	row := q.db.QueryRowContext(ctx, lockRepository, repoID)
+	var i LockRepositoryRow
+	err := row.Scan(
+		&i.OwnerID,
+		&i.SeenAt,
+		&i.OwnerInDoubt,
+		&i.FullName,
+		&i.CurrentName,
+	)
 	return i, err
 }
 
@@ -172,19 +301,46 @@ func (q *Queries) QuarantineOwner(ctx context.Context, arg QuarantineOwnerParams
 	return err
 }
 
-const quarantineRepository = `-- name: QuarantineRepository :exec
-UPDATE faucet_repos
-SET quarantined_at = COALESCE(quarantined_at, $1)
-WHERE repo_id = $2
+const recordFormerNames = `-- name: RecordFormerNames :exec
+INSERT INTO faucet_repo_former_names (repo_id, full_name, left_at)
+SELECT DISTINCT $1::bigint, lower(n.name), $2::timestamptz
+FROM unnest($3::text[]) AS n(name)
+WHERE lower(n.name) <> lower($4::text)
+ON CONFLICT (repo_id, full_name) DO UPDATE SET left_at = excluded.left_at
 `
 
-type QuarantineRepositoryParams struct {
-	SeenAt sql.NullTime
+type RecordFormerNamesParams struct {
 	RepoID int64
+	LeftAt time.Time
+	Names  []string
+	Taken  string
 }
 
-func (q *Queries) QuarantineRepository(ctx context.Context, arg QuarantineRepositoryParams) error {
-	_, err := q.db.ExecContext(ctx, quarantineRepository, arg.SeenAt, arg.RepoID)
+// Records each of names, in any case, but the one that the repository takes.
+func (q *Queries) RecordFormerNames(ctx context.Context, arg RecordFormerNamesParams) error {
+	_, err := q.db.ExecContext(ctx, recordFormerNames,
+		arg.RepoID,
+		arg.LeftAt,
+		pq.Array(arg.Names),
+		arg.Taken,
+	)
+	return err
+}
+
+const recordFormerOwner = `-- name: RecordFormerOwner :exec
+INSERT INTO faucet_repo_former_owners (repo_id, owner_id, left_at)
+VALUES ($1, $2, $3)
+ON CONFLICT (repo_id, owner_id) DO UPDATE SET left_at = excluded.left_at
+`
+
+type RecordFormerOwnerParams struct {
+	RepoID  int64
+	OwnerID int64
+	LeftAt  time.Time
+}
+
+func (q *Queries) RecordFormerOwner(ctx context.Context, arg RecordFormerOwnerParams) error {
+	_, err := q.db.ExecContext(ctx, recordFormerOwner, arg.RepoID, arg.OwnerID, arg.LeftAt)
 	return err
 }
 
@@ -207,7 +363,10 @@ func (q *Queries) RecordOwner(ctx context.Context, arg RecordOwnerParams) error 
 const recordRepository = `-- name: RecordRepository :exec
 INSERT INTO faucet_repos (repo_id, owner_id, owner_login, full_name, seen_at)
 VALUES ($1, $2, $3, $4, $5)
-ON CONFLICT (repo_id) DO NOTHING
+ON CONFLICT (repo_id) DO UPDATE
+SET owner_id = excluded.owner_id, owner_login = excluded.owner_login,
+    full_name = excluded.full_name, seen_at = excluded.seen_at
+WHERE faucet_repos.seen_at <= excluded.seen_at AND excluded.seen_at > to_timestamp(0)
 `
 
 type RecordRepositoryParams struct {
@@ -218,6 +377,8 @@ type RecordRepositoryParams struct {
 	SeenAt     time.Time
 }
 
+// A delivery that came before the one that wrote the row changes nothing, and
+// neither does one that is known to be late (faucet.RepositorySeenLate).
 func (q *Queries) RecordRepository(ctx context.Context, arg RecordRepositoryParams) error {
 	_, err := q.db.ExecContext(ctx, recordRepository,
 		arg.RepoID,
@@ -229,25 +390,32 @@ func (q *Queries) RecordRepository(ctx context.Context, arg RecordRepositoryPara
 	return err
 }
 
-const recordRepositoryRename = `-- name: RecordRepositoryRename :execrows
-INSERT INTO faucet_repo_renames (body_sha256, repo_id, seen_at)
-VALUES ($1, $2, $3)
-ON CONFLICT (body_sha256) DO NOTHING
+const recordSubscriptionRepos = `-- name: RecordSubscriptionRepos :exec
+INSERT INTO faucet_subscription_repos (key_hash, name, principal, repo_id, used_at)
+SELECT $1::bytea, n.name, $2::text, i.repo_id, $3::timestamptz
+FROM unnest($4::text[]) WITH ORDINALITY AS n(name, at)
+JOIN unnest($5::bigint[]) WITH ORDINALITY AS i(repo_id, at) USING (at)
+WHERE i.repo_id > 0
+ON CONFLICT (key_hash, name) DO UPDATE SET repo_id = excluded.repo_id, used_at = excluded.used_at
 `
 
-type RecordRepositoryRenameParams struct {
-	BodySha256 []byte
-	RepoID     int64
-	SeenAt     time.Time
+type RecordSubscriptionReposParams struct {
+	KeyHash   []byte
+	Principal string
+	UsedAt    time.Time
+	Names     []string
+	RepoIds   []int64
 }
 
-// A body that the store judged before writes nothing.
-func (q *Queries) RecordRepositoryRename(ctx context.Context, arg RecordRepositoryRenameParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, recordRepositoryRename, arg.BodySha256, arg.RepoID, arg.SeenAt)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
+func (q *Queries) RecordSubscriptionRepos(ctx context.Context, arg RecordSubscriptionReposParams) error {
+	_, err := q.db.ExecContext(ctx, recordSubscriptionRepos,
+		arg.KeyHash,
+		arg.Principal,
+		arg.UsedAt,
+		pq.Array(arg.Names),
+		pq.Array(arg.RepoIds),
+	)
+	return err
 }
 
 const releaseOwnerLogin = `-- name: ReleaseOwnerLogin :exec
@@ -268,30 +436,34 @@ func (q *Queries) ReleaseOwnerLogin(ctx context.Context, arg ReleaseOwnerLoginPa
 	return err
 }
 
-const renameRepository = `-- name: RenameRepository :exec
-INSERT INTO faucet_repos (repo_id, owner_id, owner_login, full_name, seen_at)
-VALUES ($1, $2, $3, $4, $5)
-ON CONFLICT (repo_id) DO UPDATE
-SET owner_id = excluded.owner_id, owner_login = excluded.owner_login,
-    full_name = excluded.full_name, seen_at = excluded.seen_at,
-    quarantined_at = NULL
+const subscriptionRepos = `-- name: SubscriptionRepos :many
+SELECT name, repo_id FROM faucet_subscription_repos WHERE key_hash = $1
 `
 
-type RenameRepositoryParams struct {
-	RepoID     int64
-	OwnerID    int64
-	OwnerLogin string
-	FullName   string
-	SeenAt     time.Time
+type SubscriptionReposRow struct {
+	Name   string
+	RepoID int64
 }
 
-func (q *Queries) RenameRepository(ctx context.Context, arg RenameRepositoryParams) error {
-	_, err := q.db.ExecContext(ctx, renameRepository,
-		arg.RepoID,
-		arg.OwnerID,
-		arg.OwnerLogin,
-		arg.FullName,
-		arg.SeenAt,
-	)
-	return err
+func (q *Queries) SubscriptionRepos(ctx context.Context, keyHash []byte) ([]SubscriptionReposRow, error) {
+	rows, err := q.db.QueryContext(ctx, subscriptionRepos, keyHash)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SubscriptionReposRow
+	for rows.Next() {
+		var i SubscriptionReposRow
+		if err := rows.Scan(&i.Name, &i.RepoID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
