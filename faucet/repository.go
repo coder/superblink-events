@@ -116,9 +116,8 @@ var RepositorySeenLate = time.Unix(0, 0)
 // decides what an owner target and the owner part of a name mean, so it
 // changes only to the one that GitHub, asked for the ID, gives now
 // (recordOwner). A failed write is logged, and the delivery goes on: the next
-// one that names the repository writes it. A deletion is GitHub's last word on
-// the ID, so a late delivery records it too.
-func (s *Service) recordRepository(ctx context.Context, logger slog.Logger, eventName, deliveryID string, payload []byte) {
+// one that names the repository writes it.
+func (s *Service) recordRepository(ctx context.Context, logger slog.Logger, deliveryID string, payload []byte) {
 	// The lookups below can wait for seconds, in which a newer delivery can be
 	// recorded, so the time is the one at which this one arrived.
 	seenAt := s.clock.Now()
@@ -148,11 +147,36 @@ func (s *Service) recordRepository(ctx context.Context, logger slog.Logger, even
 	case err != nil:
 		logger.Warn(ctx, "could not record the repository", slog.Error(err))
 	}
-	if eventName == "repository" && actionOf(payload) == "deleted" {
-		if err := s.store.RecordRepositoryDeleted(ctx, repo.ID, s.clock.Now()); err != nil {
-			logger.Warn(ctx, "could not record that the repository was deleted", slog.F("repo_id", repo.ID), slog.Error(err))
+}
+
+// deletionMembers are the members of the body of GitHub's repository event for
+// a deletion.
+var deletionMembers = []string{"action", "repository", "organization", "enterprise", "installation", "sender"}
+
+// recordDeletion records that GitHub deleted the repository that a delivery
+// of its repository event names. A deleted repository sends no later delivery
+// that could repair a failed write, so the caller must not answer that the
+// delivery arrived. GitHub signs the body and not the event's name, and other
+// events have an action deleted too, so the body must be one of this event.
+func (s *Service) recordDeletion(ctx context.Context, eventName string, payload []byte) error {
+	if eventName != "repository" {
+		return nil
+	}
+	var body map[string]json.RawMessage
+	var action string
+	if json.Unmarshal(payload, &body) != nil || json.Unmarshal(body["action"], &action) != nil || action != "deleted" {
+		return nil
+	}
+	for name := range body {
+		if !slices.Contains(deletionMembers, name) {
+			return nil
 		}
 	}
+	repo, ok := repositoryOf(payload)
+	if !ok {
+		return nil
+	}
+	return s.store.RecordRepositoryDeleted(ctx, repo.ID, s.clock.Now())
 }
 
 // replayed reports whether redelivery asked GitHub to send the delivery of
@@ -278,17 +302,6 @@ func (s *Service) recordOwner(ctx context.Context, logger slog.Logger, owner Own
 	case err != nil:
 		logger.Warn(ctx, "could not record the owner", slog.Error(err))
 	}
-}
-
-// actionOf returns the action of a delivery's payload, and "" without one.
-func actionOf(payload []byte) string {
-	var body struct {
-		Action string `json:"action"`
-	}
-	if err := json.Unmarshal(payload, &body); err != nil {
-		return ""
-	}
-	return body.Action
 }
 
 // organizationOf returns the organization that a delivery's payload names,
