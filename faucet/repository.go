@@ -113,6 +113,9 @@ const RepositorySeenInterval = time.Minute
 // (recordOwner). A failed write is logged, and the delivery goes on: the next
 // one that names the repository writes it.
 func (s *Service) recordRepository(ctx context.Context, logger slog.Logger, deliveryID string, payload []byte) {
+	// The lookups below can wait for seconds, in which a newer delivery can be
+	// recorded, so the time is the one at which this one arrived.
+	seenAt := s.clock.Now()
 	repo, hasRepo := repositoryOf(payload)
 	var owners []Owner
 	if org, ok := organizationOf(payload); ok {
@@ -129,7 +132,6 @@ func (s *Service) recordRepository(ctx context.Context, logger slog.Logger, deli
 	if !hasRepo {
 		return
 	}
-	seenAt := s.clock.Now()
 	if s.replayed(ctx, logger, deliveryID) {
 		seenAt = time.Unix(0, 0)
 	}
