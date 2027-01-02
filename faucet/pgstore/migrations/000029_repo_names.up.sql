@@ -11,15 +11,6 @@ CREATE TABLE faucet_repo_former_names (
 
 CREATE INDEX faucet_repo_former_names_name ON faucet_repo_former_names (full_name, left_at DESC);
 
--- Until now only a Repositories delivery changed a stored name, so a row can
--- hold a name that later deliveries did not use. The log has those names.
-INSERT INTO faucet_repo_former_names (repo_id, full_name, left_at)
-SELECT e.repo_id, lower(e.repo_name), max(e.received_at)
-FROM faucet_events e
-JOIN faucet_repos r ON r.repo_id = e.repo_id
-WHERE e.repo_name LIKE '_%/_%' AND lower(e.repo_name) <> lower(r.full_name)
-GROUP BY e.repo_id, lower(e.repo_name);
-
 -- The accounts that owned a repository before the one that faucet_repos holds.
 -- An org grant covers a repository by its owner. A delivery that names one of
 -- these is from before a transfer, or the repository came back, and nothing
@@ -32,15 +23,40 @@ CREATE TABLE faucet_repo_former_owners (
   PRIMARY KEY (repo_id, owner_id)
 );
 
--- The owner of the newest event is left out, because a row can lag a transfer
--- that its next delivery gives it.
+-- Both tables start with what the log holds. Until now only a Repositories
+-- delivery changed a stored name, so a row can hold a name that later
+-- deliveries did not use, and the log has those names. The owner of the newest
+-- event is no former owner, because a row can lag a transfer that its next
+-- delivery gives it.
+--
+-- The server applies this while it starts, and a platform can stop a server
+-- that takes long to listen. So the log is read once, into one row for each
+-- owner and name of a repository, and never once for each event.
+WITH seen AS MATERIALIZED (
+  SELECT repo_id, owner_id, lower(repo_name) AS full_name, max(id) AS last_id, max(received_at) AS last_at
+  FROM faucet_events
+  WHERE repo_id > 0
+  GROUP BY repo_id, owner_id, lower(repo_name)
+), newest AS (
+  SELECT DISTINCT ON (repo_id) repo_id, owner_id
+  FROM seen
+  WHERE owner_id > 0
+  ORDER BY repo_id, last_id DESC
+), names AS (
+  INSERT INTO faucet_repo_former_names (repo_id, full_name, left_at)
+  SELECT s.repo_id, s.full_name, max(s.last_at)
+  FROM seen s
+  JOIN faucet_repos r ON r.repo_id = s.repo_id
+  WHERE s.full_name LIKE '_%/_%' AND s.full_name <> lower(r.full_name)
+  GROUP BY s.repo_id, s.full_name
+)
 INSERT INTO faucet_repo_former_owners (repo_id, owner_id, left_at)
-SELECT e.repo_id, e.owner_id, max(e.received_at)
-FROM faucet_events e
-JOIN faucet_repos r ON r.repo_id = e.repo_id
-WHERE e.owner_id > 0 AND e.owner_id <> r.owner_id
-  AND e.owner_id <> (SELECT n.owner_id FROM faucet_events n WHERE n.repo_id = e.repo_id AND n.owner_id > 0 ORDER BY n.id DESC LIMIT 1)
-GROUP BY e.repo_id, e.owner_id;
+SELECT s.repo_id, s.owner_id, max(s.last_at)
+FROM seen s
+JOIN faucet_repos r ON r.repo_id = s.repo_id
+JOIN newest n ON n.repo_id = s.repo_id
+WHERE s.owner_id > 0 AND s.owner_id <> r.owner_id AND s.owner_id <> n.owner_id
+GROUP BY s.repo_id, s.owner_id;
 
 -- The repositories that the names in a subscription's arguments meant when it
 -- was made. A renewal reads the ID here and not the name, so the subscription
