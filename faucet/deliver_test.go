@@ -711,11 +711,15 @@ func TestDeliverDueEndsEveryDeliveryItCannotSendWithAReason(t *testing.T) {
 		}},
 		// The event is outside what the subscription is granted, so it was
 		// never the subscriber's to lose.
-		"the subscription's target is another repository": {faucet.GiveUpRepoMismatch, 1, func(d *deliverHarness, _ hookEndpoint) (faucet.DeliverResult, string) {
+		"the name now means another repository": {faucet.GiveUpRepoMismatch, 1, func(d *deliverHarness, ep hookEndpoint) (faucet.DeliverResult, string) {
 			failOnce(d)
 			d.newRunEvent()
 			require.Equal(d.t, 1, d.deliverDue().Retried)
-			d.store.retarget(d.rows()[0].KeyHash.ID(), faucet.RepoTarget(deniedRepoID))
+			d.authz.mu.Lock()
+			d.authz.repos[testRepo] = deniedRepoID
+			d.authz.mu.Unlock()
+			d.advance(time.Second)
+			d.subscribeEndpoint(ep)
 			d.advance(15 * time.Second)
 			return d.deliverDue(), ""
 		}},

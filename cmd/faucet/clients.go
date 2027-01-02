@@ -44,13 +44,11 @@ and must be that endpoint when FAUCET_PUBLIC_URL is set: /<name>/mcp for one
 grant source:<name>, /webhooks/mcp for several of them, and /github/mcp for
 every other. A client with one source grant can be for /webhooks/mcp too, when
 -resource names it, so that update can add sources later.
-A grant is repo:<owner>/<name> for the repository that has the name now, under
-any later name too, org:<login> for every repository of the user or
-organization that holds the login now, under any later login too, or all for
-every repository. The client keeps each repo and org grant with the ID of its
-repository or account, which create and list show. Written with the ID, as
-org:<login>#<account ID>, a grant is taken only when the name means that ID
-now. A repository that no delivery has named yet is granted by its name alone.
+A grant is repo:<owner>/<name> for one repository, org:<login> for every
+repository of the user or organization that holds the login now, under any
+later login too, or all for every repository. org:<login>#<account ID> is
+taken only when that account holds the login now. The client keeps each org
+grant with the ID of its account, which create and list show.
 source:<name> is for the webhook source of that name, which all does not
 cover. It goes only with other source grants. The client keeps it with the ID of
 the source, so a later source of the same name needs a new grant.
@@ -63,7 +61,7 @@ rest. -grant replaces the grants, and -add-grant adds to them. On its next
 request, a token of the client takes the new grants and holds only the scopes
 that it was issued with and the client holds, so a new scope needs a new token.
 A -scope without events:subscribe deletes the client's subscriptions. An org
-or a repo grant that the client holds stays bound to its ID.
+grant that the client holds stays bound to its account.
 -no-secret makes a client with no secret, which the client credentials grant
 refuses, for workloads that log in with their own OIDC tokens. A trust rule
 lets a token that -issuer signs act as the client when it holds each -claim
@@ -191,7 +189,7 @@ func createClient(ctx context.Context, args []string, store clientStore, publicU
 	resource := flags.String("resource", "", "the MCP endpoint that the client's tokens are for, such as https://superblink-events.example.com/github/mcp; by default the public URL and the endpoint that the grants are for")
 	scopeList := flags.String("scope", strings.Join(scopeNames(faucet.AllScopes()), ","), "the scopes that the client's tokens can hold, comma separated")
 	var grants grantFlags
-	flags.Var(&grants, "grant", "what the client may read: repo:<owner>/<name>, repo:<owner>/<name>#<repository ID>, org:<login>, org:<login>#<account ID>, members:<account ID>, source:<name> or all; repeat it for more")
+	flags.Var(&grants, "grant", "what the client may read: repo:<owner>/<name>, org:<login>, org:<login>#<account ID>, members:<account ID>, source:<name> or all; repeat it for more")
 	noSecret := flags.Bool("no-secret", false, "make a client with no secret, for workloads that its trust rules let act as it")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -243,7 +241,7 @@ func createClient(ctx context.Context, args []string, store clientStore, publicU
 		}
 		next = "Keep the secret now: Superblink Events stores only its hash and cannot show it again."
 	}
-	_, err = fmt.Fprintf(stderr, "The client holds %s. An org grant names the account after its #, a repo grant the repository and a source grant the source.\nIt is for %s.\n%s\n", strings.Join(c.Grants, ", "), c.Resource, next)
+	_, err = fmt.Fprintf(stderr, "The client holds %s. An org grant names the account after its #, and a source grant the source.\nIt is for %s.\n%s\n", strings.Join(c.Grants, ", "), c.Resource, next)
 	return err
 }
 
@@ -262,12 +260,12 @@ func parseScopes(list string) ([]faucet.Scope, error) {
 // updateClient sets the scopes, the grants or both of a live client in place,
 // so the service keeps its ID, its secret and its trust rules, and its
 // subscriptions unless -scope leaves out events:subscribe. RebindGrants binds
-// the grants, so an org or a repo grant that the client holds keeps its ID.
+// the grants, so an org grant that the client holds keeps its account.
 func updateClient(ctx context.Context, args []string, store clientStore, stdout, stderr io.Writer) error {
 	flags := commandFlags("update", updateUsage+"\nRemoving any grant ends membership subscriptions and deletes their queued deliveries.\nRemoving events:subscribe deletes all subscriptions and their queued deliveries.", stderr)
 	scopeList := flags.String("scope", "", "the scopes that the client's tokens can hold, comma separated, in place of the ones it holds")
 	var grants grantFlags
-	flags.Var(&grants, "grant", "what the client may read, in place of its grants: repo:<owner>/<name>, repo:<owner>/<name>#<repository ID>, org:<login>, org:<login>#<account ID>, members:<account ID>, source:<name> or all; repeat it for more")
+	flags.Var(&grants, "grant", "what the client may read, in place of its grants: repo:<owner>/<name>, org:<login>, org:<login>#<account ID>, members:<account ID>, source:<name> or all; repeat it for more")
 	var added grantFlags
 	flags.Var(&added, "add-grant", "what the client may read beside what its grants name, written as for -grant; repeat it for more")
 	var id string

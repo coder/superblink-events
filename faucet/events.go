@@ -163,9 +163,10 @@ func parsePoll(p *eventsPollParams) (pollRequest, error) {
 		entry: entry,
 		args:  args,
 		query: PollQuery{EventFilter: EventFilter{
-			Types:   types,
-			HeadSHA: strings.ToLower(args.SHA),
-			PR:      args.PR,
+			Types:     types,
+			HeadSHA:   strings.ToLower(args.SHA),
+			PR:        args.PR,
+			RepoNames: args.repoNames(),
 		}},
 	}
 	req.page, err = parsePageRequest(p, pageLimit)
@@ -301,10 +302,6 @@ func (s *Service) pollEventsMethod(ctx context.Context, _ *mcp.ServerSession, p 
 		return nil, accessError(err)
 	}
 	req.query.Target = target
-	req.query.Repos, err = s.nameRepos(ctx, req.args.repoNames(), nil)
-	if err != nil {
-		return nil, readError(storeError(ctx, logger, err))
-	}
 	return s.answerPoll(ctx, logger, principal, req.entry.name, req.query, req.page)
 }
 

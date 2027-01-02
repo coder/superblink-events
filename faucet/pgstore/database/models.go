@@ -168,7 +168,6 @@ type FaucetRawLease struct {
 	TargetKind   string
 	OwnerID      int64
 	Repos        []string
-	RepoIds      []int64
 }
 
 type FaucetRawUnread struct {
@@ -223,18 +222,6 @@ type FaucetRepo struct {
 	FullName      string
 	SeenAt        time.Time
 	QuarantinedAt sql.NullTime
-}
-
-type FaucetRepoFormerName struct {
-	RepoID   int64
-	FullName string
-	LeftAt   time.Time
-}
-
-type FaucetRepoFormerOwner struct {
-	RepoID  int64
-	OwnerID int64
-	LeftAt  time.Time
 }
 
 type FaucetRepoRename struct {
@@ -309,14 +296,6 @@ type FaucetSubscription struct {
 	LostAfter           int64
 	GapAttempts         int32
 	SourceID            int64
-}
-
-type FaucetSubscriptionRepo struct {
-	KeyHash   []byte
-	Name      string
-	Principal string
-	RepoID    int64
-	UsedAt    time.Time
 }
 
 type FaucetUserSession struct {

@@ -547,8 +547,7 @@ WITH head AS (
 )
 SELECT
   s.key_hash, s.principal, s.event_types, s.arguments, s.target_kind, s.repo_id, s.owner_id, s.source_id, s.scanned_through,
-  (SELECT COUNT(*) FROM faucet_deliveries d WHERE d.key_hash = s.key_hash)::int AS pending,
-  COALESCE((SELECT jsonb_object_agg(b.name, b.repo_id) FROM faucet_subscription_repos b WHERE b.key_hash = s.key_hash), '{}')::jsonb AS repos
+  (SELECT COUNT(*) FROM faucet_deliveries d WHERE d.key_hash = s.key_hash)::int AS pending
 FROM faucet_subscriptions s, head
 WHERE s.expires_at > $1
   AND s.scanned_through < head.max_id
@@ -595,7 +594,6 @@ type ScanTargetsRow struct {
 	SourceID       int64
 	ScannedThrough int64
 	Pending        int32
-	Repos          json.RawMessage
 }
 
 // One EXISTS per kind of target, each on its own index, as in PollEvents.
@@ -624,7 +622,6 @@ func (q *Queries) ScanTargets(ctx context.Context, arg ScanTargetsParams) ([]Sca
 			&i.SourceID,
 			&i.ScannedThrough,
 			&i.Pending,
-			&i.Repos,
 		); err != nil {
 			return nil, err
 		}

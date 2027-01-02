@@ -244,7 +244,6 @@ func (s *Store) OpenRawLease(ctx context.Context, lease faucet.RawLease, now tim
 			return 0, xerrors.Errorf("delete unread events of ended leases: %w", err)
 		}
 	}
-	names, ids := repoLists(lease.Repos)
 	head, err := q.InsertRawLease(ctx, database.InsertRawLeaseParams{
 		ID:         lease.ID[:],
 		KeyHash:    lease.Key[:],
@@ -255,8 +254,7 @@ func (s *Store) OpenRawLease(ctx context.Context, lease faucet.RawLease, now tim
 		TargetKind: string(lease.Target.Kind()),
 		RepoID:     lease.Target.RepoID(),
 		OwnerID:    lease.Target.OwnerID(),
-		Repos:      names,
-		RepoIds:    ids,
+		Repos:      nonNil(lease.RepoNames),
 		Now:        now,
 		ExpiresAt:  lease.ExpiresAt,
 	})

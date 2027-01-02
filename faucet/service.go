@@ -59,15 +59,15 @@ type Deps struct {
 	// write is logged, and the delivery goes on.
 	RecordRepositories bool
 	// Redelivered reports whether faucet's redelivery asked GitHub to send
-	// the delivery of this ID again. Such a delivery can come after a newer
-	// one, so it adds a repository that the store lacks and changes none that
-	// it holds. RecordRepositories needs it: pgstore.Store.Redelivered, or a
-	// func that answers false when the host runs no redelivery.
+	// the delivery of this ID again. Such a rename or transfer can come after
+	// a newer one, so it changes no name that GitHub did not confirm.
+	// RecordRepositories needs it: pgstore.Store.Redelivered, or a func that
+	// answers false when the host runs no redelivery.
 	Redelivered func(ctx context.Context, deliveryID string) (bool, error)
 	// GitHubAPIURL is GitHub's REST API, such as https://api.github.com,
 	// which RecordRepositories needs. Before a delivery changes the login of
-	// an account that the store holds, faucet asks it, with no token, for the
-	// login that GitHub gives the account now.
+	// an account or the names of a repository that the store holds, faucet
+	// asks it, with no token, for the names that GitHub gives them now.
 	GitHubAPIURL string
 	// GitHubClient sends those requests. Nil uses http.DefaultClient. The
 	// requests of one delivery end 4 seconds after the first one starts.

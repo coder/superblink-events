@@ -35,7 +35,6 @@ func (s *Store) StoreAccessCheck(ctx context.Context, c oauth.AccessCheck) (err 
 		return xerrors.Errorf("validate access check: %w", err)
 	}
 	n, err := s.q.StoreAccessCheck(ctx, database.StoreAccessCheckParams{
-		DeniedID:     c.DeniedID,
 		Repo:         c.Repo,
 		RepoID:       c.RepoID,
 		CheckedAt:    c.CheckedAt,

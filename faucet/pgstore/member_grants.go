@@ -13,8 +13,7 @@ import (
 )
 
 // Callback verification can outlast a grant change. Check the target again
-// with the locked grants, as the HTTP server does: a repository by its ID, and
-// an owner by its login.
+// with the locked grants, using the same name resolution as the HTTP server.
 func (s *Store) checkMembershipGrants(ctx context.Context, q *database.Queries, sub faucet.Subscription) error {
 	needed, err := sub.MembershipRequirements()
 	if err != nil || needed == (faucet.MembershipRequirements{}) {
@@ -43,8 +42,9 @@ func (s *Store) checkMembershipGrants(ctx context.Context, q *database.Queries, 
 	var target faucet.Target
 	switch {
 	case needed.Repo != "":
-		err = access.RepoByID(ctx, principal, sub.Target.RepoID(), needed.Repo)
-		target = faucet.RepoTarget(sub.Target.RepoID())
+		var repoID int64
+		repoID, err = access.RepoID(ctx, principal, needed.Repo)
+		target = faucet.RepoTarget(repoID)
 	case needed.Owner != "":
 		var ownerID int64
 		ownerID, err = access.OwnerID(ctx, principal, needed.Owner)
@@ -62,8 +62,7 @@ func (s *Store) checkMembershipGrants(ctx context.Context, q *database.Queries, 
 	return nil
 }
 
-// A transfer of the repository or a rename of the owner can revoke the target
-// without changing any client grant.
+// A rename can revoke the target without changing any client grant.
 // Only the transaction that removes the row may report it for notice.
 func endRevokedMembership(ctx context.Context, tx *sql.Tx, q *database.Queries, sub faucet.Subscription, now time.Time) (faucet.Subscription, error) {
 	row, err := q.DeleteRevokedSubscription(ctx, database.DeleteRevokedSubscriptionParams{
@@ -75,9 +74,6 @@ func endRevokedMembership(ctx context.Context, tx *sql.Tx, q *database.Queries, 
 	}
 	if err != nil {
 		return faucet.Subscription{}, xerrors.Errorf("delete revoked subscription: %w", err)
-	}
-	if err := forgetRepos(ctx, q, sub.Principal, sub.KeyHash); err != nil {
-		return faucet.Subscription{}, err
 	}
 	if err := tx.Commit(); err != nil {
 		return faucet.Subscription{}, xerrors.Errorf("commit revocation: %w", err)

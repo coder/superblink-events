@@ -6,8 +6,7 @@ WITH head AS (
 )
 SELECT
   s.key_hash, s.principal, s.event_types, s.arguments, s.target_kind, s.repo_id, s.owner_id, s.source_id, s.scanned_through,
-  (SELECT COUNT(*) FROM faucet_deliveries d WHERE d.key_hash = s.key_hash)::int AS pending,
-  COALESCE((SELECT jsonb_object_agg(b.name, b.repo_id) FROM faucet_subscription_repos b WHERE b.key_hash = s.key_hash), '{}')::jsonb AS repos
+  (SELECT COUNT(*) FROM faucet_deliveries d WHERE d.key_hash = s.key_hash)::int AS pending
 FROM faucet_subscriptions s, head
 WHERE s.expires_at > sqlc.arg(now)
   AND s.scanned_through < head.max_id
