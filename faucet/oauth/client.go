@@ -185,11 +185,9 @@ func ValidateClientID(id string) error {
 // every repository of an account, every repository, permission to filter
 // by membership of an organization, or a webhook source. login is
 // the account's login when the grant was set, which only says what an
-// operator granted. So does repo beside a repoID, and without one, as in a
-// grant set before a delivery named the repository, the name is the grant.
+// operator granted.
 type clientGrant struct {
 	repo        string
-	repoID      int64
 	login       string
 	accountID   int64
 	memberOrgID int64
@@ -209,9 +207,6 @@ func (g clientGrant) String() string {
 		return sourceGrantPrefix + g.sourceName + accountSeparator + strconv.FormatInt(g.sourceID, 10)
 	case g.namesAnAccount():
 		return orgGrantPrefix + g.login + accountSeparator + strconv.FormatInt(g.accountID, 10)
-	}
-	if g.repoID > 0 {
-		return repoGrantPrefix + g.repo + accountSeparator + strconv.FormatInt(g.repoID, 10)
 	}
 	return repoGrantPrefix + g.repo
 }
@@ -248,17 +243,16 @@ func parseGrant(g string) (clientGrant, error) {
 			return clientGrant{}, xerrors.Errorf("grant %q names no account: BindGrants binds it to the account that holds the login", g)
 		}
 	}
-	if rest, ok := strings.CutPrefix(g, repoGrantPrefix); ok {
-		repo, id, bound := cutGrantID(rest)
-		if _, _, err := githubapi.ParseRepo(repo); err == nil && bound == (id > 0) {
-			return clientGrant{repo: repo, repoID: id}, nil
+	if repo, ok := strings.CutPrefix(g, repoGrantPrefix); ok {
+		if _, _, err := githubapi.ParseRepo(repo); err == nil {
+			return clientGrant{repo: repo}, nil
 		}
 	}
-	return clientGrant{}, xerrors.Errorf("grant %q is not repo:<owner>/<name>, repo:<owner>/<name>#<repository ID>, org:<login>#<account ID>, members:<account ID>, source:<name>#<source ID> or all", g)
+	return clientGrant{}, xerrors.Errorf("grant %q is not repo:<owner>/<name>, org:<login>#<account ID>, members:<account ID>, source:<name>#<source ID> or all", g)
 }
 
-// cutGrantID cuts the name and the ID of a repo, an org or a source grant, less
-// its prefix. bound reports whether it has the separator, and id is 0 unless what
+// cutGrantID cuts the name and the ID of an org or a source grant, less its
+// prefix. bound reports whether it has the separator, and id is 0 unless what
 // follows it is a positive number as strconv.FormatInt writes it.
 func cutGrantID(rest string) (name string, id int64, bound bool) {
 	name, digits, bound := strings.Cut(rest, accountSeparator)
@@ -293,23 +287,12 @@ func parseGrants(grants []string) []clientGrant {
 // tell which account it is. A "source:<name>" becomes
 // "source:<name>#<source ID>" in the same way, for the source that holds the
 // name now, and without one it is an error that wraps
-// faucet.ErrUnknownSource. A "repo:<owner>/<name>" becomes
-// "repo:<owner>/<name>#<repository ID>" for the repository that the name finds
-// now, and follows it. One that no delivery has named stays as written, and
-// then names whichever repository its name finds.
+// faucet.ErrUnknownSource.
 func BindGrants(ctx context.Context, names GrantNames, grants []string) ([]string, error) {
 	bound := make([]string, 0, len(grants))
 	for _, g := range grants {
 		if strings.HasPrefix(g, sourceGrantPrefix) {
 			b, err := bindSourceGrant(ctx, names, g)
-			if err != nil {
-				return nil, err
-			}
-			bound = append(bound, b)
-			continue
-		}
-		if strings.HasPrefix(g, repoGrantPrefix) {
-			b, err := bindRepoGrant(ctx, names, g)
 			if err != nil {
 				return nil, err
 			}
@@ -343,26 +326,6 @@ func BindGrants(ctx context.Context, names GrantNames, grants []string) ([]strin
 	return bound, nil
 }
 
-// bindRepoGrant is BindGrants for g, a repo grant.
-func bindRepoGrant(ctx context.Context, repos Repositories, g string) (string, error) {
-	named, err := parseGrant(g)
-	if err != nil {
-		return "", errOperatorGrant(g)
-	}
-	r, err := repos.RepositoryByName(ctx, named.repo)
-	switch {
-	case xerrors.Is(err, faucet.ErrUnknownRepository) && named.repoID == 0:
-		return g, nil
-	case xerrors.Is(err, faucet.ErrUnknownRepository):
-		return "", xerrors.Errorf("Superblink Events has received no webhook delivery from %s, so it cannot tell whether that is repository %d: %w", named.repo, named.repoID, err)
-	case err != nil:
-		return "", xerrors.Errorf("look up the repository of %s: %w", g, err)
-	case named.repoID > 0 && named.repoID != r.ID:
-		return "", xerrors.Errorf("%s names repository %d, and %s is repository %d now", g, named.repoID, named.repo, r.ID)
-	}
-	return clientGrant{repo: r.FullName, repoID: r.ID}.String(), nil
-}
-
 // bindSourceGrant is BindGrants for g, a source grant.
 func bindSourceGrant(ctx context.Context, sources Sources, g string) (string, error) {
 	name, id, hasID := cutGrantID(strings.TrimPrefix(g, sourceGrantPrefix))
@@ -381,29 +344,25 @@ func bindSourceGrant(ctx context.Context, sources Sources, g string) (string, er
 	return clientGrant{sourceName: src.Name, sourceID: src.ID}.String(), nil
 }
 
-// RebindGrants is BindGrants for an update of a client that holds held. A
-// grant with an ID that the client holds, as faucet clients list shows it,
-// stays as it is with no lookup, so it survives a rename of its repository or
-// account, a new holder of its name or the removal of its source. An
-// "org:<login>" or a "repo:<owner>/<name>" is refused when the client holds the
-// name with another ID than the one that it finds now, because the operator
-// could mean either.
+// RebindGrants is BindGrants for an update of a client that holds held. An
+// org or a source grant that the client holds, as faucet clients list shows
+// it, stays as it is with no lookup, so it survives a rename of its account, a
+// new holder of its login or the removal of its source. An "org:<login>" is refused when the client holds the
+// login with another account than the one that holds it now, because the
+// operator could mean either.
 func RebindGrants(ctx context.Context, names GrantNames, held, grants []string) ([]string, error) {
-	heldByLogin, heldByRepo := map[string][]clientGrant{}, map[string][]clientGrant{}
+	heldByLogin := map[string][]clientGrant{}
 	for _, g := range parseGrants(held) {
-		switch {
-		case g.namesAnAccount():
+		if g.namesAnAccount() {
 			heldByLogin[strings.ToLower(g.login)] = append(heldByLogin[strings.ToLower(g.login)], g)
-		case g.repoID > 0:
-			heldByRepo[strings.ToLower(g.repo)] = append(heldByRepo[strings.ToLower(g.repo)], g)
 		}
 	}
 	rebound := make([]string, 0, len(grants))
 	for _, g := range grants {
 		// An org grant that a build before bound grants stored as
 		// org:<login> names no account, so it is bound as a new one is.
-		if i := slices.IndexFunc(held, func(h string) bool { return strings.EqualFold(h, g) }); i >= 0 {
-			if h, err := parseGrant(held[i]); err == nil && (h.namesAnAccount() || h.sourceID > 0 || h.repoID > 0) {
+		if i := slices.IndexFunc(held, func(h string) bool { return strings.EqualFold(h, g) }); i >= 0 && (strings.HasPrefix(g, orgGrantPrefix) || strings.HasPrefix(g, sourceGrantPrefix)) {
+			if _, err := parseGrant(held[i]); err == nil {
 				rebound = append(rebound, held[i])
 				continue
 			}
@@ -418,9 +377,6 @@ func RebindGrants(ctx context.Context, names GrantNames, held, grants []string) 
 			return nil, err
 		}
 		if err := movesAHeldGrant(g, bound[0], heldByLogin); err != nil {
-			return nil, err
-		}
-		if err := movesAHeldRepoGrant(g, bound[0], heldByRepo); err != nil {
 			return nil, err
 		}
 		rebound = append(rebound, bound[0])
@@ -448,28 +404,6 @@ func movesAHeldGrant(g, bound string, heldByLogin map[string][]clientGrant) erro
 		keep, login, now.accountID, keep, bound)
 }
 
-// movesAHeldRepoGrant is movesAHeldGrant for g, a "repo:<owner>/<name>".
-func movesAHeldRepoGrant(g, bound string, heldByRepo map[string][]clientGrant) error {
-	repo, ok := strings.CutPrefix(g, repoGrantPrefix)
-	if !ok || strings.Contains(repo, accountSeparator) {
-		return nil
-	}
-	now, err := parseGrant(bound)
-	if err != nil {
-		return err
-	}
-	held := heldByRepo[strings.ToLower(repo)]
-	if len(held) == 0 || slices.ContainsFunc(held, func(h clientGrant) bool { return h.repoID == now.repoID }) {
-		return nil
-	}
-	keep := held[0].String()
-	if now.repoID == 0 {
-		return xerrors.Errorf("no repository holds the name %s now, and the client holds %s: write that to keep the grant", repo, keep)
-	}
-	return xerrors.Errorf("the client holds %s, and %s is repository %d now: write %s to keep that grant, or %s for the repository that holds the name now",
-		keep, repo, now.repoID, keep, bound)
-}
-
 // SourcesOfGrants returns the names of the webhook sources that grants, as
 // BindGrants returns them, name, in order, and none when they name none. A
 // client is for one endpoint, and no endpoint serves both sources and GitHub's
@@ -489,7 +423,7 @@ func SourcesOfGrants(grants []string) ([]string, error) {
 }
 
 func errOperatorGrant(g string) error {
-	return xerrors.Errorf("grant %q is not repo:<owner>/<name>, repo:<owner>/<name>#<repository ID>, org:<login>, org:<login>#<account ID>, members:<account ID>, source:<name>, source:<name>#<source ID> or all", g)
+	return xerrors.Errorf("grant %q is not repo:<owner>/<name>, org:<login>, org:<login>#<account ID>, members:<account ID>, source:<name>, source:<name>#<source ID> or all", g)
 }
 
 // newSecret returns prefix and 32 random bytes in base64url without padding.

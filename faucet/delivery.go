@@ -53,8 +53,6 @@ type ScanTarget struct {
 	Arguments  json.RawMessage
 	// Target is what the principal could read at the last subscribe.
 	Target Target
-	// Repos are the IDs that the store recorded for names in Arguments.
-	Repos NamedRepos
 	// ScannedThrough is the highest event ID the enqueue has read for it.
 	ScannedThrough int64
 	// Pending is the number of deliveries it holds that have not ended.

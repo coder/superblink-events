@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"math"
 	"slices"
 	"time"
@@ -91,7 +90,7 @@ func (s *fakeStore) ScanTargets(ctx context.Context, now time.Time, maxPending, 
 		}
 		targets = append(targets, faucet.ScanTarget{
 			KeyHash: key, Principal: sub.Principal, EventTypes: slices.Clone(sub.EventTypes), Arguments: slices.Clone(sub.Arguments), Target: sub.Target,
-			Repos: maps.Clone(s.subRepos[key].repos), ScannedThrough: s.scanned[key], Pending: pending,
+			ScannedThrough: s.scanned[key], Pending: pending,
 		})
 	}
 	slices.SortFunc(targets, func(a, b faucet.ScanTarget) int {

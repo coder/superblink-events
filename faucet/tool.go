@@ -205,10 +205,11 @@ func (in waitInput) parse() (waitRequest, error) {
 	return waitRequest{
 		query: PollQuery{
 			EventFilter: EventFilter{
-				Types:   slices.Compact(types),
-				HeadSHA: strings.ToLower(in.SHA),
-				PR:      in.PR,
-				Fields:  in.fieldFilters(func(name string) []string { return narrowedTypes(name, entries, entryTypes) }),
+				Types:     slices.Compact(types),
+				HeadSHA:   strings.ToLower(in.SHA),
+				PR:        in.PR,
+				Fields:    in.fieldFilters(func(name string) []string { return narrowedTypes(name, entries, entryTypes) }),
+				RepoNames: in.repoNames(),
 			},
 			Limit: pageLimit,
 		},
@@ -255,10 +256,6 @@ func (s *Service) waitForEvents(ctx context.Context, _ *mcp.CallToolRequest, in 
 	req.query.Target, err = s.authorizeTarget(ctx, logger, p, "wait", in.targetArguments)
 	if err != nil {
 		return nil, waitOutput{}, err
-	}
-	req.query.Repos, err = s.nameRepos(ctx, in.repoNames(), nil)
-	if err != nil {
-		return nil, waitOutput{}, storeError(ctx, logger, err)
 	}
 
 	page, truncated, err := s.wait(ctx, logger, p, req)
@@ -337,39 +334,8 @@ func (s *Service) authorizeTarget(ctx context.Context, logger slog.Logger, p Pri
 	return s.checkTarget(ctx, logger, p, op, a, s.authorizer.RepoID, ServiceGrants.OwnerID, ServiceGrants.CoversAll)
 }
 
-// authorizeSubscription is authorizeTarget for a subscribe of key, with the
-// repositories that a names. A repository that a named when key was first
-// subscribed stays the one that it was then, whatever names it and others have
-// by now. It asks the source of the answer again, as every subscribe does, so
-// a renewal checks access again.
-func (s *Service) authorizeSubscription(ctx context.Context, logger slog.Logger, p Principal, key SubscriptionKeyHash, a targetArguments) (Target, NamedRepos, error) {
-	bound, err := s.store.SubscriptionRepos(ctx, key)
-	if err != nil {
-		return Target{}, nil, denied(ctx, logger, "subscribe", xerrors.Errorf("read the repositories of the subscription: %w", err))
-	}
-	if name := strings.ToLower(a.Repo); bound[name] > 0 {
-		id := bound[name]
-		if err := s.authorizer.RepoByIDFresh(ctx, p, id, a.Repo); err != nil {
-			return Target{}, nil, denied(ctx, logger.With(slog.F("login", p.Login), slog.F("repo_id", id)), "subscribe", err)
-		}
-		return RepoTarget(id), NamedRepos{name: id}, nil
-	}
-	target, err := s.authorizeFreshTarget(ctx, logger, p, "subscribe", a)
-	switch {
-	case err != nil:
-		return Target{}, nil, err
-	case a.Repo != "":
-		return target, NamedRepos{strings.ToLower(a.Repo): target.RepoID()}, nil
-	}
-	repos, err := s.nameRepos(ctx, a.repoNames(), bound)
-	if err != nil {
-		return Target{}, nil, denied(ctx, logger, "subscribe", xerrors.Errorf("find the repositories of the subscription: %w", err))
-	}
-	return target, repos, nil
-}
-
 // authorizeFreshTarget is authorizeTarget that asks the source of the answer
-// again.
+// again, as every subscribe does, so a renewal checks access again.
 func (s *Service) authorizeFreshTarget(ctx context.Context, logger slog.Logger, p Principal, op string, a targetArguments) (Target, error) {
 	return s.checkTarget(ctx, logger, p, op, a, s.authorizer.RepoIDFresh, ServiceGrants.OwnerIDFresh, ServiceGrants.CoversAllFresh)
 }

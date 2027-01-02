@@ -33,7 +33,6 @@ var accessCheckSubtests = []struct {
 	{"StoreAccessCheckValidatesInput", storeAccessCheckValidatesInput},
 	{"ADenialTakesAwayThatCheckOnly", aDenialTakesAwayThatCheckOnly},
 	{"ADenialTakesAwayTheOlderChecksOfTheOtherNamesOfTheRepository", aDenialTakesAwayTheOlderChecksOfTheOtherNamesOfTheRepository},
-	{"ADenialByIDTakesAwayTheChecksOfTheRepositoryUnderEveryName", aDenialByIDTakesAwayTheChecksOfTheRepositoryUnderEveryName},
 	{"RecentAccessChecksAreTheMostRecentlyUsedOfTheConnection", recentAccessChecksAreTheMostRecentlyUsedOfTheConnection},
 	{"RecentAccessChecksBreakATieByTheBytesOfTheName", recentAccessChecksBreakATieByTheBytesOfTheName},
 	{"RecentAccessChecksLeaveOutTheChecksUsedBeforeTheBound", recentAccessChecksLeaveOutTheChecksUsedBeforeTheBound},
@@ -403,30 +402,6 @@ func aDenialTakesAwayTheOlderChecksOfTheOtherNamesOfTheRepository(t *testing.T, 
 	requireStale(t, s, session.ID, "org/new", now.Add(3*time.Minute))
 	storeCheck(t, s, checkOf(c, "org/new", 11, now.Add(4*time.Minute)))
 	requireFresh(t, s, session.ID, "org/new", now.Add(5*time.Minute), 11)
-}
-
-// A subscription asks GitHub for its repository by ID, under the name that it
-// was made with, of which the connection may hold no check, or one of another
-// repository that has the name by now.
-func aDenialByIDTakesAwayTheChecksOfTheRepositoryUnderEveryName(t *testing.T, s oauth.Store) {
-	now := loginNow()
-	c := connectionAt(1, now)
-	session := newSession(t, s, "req-1", c, now)
-	unrelated := checkOf(c, "org/unrelated", 12, now)
-	for _, check := range []oauth.AccessCheck{checkOf(c, "org/new", 11, now), checkOf(c, "org/newer", 11, now), unrelated} {
-		storeCheck(t, s, check)
-	}
-	denial := denialOf(c, "org/old", now.Add(time.Minute))
-	denial.DeniedID = 11
-	storeCheck(t, s, denial)
-	for _, name := range []string{"org/old", "org/new", "org/newer"} {
-		requireStale(t, s, session.ID, name, now.Add(2*time.Minute))
-	}
-	requireChecks(t, s, c.ID, []oauth.AccessCheck{unrelated})
-
-	pass := checkOf(c, "org/new", 11, now)
-	pass.DeniedID = 11
-	require.Error(t, s.StoreAccessCheck(context.Background(), pass), "a pass denies nothing")
 }
 
 func recentAccessChecksAreTheMostRecentlyUsedOfTheConnection(t *testing.T, s oauth.Store) {

@@ -134,11 +134,11 @@ func pollEventsKeepsOnlyTheRepositoryNamesAsked(t *testing.T, s faucet.Store) {
 	r := newTargetRig(t, s)
 	octoRepo, octoOther, other, unowned := seedTargetEvents(r)
 
-	requirePollIDs(t, s, faucet.PollQuery{EventFilter: faucet.EventFilter{Target: faucet.OwnerTarget(ownerOcto), Repos: unseenRepos("octo/other")}, Limit: 10}, octoOther)
-	requirePollIDs(t, s, faucet.PollQuery{EventFilter: faucet.EventFilter{Target: faucet.AllTarget(), Repos: unseenRepos("octo/repo", "else/where")}, Limit: 10}, octoRepo, other)
-	requirePollIDs(t, s, faucet.PollQuery{EventFilter: faucet.EventFilter{Target: faucet.OwnerTarget(ownerOther), Repos: unseenRepos("octo/repo")}, Limit: 10})
-	requirePollIDs(t, s, faucet.PollQuery{EventFilter: faucet.EventFilter{Target: faucet.RepoTarget(42), Repos: unseenRepos("octo/repo")}, Limit: 10}, octoRepo)
-	page := requirePollIDs(t, s, faucet.PollQuery{EventFilter: faucet.EventFilter{Target: faucet.AllTarget(), Repos: unseenRepos("nobody/here")}, Limit: 10})
+	requirePollIDs(t, s, faucet.PollQuery{EventFilter: faucet.EventFilter{Target: faucet.OwnerTarget(ownerOcto), RepoNames: []string{"octo/other"}}, Limit: 10}, octoOther)
+	requirePollIDs(t, s, faucet.PollQuery{EventFilter: faucet.EventFilter{Target: faucet.AllTarget(), RepoNames: []string{"octo/repo", "else/where"}}, Limit: 10}, octoRepo, other)
+	requirePollIDs(t, s, faucet.PollQuery{EventFilter: faucet.EventFilter{Target: faucet.OwnerTarget(ownerOther), RepoNames: []string{"octo/repo"}}, Limit: 10})
+	requirePollIDs(t, s, faucet.PollQuery{EventFilter: faucet.EventFilter{Target: faucet.RepoTarget(42), RepoNames: []string{"octo/repo"}}, Limit: 10}, octoRepo)
+	page := requirePollIDs(t, s, faucet.PollQuery{EventFilter: faucet.EventFilter{Target: faucet.AllTarget(), RepoNames: []string{"nobody/here"}}, Limit: 10})
 	require.Equal(t, faucet.Position(unowned.ID), page.Next, "a name nobody sent gets the head of the all target as its cursor")
 }
 

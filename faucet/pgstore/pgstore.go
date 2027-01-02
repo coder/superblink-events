@@ -173,7 +173,6 @@ func (s *Store) PollEvents(ctx context.Context, q faucet.PollQuery) (_ faucet.Po
 		SourceID:     f.sourceID,
 		After:        int64(q.After),
 		Through:      int64(through),
-		RepoIds:      f.repoIDs,
 		RepoNames:    f.repoNames,
 		Types:        f.types,
 		HeadSha:      f.headSHA,
@@ -225,7 +224,6 @@ func (s *Store) ScanEvents(ctx context.Context, q faucet.ScanQuery) (_ faucet.Sc
 		RepoID:       f.repoID,
 		OwnerID:      f.ownerID,
 		SourceID:     f.sourceID,
-		RepoIds:      f.repoIDs,
 		RepoNames:    f.repoNames,
 		AfterID:      q.After,
 		Types:        f.types,
@@ -261,15 +259,12 @@ func (s *Store) ScanEvents(ctx context.Context, q faucet.ScanQuery) (_ faucet.Sc
 type readFilter struct {
 	kind                      string
 	repoID, ownerID, sourceID int64
-	// repoIDs and repoNames are the repositories of the filter: those with an
-	// ID, and the names of the others.
-	repoIDs    []int64
-	repoNames  []string
-	types      []string
-	headSHA    string
-	pr         int32
-	fields     string
-	membership faucet.MembershipFilter
+	repoNames                 []string
+	types                     []string
+	headSHA                   string
+	pr                        int32
+	fields                    string
+	membership                faucet.MembershipFilter
 }
 
 func filterParams(f faucet.EventFilter) (readFilter, error) {
@@ -281,22 +276,13 @@ func filterParams(f faucet.EventFilter) (readFilter, error) {
 	if err != nil {
 		return readFilter{}, xerrors.Errorf("encode field filters: %w", err)
 	}
-	repoIDs, repoNames := []int64{}, []string{}
-	for name, id := range f.Repos {
-		if id > 0 {
-			repoIDs = append(repoIDs, id)
-		} else {
-			repoNames = append(repoNames, name)
-		}
-	}
 	return readFilter{
 		membership: f.Membership,
 		kind:       string(f.Target.Kind()),
 		repoID:     f.Target.RepoID(),
 		ownerID:    f.Target.OwnerID(),
 		sourceID:   f.Target.SourceID(),
-		repoIDs:    repoIDs,
-		repoNames:  repoNames,
+		repoNames:  nonNil(f.RepoNames),
 		// lib/pq sends a nil slice as NULL, which makes the type filter match nothing.
 		types:   nonNil(f.Types),
 		headSHA: f.HeadSHA,
@@ -462,51 +448,29 @@ func (s *Store) upsertSubscriptionChecked(ctx context.Context, sub faucet.Subscr
 	if err != nil {
 		return faucet.Subscription{}, xerrors.Errorf("upsert subscription: %w", err)
 	}
-	names, ids := repoLists(sub.Repos)
-	if err := q.RecordSubscriptionRepos(ctx, database.RecordSubscriptionReposParams{
-		KeyHash: sub.KeyHash[:], Principal: sub.Principal, Names: names, RepoIds: ids, UsedAt: now,
-	}); err != nil {
-		return faucet.Subscription{}, xerrors.Errorf("record the repositories of the subscription: %w", err)
-	}
 	if err := tx.Commit(); err != nil {
 		return faucet.Subscription{}, xerrors.Errorf("commit: %w", err)
 	}
 	return toSubscription(row)
 }
 
-// DeleteSubscription implements faucet.Store.
 func (s *Store) DeleteSubscription(ctx context.Context, principal string, key faucet.SubscriptionKeyHash) (_ bool, err error) {
 	defer func() { err = endedBy(ctx, err) }()
-	var deleted int64
-	err = s.inTx(ctx, func(q *database.Queries) error {
-		if deleted, err = q.DeleteSubscription(ctx, database.DeleteSubscriptionParams{KeyHash: key[:], Principal: principal}); err != nil {
-			return xerrors.Errorf("delete subscription: %w", err)
-		}
-		return forgetRepos(ctx, q, principal, key)
-	})
+	deleted, err := s.q.DeleteSubscription(ctx, database.DeleteSubscriptionParams{KeyHash: key[:], Principal: principal})
 	if err != nil {
-		return false, err
+		return false, xerrors.Errorf("delete subscription: %w", err)
 	}
 	return deleted > 0, nil
 }
 
-// DeleteLiveSubscription implements faucet.Store.
 func (s *Store) DeleteLiveSubscription(ctx context.Context, principal string, key faucet.SubscriptionKeyHash, now time.Time) (_ faucet.Subscription, _ bool, err error) {
 	defer func() { err = endedBy(ctx, err) }()
-	var row database.FaucetSubscription
-	found := true
-	err = s.inTx(ctx, func(q *database.Queries) error {
-		row, err = q.DeleteLiveSubscription(ctx, database.DeleteLiveSubscriptionParams{KeyHash: key[:], Principal: principal, Now: now})
-		switch {
-		case xerrors.Is(err, sql.ErrNoRows):
-			found = false
-		case err != nil:
-			return xerrors.Errorf("delete live subscription: %w", err)
-		}
-		return forgetRepos(ctx, q, principal, key)
-	})
-	if err != nil || !found {
-		return faucet.Subscription{}, false, err
+	row, err := s.q.DeleteLiveSubscription(ctx, database.DeleteLiveSubscriptionParams{KeyHash: key[:], Principal: principal, Now: now})
+	if xerrors.Is(err, sql.ErrNoRows) {
+		return faucet.Subscription{}, false, nil
+	}
+	if err != nil {
+		return faucet.Subscription{}, false, xerrors.Errorf("delete live subscription: %w", err)
 	}
 	deleted, err := toSubscription(row)
 	if err != nil {
@@ -515,31 +479,13 @@ func (s *Store) DeleteLiveSubscription(ctx context.Context, principal string, ke
 	return deleted, true, nil
 }
 
-// forgetRepos deletes the repositories that the names of principal's
-// subscription of key meant.
-func forgetRepos(ctx context.Context, q *database.Queries, principal string, key faucet.SubscriptionKeyHash) error {
-	if err := q.DeleteSubscriptionRepos(ctx, database.DeleteSubscriptionReposParams{KeyHash: key[:], Principal: principal}); err != nil {
-		return xerrors.Errorf("delete the repositories of the subscription: %w", err)
-	}
-	return nil
-}
-
 // DeleteSubscriptionsOf implements faucet.Store. A subscription's
 // deliveries go with it on the foreign key, and its gap lives on its row.
 func (s *Store) DeleteSubscriptionsOf(ctx context.Context, principal string) (_ int64, err error) {
 	defer func() { err = endedBy(ctx, err) }()
-	var deleted int64
-	err = s.inTx(ctx, func(q *database.Queries) error {
-		if deleted, err = q.DeleteSubscriptionsOf(ctx, principal); err != nil {
-			return xerrors.Errorf("delete the subscriptions of a principal: %w", err)
-		}
-		if err := q.DeleteSubscriptionReposOf(ctx, principal); err != nil {
-			return xerrors.Errorf("delete the repositories of the subscriptions of a principal: %w", err)
-		}
-		return nil
-	})
+	deleted, err := s.q.DeleteSubscriptionsOf(ctx, principal)
 	if err != nil {
-		return 0, err
+		return 0, xerrors.Errorf("delete the subscriptions of a principal: %w", err)
 	}
 	return deleted, nil
 }

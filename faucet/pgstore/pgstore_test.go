@@ -230,11 +230,11 @@ func TestTheRawEventsMigrationGoesDownAndUpAroundTheEventLog(t *testing.T) {
 	store := pgstore.New(db)
 	ctx := context.Background()
 	// The owner targets migration adds columns to the raw tables, so it goes
-	// down before them and up after them, the target lines migration reads
-	// the owner of an event, and a later one adds a column to the leases.
+	// down before them and up after them, and the target lines migration
+	// reads the owner of an event, so it goes down first and up last.
 	migrate := func(direction string) {
 		t.Helper()
-		files := []string{"000030_raw_lease_repos", "000018_target_lines", "000014_owner_targets", "000012_raw_events"}
+		files := []string{"000018_target_lines", "000014_owner_targets", "000012_raw_events"}
 		if direction == "up" {
 			slices.Reverse(files)
 		}
@@ -959,12 +959,10 @@ func TestRepositoryCallThatItsContextCutShortWrapsTheContextError(t *testing.T) 
 	repo := faucet.Repository{ID: 1, OwnerID: 7, OwnerLogin: "coder", FullName: "coder/faucet"}
 	for name, call := range map[string]func(context.Context) error{
 		"RecordRepository": func(ctx context.Context) error { return store.RecordRepository(ctx, repo, time.Now()) },
-		"RepositoryByID": func(ctx context.Context) error {
-			_, err := store.RepositoryByID(ctx, repo.ID)
-			return err
-		},
-		"RepositoryIDs": func(ctx context.Context) error {
-			_, err := store.RepositoryIDs(ctx, []string{repo.FullName})
+		"RenameRepository": func(ctx context.Context) error {
+			_, err := store.RenameRepository(ctx, faucet.RepositoryRename{Repo: repo, From: "coder/tap"}, time.Now(), faucet.Lookup[faucet.Repository]{
+				Wait: time.Second, Ask: func() (faucet.Repository, error) { return faucet.Repository{}, faucet.ErrUnknownRepository },
+			})
 			return err
 		},
 		"RepositoryByName": func(ctx context.Context) error {

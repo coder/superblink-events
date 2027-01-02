@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -22,21 +23,23 @@ import (
 )
 
 // namesAPI is GitHub's REST API as faucet asks it, with no token, for the
-// login of an account. A path that it was not given answers 404. delay holds
-// every answer back, and an answer that faucet stops waiting for is never
-// sent.
+// login of an account and the names of a public repository. A path that it
+// was not given answers 404, as GitHub does for a private repository. delay
+// holds every answer back, and an answer that faucet stops waiting for is
+// never sent.
 type namesAPI struct {
 	*httptest.Server
 	calls atomic.Int64
 
 	mu    sync.Mutex
 	users map[int64]string
+	repos map[int64]faucet.Repository
 	delay time.Duration
 }
 
 func newNamesAPI(t *testing.T) *namesAPI {
 	t.Helper()
-	g := &namesAPI{users: map[int64]string{}}
+	g := &namesAPI{users: map[int64]string{}, repos: map[int64]faucet.Repository{}}
 	g.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		g.calls.Add(1)
 		g.mu.Lock()
@@ -57,6 +60,14 @@ func newNamesAPI(t *testing.T) *namesAPI {
 				return
 			}
 		}
+		if _, err := fmt.Sscanf(r.URL.Path, "/repositories/%d", &id); err == nil {
+			if repo, ok := g.repos[id]; ok {
+				_, name, _ := strings.Cut(repo.FullName, "/")
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "name": name, "full_name": repo.FullName, "private": false,
+					"owner": map[string]any{"id": repo.OwnerID, "login": repo.OwnerLogin}})
+				return
+			}
+		}
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = w.Write([]byte(`{"message":"Not Found","status":"404"}`))
 	}))
@@ -68,6 +79,12 @@ func (g *namesAPI) user(id int64, login string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.users[id] = login
+}
+
+func (g *namesAPI) repo(repo faucet.Repository) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.repos[repo.ID] = repo
 }
 
 func (g *namesAPI) hold(delay time.Duration) {
@@ -100,6 +117,18 @@ func pushOf(id int64, name string, ownerID int64, login string) []byte {
 	body, _ := json.Marshal(map[string]any{"ref": "refs/heads/main", "repository": map[string]any{
 		"id": id, "name": name, "full_name": login + "/" + name, "owner": map[string]any{"id": ownerID, "login": login},
 	}})
+	return body
+}
+
+// renameOf is a repository event that renamed the repository id from the
+// name from.
+func renameOf(id int64, fullName string, ownerID int64, from string) []byte {
+	owner, name, _ := strings.Cut(fullName, "/")
+	body, _ := json.Marshal(map[string]any{
+		"action":     "renamed",
+		"repository": map[string]any{"id": id, "name": name, "full_name": fullName, "owner": map[string]any{"id": ownerID, "login": owner}},
+		"changes":    map[string]any{"repository": map[string]any{"name": map[string]any{"from": from}}},
+	})
 	return body
 }
 
@@ -147,21 +176,32 @@ func TestABurstOfDeliveriesAfterAnOwnerRenameLeavesTheOwnerResolving(t *testing.
 
 func mustStatus(status int, _ time.Duration) int { return status }
 
-// A repository's names come from its deliveries, so faucet asks GitHub nothing
-// about a repository, and a private one is renamed as a public one is.
-func TestARenameAsksGitHubNothing(t *testing.T) {
+// GitHub's answer can lag a rename. An answer that still gives the name
+// that the rename moved the repository from cannot be told from a kept
+// rename that GitHub undid since, so faucet binds neither name and judges
+// the body: sent again, under any delivery GUID, it asks GitHub nothing and
+// binds nothing, even while GitHub refuses to answer.
+func TestAnAnswerFromGitHubThatGivesTheOldNameBindsNeither(t *testing.T) {
 	t.Parallel()
 	github := newNamesAPI(t)
 	srv := newLoginServer(t, func(c *loginConfig) { c.githubAPI = github.URL })
+	before := faucet.Repository{ID: 5, OwnerID: 7, OwnerLogin: "coder", FullName: "coder/r"}
+	github.user(7, "coder")
+	github.repo(before)
 	require.Less(t, mustStatus(srv.timedPost(t, "push", "d-1", pushOf(5, "r", 7, "coder"))), 300)
-	require.Less(t, mustStatus(srv.timedPost(t, "push", "d-2", pushOf(5, "s", 7, "coder"))), 300)
-	for _, name := range []string{"coder/r", "coder/s"} {
-		require.EqualValues(t, 5, srv.boundTo(name), name)
+
+	rename := renameOf(5, "coder/s", 7, "r")
+	require.Less(t, mustStatus(srv.timedPost(t, "repository", "rename-1", rename)), 300)
+	require.Zero(t, srv.boundTo("coder/r"), "the old name reads nothing")
+	require.Zero(t, srv.boundTo("coder/s"))
+
+	asked := github.calls.Load()
+	for i := range 10 {
+		require.Less(t, mustStatus(srv.timedPost(t, "repository", fmt.Sprintf("replay-%d", i), rename)), 300)
 	}
-	repo, err := srv.store.RepositoryByName(context.Background(), "coder/r")
-	require.NoError(t, err)
-	require.Equal(t, "coder/s", repo.FullName)
-	require.Zero(t, github.calls.Load())
+	require.Equal(t, asked, github.calls.Load(), "a body sent again asks GitHub nothing")
+	require.Zero(t, srv.boundTo("coder/s"), "a body sent again binds nothing")
+	require.Zero(t, srv.boundTo("coder/r"))
 }
 
 // Faucet answers every delivery within GitHub's 10 seconds although GitHub
@@ -183,8 +223,12 @@ func TestDeliveriesThatAskAHangingGitHubAnswerInTime(t *testing.T) {
 	for i := range n {
 		wg.Go(func() {
 			id := int64(1000 + i)
+			event, body := "push", pushOf(id, "r", id, fmt.Sprintf("n%d", i))
+			if i%2 == 0 {
+				event, body = "repository", renameOf(id, fmt.Sprintf("o%d/s", i), id, "r")
+			}
 			var status int
-			status, times[i] = srv.timedPost(t, "push", fmt.Sprintf("load-%d", i), pushOf(id, "r", id, fmt.Sprintf("n%d", i)))
+			status, times[i] = srv.timedPost(t, event, fmt.Sprintf("load-%d", i), body)
 			require.Less(t, status, 500)
 		})
 	}

@@ -64,23 +64,6 @@ func (a *fakeAuthorizer) RepoIDFresh(ctx context.Context, p faucet.Principal, re
 	return a.RepoID(ctx, p, repo)
 }
 
-// RepoByIDFresh lets p read a repository that it can read under some name. A
-// call is recorded with the ID that it asked for.
-func (a *fakeAuthorizer) RepoByIDFresh(_ context.Context, p faucet.Principal, id int64, _ string) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.calls = append(a.calls, fmt.Sprintf("%s #%d", p.Login, id))
-	if a.err != nil {
-		return a.err
-	}
-	for _, readable := range a.repos {
-		if readable == id {
-			return nil
-		}
-	}
-	return faucet.ErrNoAccess
-}
-
 func (a *fakeAuthorizer) callCount() int {
 	a.mu.Lock()
 	defer a.mu.Unlock()
