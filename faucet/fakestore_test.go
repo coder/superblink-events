@@ -29,6 +29,8 @@ func (s *fakeStore) nowLocked() time.Time {
 type fakeRepo struct {
 	repo   faucet.Repository
 	seenAt time.Time
+	// inDoubt is set once deliveries disagree about the owner.
+	inDoubt bool
 }
 
 // fakeFormerName is a full name, in lower case, that the repository id had.
@@ -70,13 +72,14 @@ func (s *fakeStore) RecordRepository(_ context.Context, repo faucet.Repository, 
 		return nil
 	}
 	if held.repo.OwnerID != repo.OwnerID && !held.seenAt.After(seenAt) {
-		if s.formerOwners[[2]int64{repo.ID, repo.OwnerID}] {
-			return faucet.ErrFormerOwner
-		}
 		if s.formerOwners == nil {
 			s.formerOwners = map[[2]int64]bool{}
 		}
 		s.formerOwners[[2]int64{repo.ID, held.repo.OwnerID}] = true
+		if held.inDoubt || s.formerOwners[[2]int64{repo.ID, repo.OwnerID}] {
+			s.repos[i].inDoubt = true
+			return faucet.ErrOwnerInDoubt
+		}
 	}
 	for _, name := range []string{strings.ToLower(held.repo.FullName), strings.ToLower(s.currentNameLocked(held.repo))} {
 		if name == "" || name == strings.ToLower(repo.FullName) {
@@ -86,7 +89,7 @@ func (s *fakeStore) RecordRepository(_ context.Context, repo faucet.Repository, 
 		s.formerNames = append(s.formerNames, fakeFormerName{id: repo.ID, name: name, leftAt: seenAt})
 	}
 	if !held.seenAt.After(seenAt) {
-		s.repos[i] = fakeRepo{repo: repo, seenAt: seenAt}
+		s.repos[i] = fakeRepo{repo: repo, seenAt: seenAt, inDoubt: held.inDoubt}
 	}
 	return nil
 }
@@ -215,6 +218,9 @@ func (s *fakeStore) RepositoryByID(_ context.Context, id int64) (faucet.Reposito
 	}
 	for _, r := range s.repos {
 		if r.repo.ID == id {
+			if r.inDoubt {
+				r.repo.OwnerID = 0
+			}
 			return r.repo, nil
 		}
 	}
@@ -261,6 +267,9 @@ func (s *fakeStore) repositoryByNameLocked(fullName string) (faucet.Repository, 
 	}
 	repo := found.repo
 	repo.FullName, repo.OwnerLogin = s.currentNameLocked(repo), s.owners[repo.OwnerID].login
+	if slices.ContainsFunc(s.repos, func(r fakeRepo) bool { return r.repo.ID == repo.ID && r.inDoubt }) {
+		repo.OwnerID = 0
+	}
 	return repo, nil
 }
 

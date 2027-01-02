@@ -436,9 +436,11 @@ type Store interface {
 	// RecordRepository records the names that a signed delivery gave repo at
 	// seenAt, the time of record. The latest delivery counts: a repository
 	// that the store holds under another name takes repo's, and its full name
-	// until then becomes a former one. An owner that the repository had before
-	// its current one does not get it back: the call changes nothing and
-	// returns ErrFormerOwner. A store may leave seenAt up to
+	// until then becomes a former one. When repo names an owner that the
+	// repository had before its current one, the owner is in doubt from then
+	// on: this call, and each later one that names another owner than the
+	// store holds, changes no name and returns ErrOwnerInDoubt. A store may leave
+	// seenAt up to
 	// RepositorySeenInterval behind when the names are the ones that it holds.
 	// The login of repo's owner is RecordOwner's or AddOwner's to record. It
 	// calls repo.Validate.
@@ -477,7 +479,8 @@ type Store interface {
 	OwnerByID(ctx context.Context, id int64) (Owner, error)
 	// RepositoryByID returns the repository of id with the names that its
 	// latest delivery gave it, and ErrUnknownRepository when no delivery named
-	// it.
+	// it. Its OwnerID is 0 while the owner is in doubt (ErrOwnerInDoubt), so
+	// that no grant of an account covers it.
 	RepositoryByID(ctx context.Context, id int64) (Repository, error)
 	// RepositoryByName returns the repository that holds fullName now,
 	// ignoring case as GitHub does: its latest delivery gave it the name part,
@@ -486,7 +489,8 @@ type Store interface {
 	// another took its name, it is the one that a delivery named latest. When
 	// none holds the name, it is the one that held it last, so a name from
 	// before a rename still finds its repository until another takes the name.
-	// The result has the names that the repository holds now. It returns
+	// The result has the names that the repository holds now, and the OwnerID
+	// that RepositoryByID returns. It returns
 	// ErrUnknownRepository when no repository held the name, and when the
 	// owner of the one found is quarantined.
 	RepositoryByName(ctx context.Context, fullName string) (Repository, error)

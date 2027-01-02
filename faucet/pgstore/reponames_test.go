@@ -56,10 +56,27 @@ VALUES ($1, 'svc:board', $2, 'ci.run_completed', '{ci.run_completed}', $3, 'repo
 	require.Equal(t, map[string]int64{"coder/board": 1, "coder/coord": 1, "coder/held": 2}, ids, "a quarantine of the build before holds no name back")
 
 	// The row of repository 3 lags its transfer to account 8, which its next
-	// delivery gives it, and its owners before that do not get it back.
-	require.ErrorIs(t, store.RecordRepository(ctx, faucet.Repository{ID: 3, OwnerID: 6, OwnerLogin: "first", FullName: "first/gone"}, now), faucet.ErrFormerOwner)
-	require.NoError(t, store.RecordRepository(ctx, faucet.Repository{ID: 3, OwnerID: 8, OwnerLogin: "acme", FullName: "acme/gone"}, now))
-	require.ErrorIs(t, store.RecordRepository(ctx, faucet.Repository{ID: 3, OwnerID: 7, OwnerLogin: "coder", FullName: "coder/gone"}, now), faucet.ErrFormerOwner)
+	// delivery gives it. The owners from before raise a doubt, which an operator
+	// settles with the statement of docs/security.md.
+	atAcme := faucet.Repository{ID: 3, OwnerID: 8, OwnerLogin: "acme", FullName: "acme/gone"}
+	require.NoError(t, store.RecordRepository(ctx, atAcme, now))
+	got, err := store.RepositoryByID(ctx, 3)
+	require.NoError(t, err)
+	require.Equal(t, atAcme, got)
+	require.ErrorIs(t, store.RecordRepository(ctx, faucet.Repository{ID: 3, OwnerID: 6, OwnerLogin: "first", FullName: "first/gone"}, now), faucet.ErrOwnerInDoubt)
+	_, err = db.ExecContext(ctx, `UPDATE faucet_repos SET owner_id = 6, quarantined_at = NULL WHERE repo_id = 3`)
+	require.NoError(t, err)
+	back := faucet.Repository{ID: 3, OwnerID: 6, OwnerLogin: "first", FullName: "first/gone"}
+	require.NoError(t, store.RecordRepository(ctx, back, now))
+	got, err = store.RepositoryByID(ctx, 3)
+	require.NoError(t, err)
+	require.Equal(t, back, got)
+	require.ErrorIs(t, store.RecordRepository(ctx, atAcme, now), faucet.ErrOwnerInDoubt, "the other owner raises it again")
+
+	// Repository 2 was quarantined by the build before, and stays so.
+	held, err := store.RepositoryByID(ctx, 2)
+	require.NoError(t, err)
+	require.Zero(t, held.OwnerID)
 
 	require.NoError(t, store.RecordRepository(ctx, faucet.Repository{ID: 1, OwnerID: 7, OwnerLogin: "coder", FullName: "coder/Board"}, now))
 	repo, err := store.RepositoryByName(ctx, "coder/coord")

@@ -16,7 +16,7 @@ var repositorySubtests = []subtest{
 	{"RecordRepositoryTakesTheNamesOfTheLatestDelivery", recordRepositoryTakesTheNamesOfTheLatestDelivery},
 	{"AFormerNameFindsItsRepositoryUntilAnotherTakesIt", aFormerNameFindsItsRepositoryUntilAnotherTakesIt},
 	{"TheLatestDeliveryDecidesWhoHoldsAName", theLatestDeliveryDecidesWhoHoldsAName},
-	{"ADeliveryGivesNoFormerOwnerTheRepositoryBack", aDeliveryGivesNoFormerOwnerTheRepositoryBack},
+	{"DeliveriesThatDisagreeAboutTheOwnerLeaveItInDoubt", deliveriesThatDisagreeAboutTheOwnerLeaveItInDoubt},
 	{"ConcurrentDeliveriesOfARenameKeepBothNames", concurrentDeliveriesOfARenameKeepBothNames},
 	{"RepositoryByIDReturnsTheLatestNames", repositoryByIDReturnsTheLatestNames},
 	{"RepositoryIDsFindsWhatRepositoryByNameFinds", repositoryIDsFindsWhatRepositoryByNameFinds},
@@ -149,36 +149,52 @@ func theLatestDeliveryDecidesWhoHoldsAName(t *testing.T, s faucet.Store) {
 	requireRepositoryNamed(t, s, "coder/ci-old", repositoryNamed(1, "coder/ci-old"))
 }
 
-// An org grant covers a repository by its owner, so a delivery from before a
-// transfer that comes again changes neither the owner nor the names.
-func aDeliveryGivesNoFormerOwnerTheRepositoryBack(t *testing.T, s faucet.Store) {
+// An org grant covers a repository by its owner. After a transfer, a delivery
+// that names the owner from before is an old one that came again, or the
+// repository came back. Nothing tells them apart, so neither owner has it.
+func deliveriesThatDisagreeAboutTheOwnerLeaveItInDoubt(t *testing.T, s faucet.Store) {
 	ctx := context.Background()
-	kept := repositoryNamed(1, "coder/secret")
+	atCoder := repositoryNamed(1, "coder/secret")
 	atAcme := faucet.Repository{ID: 1, OwnerID: 8, OwnerLogin: "acme", FullName: "acme/secret"}
 	atBeta := faucet.Repository{ID: 1, OwnerID: 9, OwnerLogin: "beta", FullName: "beta/secret"}
-	recordDelivered(t, s, kept, repositoryTime)
+	requireInDoubt := func(id int64, fullName string) {
+		t.Helper()
+		byID, err := s.RepositoryByID(ctx, id)
+		require.NoError(t, err)
+		require.Zero(t, byID.OwnerID)
+		require.Equal(t, fullName, byID.FullName, "the names stay")
+		byName, err := s.RepositoryByName(ctx, fullName)
+		require.NoError(t, err)
+		require.Equal(t, byID, byName)
+	}
+	recordDelivered(t, s, atCoder, repositoryTime)
 	recordDelivered(t, s, atAcme, repositoryTime.Add(time.Hour))
-	require.ErrorIs(t, s.RecordRepository(ctx, kept, repositoryTime.Add(2*time.Hour)), faucet.ErrFormerOwner)
-	got, err := s.RepositoryByID(ctx, 1)
-	require.NoError(t, err)
-	require.Equal(t, atAcme, got)
+	requireRepositoryNamed(t, s, "acme/secret", atAcme)
+	require.ErrorIs(t, s.RecordRepository(ctx, atCoder, repositoryTime.Add(2*time.Hour)), faucet.ErrOwnerInDoubt)
+	requireInDoubt(1, "acme/secret")
 
-	recordDelivered(t, s, atBeta, repositoryTime.Add(3*time.Hour))
-	for _, former := range []faucet.Repository{kept, atAcme} {
-		require.ErrorIs(t, s.RecordRepository(ctx, former, repositoryTime.Add(4*time.Hour)), faucet.ErrFormerOwner)
-	}
-	for _, name := range []string{"beta/secret", "acme/secret", "coder/secret"} {
-		requireRepositoryNamed(t, s, name, atBeta)
+	// No later delivery settles it, of whichever owner.
+	recordDelivered(t, s, atAcme, repositoryTime.Add(3*time.Hour))
+	requireInDoubt(1, "acme/secret")
+	require.NoError(t, s.RecordOwner(ctx, faucet.Owner{ID: 9, Login: "beta"}))
+	for _, repo := range []faucet.Repository{atCoder, atBeta} {
+		require.ErrorIs(t, s.RecordRepository(ctx, repo, repositoryTime.Add(4*time.Hour)), faucet.ErrOwnerInDoubt)
+		requireInDoubt(1, "acme/secret")
 	}
 
-	// The owner that it has still renames it, and another repository of a
-	// former owner is its own.
-	renamed := atBeta
-	renamed.FullName = "beta/public"
-	recordDelivered(t, s, renamed, repositoryTime.Add(5*time.Hour))
-	requireRepositoryNamed(t, s, "beta/public", renamed)
-	recordDelivered(t, s, repositoryNamed(2, "coder/other"), repositoryTime.Add(5*time.Hour))
-	requireRepositoryNamed(t, s, "coder/other", repositoryNamed(2, "coder/other"))
+	// An old delivery can name an owner that the store never recorded. The next
+	// delivery of the owner that it displaced takes it away from both.
+	now := faucet.Repository{ID: 2, OwnerID: 8, OwnerLogin: "acme", FullName: "acme/tool"}
+	recordDelivered(t, s, now, repositoryTime)
+	recordDelivered(t, s, repositoryNamed(2, "coder/tool"), repositoryTime.Add(time.Hour))
+	require.ErrorIs(t, s.RecordRepository(ctx, now, repositoryTime.Add(2*time.Hour)), faucet.ErrOwnerInDoubt)
+	requireInDoubt(2, "coder/tool")
+
+	// A rename under one owner raises no doubt.
+	recordDelivered(t, s, repositoryNamed(3, "coder/a"), repositoryTime)
+	recordDelivered(t, s, repositoryNamed(3, "coder/b"), repositoryTime.Add(time.Hour))
+	recordDelivered(t, s, repositoryNamed(3, "coder/a"), repositoryTime.Add(2*time.Hour))
+	requireRepositoryNamed(t, s, "coder/a", repositoryNamed(3, "coder/a"))
 }
 
 func concurrentDeliveriesOfARenameKeepBothNames(t *testing.T, s faucet.Store) {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/coder/superblink-events/faucet"
@@ -79,23 +80,36 @@ func TestASubscriptionFollowsItsRepositoryAndNotItsName(t *testing.T) {
 	require.Contains(t, waitError(ctx, t, repo, byRepo), "the grant repo:coder/coord names a repository that has another name now")
 }
 
-// A kept delivery from before a transfer, sent again under a new GUID, gives
-// the former owner's org grant no access to the repository.
-func TestAReplayFromBeforeATransferGivesTheFormerOwnerNothing(t *testing.T) {
+// After a transfer, a delivery that names the former owner is one that someone
+// kept, or the repository came back. Neither owner's org grant covers the
+// repository then, and a subscription under one ends at its renewal. A grant of
+// the repository itself goes on.
+func TestNoOrgGrantCoversARepositoryWhoseOwnerIsInDoubt(t *testing.T) {
 	t.Parallel()
 	srv := newLoginServer(t)
-	before := deliveredRepo{id: 711, fullName: "coder/secret"}
-	after := deliveredRepo{id: 711, fullName: "acme/secret"}
-	srv.deliverRunOf(t, "before-1", before)
-	secret := srv.client(t, "org-watcher", "/github/mcp", bothScopes, "org:coder")
+	atCoder := deliveredRepo{id: 711, fullName: "coder/secret"}
+	atAcme := deliveredRepo{id: 711, fullName: "acme/secret"}
+	srv.deliverRunOf(t, "coder-1", atCoder)
+	srv.deliverRunOwnedBy(t, "acme-0", deliveredRepo{id: 712, fullName: "acme/other"}, 88, "acme")
 	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
 	defer cancel()
-	org := connectSubscriber(ctx, t, &testServer{Server: srv.Server, mcpPath: "/github/mcp"}, srv.token(t, "org-watcher", secret))
-	waitFor(ctx, t, org, map[string]any{"repo": "coder/secret"})
-
-	srv.deliverRunOwnedBy(t, "after-1", after, 88, "acme")
-	srv.deliverRunOf(t, "replay-1", before)
-	for _, name := range []string{"coder/secret", "acme/secret"} {
-		require.Contains(t, waitError(ctx, t, org, map[string]any{"repo": name}), "no grant of this service names "+name)
+	sessions := map[string]*mcp.ClientSession{}
+	for id, grant := range map[string]string{"coder-org": "org:coder", "acme-org": "org:acme", "repo-only": "repo:coder/secret"} {
+		secret := srv.client(t, id, "/github/mcp", bothScopes, grant)
+		sessions[id] = connectSubscriber(ctx, t, &testServer{Server: srv.Server, mcpPath: "/github/mcp"}, srv.token(t, id, secret))
 	}
+	secretRepo := map[string]any{"repo": "coder/secret"}
+	waitFor(ctx, t, sessions["coder-org"], secretRepo)
+
+	srv.deliverRunOwnedBy(t, "acme-1", atAcme, 88, "acme")
+	waitFor(ctx, t, sessions["acme-org"], secretRepo)
+	require.Contains(t, waitError(ctx, t, sessions["coder-org"], secretRepo), "no grant of this service names coder/secret")
+
+	srv.deliverRunOf(t, "coder-2", atCoder)
+	for _, id := range []string{"coder-org", "acme-org"} {
+		for _, name := range []string{"coder/secret", "acme/secret"} {
+			require.Contains(t, waitError(ctx, t, sessions[id], map[string]any{"repo": name}), "no grant of this service names "+name, id)
+		}
+	}
+	waitFor(ctx, t, sessions["repo-only"], secretRepo)
 }

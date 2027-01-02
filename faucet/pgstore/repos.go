@@ -27,16 +27,17 @@ func (s *Store) RecordRepository(ctx context.Context, repo faucet.Repository, se
 	case xerrors.Is(err, sql.ErrNoRows):
 	case err != nil:
 		return xerrors.Errorf("read repository: %w", err)
-	case repo == repositoryOf(held) && seenAt.Sub(held.SeenAt) < faucet.RepositorySeenInterval:
+	case repo == deliveredNames(held) && seenAt.Sub(held.SeenAt) < faucet.RepositorySeenInterval:
 		return nil
 	}
-	return s.inTx(ctx, func(q *database.Queries) error {
+	inDoubt := false
+	err = s.inTx(ctx, func(q *database.Queries) error {
 		before, err := q.LockRepository(ctx, repo.ID)
 		if err != nil && !xerrors.Is(err, sql.ErrNoRows) {
 			return xerrors.Errorf("lock repository: %w", err)
 		}
 		if err == nil {
-			if err := leaveOwner(ctx, q, before, repo, seenAt); err != nil {
+			if inDoubt, err = changeOwner(ctx, q, before, repo, seenAt); err != nil || inDoubt {
 				return err
 			}
 			if err := q.RecordFormerNames(ctx, database.RecordFormerNamesParams{
@@ -52,28 +53,38 @@ func (s *Store) RecordRepository(ctx context.Context, repo faucet.Repository, se
 		}
 		return nil
 	})
+	if err == nil && inDoubt {
+		return faucet.ErrOwnerInDoubt
+	}
+	return err
 }
 
-// leaveOwner records the owner that held loses to repo, and returns
-// faucet.ErrFormerOwner when repo names one that lost it before.
-func leaveOwner(ctx context.Context, q *database.Queries, held database.LockRepositoryRow, repo faucet.Repository, seenAt time.Time) error {
+// changeOwner records that held loses its owner to the one that repo names. It
+// reports whether that leaves the owner in doubt, which it then records: repo
+// names an owner that the repository left before, or the owner was in doubt
+// already.
+func changeOwner(ctx context.Context, q *database.Queries, held database.LockRepositoryRow, repo faucet.Repository, seenAt time.Time) (inDoubt bool, err error) {
 	if held.OwnerID == repo.OwnerID || held.SeenAt.After(seenAt) {
-		return nil
+		return false, nil
 	}
 	former, err := q.IsFormerOwner(ctx, database.IsFormerOwnerParams{RepoID: repo.ID, OwnerID: repo.OwnerID})
-	switch {
-	case err != nil:
-		return xerrors.Errorf("read the former owners of the repository: %w", err)
-	case former:
-		return faucet.ErrFormerOwner
+	if err != nil {
+		return false, xerrors.Errorf("read the former owners of the repository: %w", err)
 	}
 	if err := q.RecordFormerOwner(ctx, database.RecordFormerOwnerParams{RepoID: repo.ID, OwnerID: held.OwnerID, LeftAt: seenAt}); err != nil {
-		return xerrors.Errorf("record the former owner of the repository: %w", err)
+		return false, xerrors.Errorf("record the former owner of the repository: %w", err)
 	}
-	return nil
+	if !former && !held.OwnerInDoubt {
+		return false, nil
+	}
+	if err := q.DoubtOwner(ctx, database.DoubtOwnerParams{RepoID: repo.ID, At: seenAt}); err != nil {
+		return false, xerrors.Errorf("record that the owner of the repository is in doubt: %w", err)
+	}
+	return true, nil
 }
 
-func repositoryOf(row database.GetRepositoryRow) faucet.Repository {
+// deliveredNames returns what a delivery gave the repository of row.
+func deliveredNames(row database.GetRepositoryRow) faucet.Repository {
 	return faucet.Repository{ID: row.RepoID, OwnerID: row.OwnerID, OwnerLogin: row.OwnerLogin, FullName: row.FullName}
 }
 
@@ -197,7 +208,11 @@ func (s *Store) RepositoryByID(ctx context.Context, id int64) (_ faucet.Reposito
 	case err != nil:
 		return faucet.Repository{}, xerrors.Errorf("read repository: %w", err)
 	}
-	return repositoryOf(row), nil
+	repo := deliveredNames(row)
+	if row.OwnerInDoubt {
+		repo.OwnerID = 0
+	}
+	return repo, nil
 }
 
 // RepositoryByName implements faucet.Store.
@@ -210,7 +225,11 @@ func (s *Store) RepositoryByName(ctx context.Context, fullName string) (_ faucet
 	case len(rows) == 0:
 		return faucet.Repository{}, faucet.ErrUnknownRepository
 	}
-	return faucet.Repository{ID: rows[0].RepoID, OwnerID: rows[0].OwnerID, OwnerLogin: rows[0].OwnerLogin, FullName: rows[0].FullName}, nil
+	repo := faucet.Repository{ID: rows[0].RepoID, OwnerID: rows[0].OwnerID, OwnerLogin: rows[0].OwnerLogin, FullName: rows[0].FullName}
+	if rows[0].OwnerInDoubt {
+		repo.OwnerID = 0
+	}
+	return repo, nil
 }
 
 // RepositoryIDs implements faucet.Store.

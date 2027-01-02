@@ -21,9 +21,10 @@ WHERE e.repo_name LIKE '_%/_%' AND lower(e.repo_name) <> lower(r.full_name)
 GROUP BY e.repo_id, lower(e.repo_name);
 
 -- The accounts that owned a repository before the one that faucet_repos holds.
--- An org grant covers a repository by its owner, so a delivery that names one
--- of these, which is one from before a transfer that came again, changes
--- nothing.
+-- An org grant covers a repository by its owner. A delivery that names one of
+-- these is from before a transfer, or the repository came back, and nothing
+-- tells the two apart, so it sets faucet_repos.quarantined_at: no org grant
+-- covers the repository until an operator settles its owner.
 CREATE TABLE faucet_repo_former_owners (
   repo_id bigint NOT NULL CHECK (repo_id > 0),
   owner_id bigint NOT NULL CHECK (owner_id > 0),
@@ -63,5 +64,6 @@ SELECT key_hash, lower(arguments ->> 'repo'), principal, repo_id, updated_at
 FROM faucet_subscriptions
 WHERE target_kind = 'repo' AND arguments ->> 'repo' <> '';
 
--- faucet_repos.quarantined_at and faucet_repo_renames have no reader from here
--- on. They stay until no instance of an earlier build can run.
+-- faucet_repo_renames has no reader from here on. It stays until no instance of
+-- an earlier build can run. A row that an earlier build quarantined stays so,
+-- and its names find it again.

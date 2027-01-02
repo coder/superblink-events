@@ -69,6 +69,20 @@ func (q *Queries) DeleteUnusedSubscriptionRepos(ctx context.Context, before time
 	return result.RowsAffected()
 }
 
+const doubtOwner = `-- name: DoubtOwner :exec
+UPDATE faucet_repos SET quarantined_at = COALESCE(quarantined_at, $1::timestamptz) WHERE repo_id = $2
+`
+
+type DoubtOwnerParams struct {
+	At     time.Time
+	RepoID int64
+}
+
+func (q *Queries) DoubtOwner(ctx context.Context, arg DoubtOwnerParams) error {
+	_, err := q.db.ExecContext(ctx, doubtOwner, arg.At, arg.RepoID)
+	return err
+}
+
 const getOwnerByID = `-- name: GetOwnerByID :one
 SELECT owner_id, login, (quarantined_at IS NOT NULL)::boolean AS quarantined
 FROM faucet_owners
@@ -107,23 +121,23 @@ func (q *Queries) GetOwnerByLogin(ctx context.Context, login string) (GetOwnerBy
 }
 
 const getRepositoriesByName = `-- name: GetRepositoriesByName :many
-SELECT n.name::text AS name, found.repo_id, found.owner_id, found.owner_login, found.full_name
+SELECT n.name::text AS name, found.repo_id, found.owner_id, found.owner_login, found.full_name, found.owner_in_doubt
 FROM unnest($1::text[]) AS n(name)
 CROSS JOIN LATERAL (
   SELECT c.repo_id, c.owner_id, o.login AS owner_login, (o.login || '/' || split_part(c.full_name, '/', 2))::text AS full_name,
-    o.quarantined_at
+    o.quarantined_at, c.owner_in_doubt
   FROM (
-    SELECT r.repo_id, r.owner_id, r.full_name, 0 AS past, r.seen_at AS at
+    SELECT r.repo_id, r.owner_id, r.full_name, (r.quarantined_at IS NOT NULL)::boolean AS owner_in_doubt, 0 AS past, r.seen_at AS at
     FROM faucet_owners h
     JOIN faucet_repos r ON r.owner_id = h.owner_id
     WHERE lower(h.login) = split_part(n.name, '/', 1) AND h.quarantined_at IS NULL
       AND lower(split_part(r.full_name, '/', 2)) = split_part(n.name, '/', 2)
     UNION ALL
-    SELECT r.repo_id, r.owner_id, r.full_name, 1, r.seen_at
+    SELECT r.repo_id, r.owner_id, r.full_name, r.quarantined_at IS NOT NULL, 1, r.seen_at
     FROM faucet_repos r
     WHERE lower(r.full_name) = n.name
     UNION ALL
-    SELECT r.repo_id, r.owner_id, r.full_name, 1, f.left_at
+    SELECT r.repo_id, r.owner_id, r.full_name, r.quarantined_at IS NOT NULL, 1, f.left_at
     FROM faucet_repo_former_names f
     JOIN faucet_repos r ON r.repo_id = f.repo_id
     WHERE f.full_name = n.name
@@ -136,11 +150,12 @@ WHERE found.quarantined_at IS NULL
 `
 
 type GetRepositoriesByNameRow struct {
-	Name       string
-	RepoID     int64
-	OwnerID    int64
-	OwnerLogin string
-	FullName   string
+	Name         string
+	RepoID       int64
+	OwnerID      int64
+	OwnerLogin   string
+	FullName     string
+	OwnerInDoubt bool
 }
 
 // For each name, in lower case, the repository that holds it now, and without
@@ -166,6 +181,7 @@ func (q *Queries) GetRepositoriesByName(ctx context.Context, names []string) ([]
 			&i.OwnerID,
 			&i.OwnerLogin,
 			&i.FullName,
+			&i.OwnerInDoubt,
 		); err != nil {
 			return nil, err
 		}
@@ -181,17 +197,18 @@ func (q *Queries) GetRepositoriesByName(ctx context.Context, names []string) ([]
 }
 
 const getRepository = `-- name: GetRepository :one
-SELECT repo_id, owner_id, owner_login, full_name, seen_at
+SELECT repo_id, owner_id, owner_login, full_name, seen_at, (quarantined_at IS NOT NULL)::boolean AS owner_in_doubt
 FROM faucet_repos
 WHERE repo_id = $1
 `
 
 type GetRepositoryRow struct {
-	RepoID     int64
-	OwnerID    int64
-	OwnerLogin string
-	FullName   string
-	SeenAt     time.Time
+	RepoID       int64
+	OwnerID      int64
+	OwnerLogin   string
+	FullName     string
+	SeenAt       time.Time
+	OwnerInDoubt bool
 }
 
 func (q *Queries) GetRepository(ctx context.Context, repoID int64) (GetRepositoryRow, error) {
@@ -203,6 +220,7 @@ func (q *Queries) GetRepository(ctx context.Context, repoID int64) (GetRepositor
 		&i.OwnerLogin,
 		&i.FullName,
 		&i.SeenAt,
+		&i.OwnerInDoubt,
 	)
 	return i, err
 }
@@ -238,7 +256,7 @@ func (q *Queries) LockName(ctx context.Context, key string) error {
 }
 
 const lockRepository = `-- name: LockRepository :one
-SELECT r.owner_id, r.seen_at, r.full_name, COALESCE(o.login || '/' || split_part(r.full_name, '/', 2), r.full_name)::text AS current_name
+SELECT r.owner_id, r.seen_at, (r.quarantined_at IS NOT NULL)::boolean AS owner_in_doubt, r.full_name, COALESCE(o.login || '/' || split_part(r.full_name, '/', 2), r.full_name)::text AS current_name
 FROM faucet_repos r
 LEFT JOIN faucet_owners o ON o.owner_id = r.owner_id
 WHERE r.repo_id = $1
@@ -246,10 +264,11 @@ FOR UPDATE OF r
 `
 
 type LockRepositoryRow struct {
-	OwnerID     int64
-	SeenAt      time.Time
-	FullName    string
-	CurrentName string
+	OwnerID      int64
+	SeenAt       time.Time
+	OwnerInDoubt bool
+	FullName     string
+	CurrentName  string
 }
 
 // current_name is the name under the login that the owner holds now.
@@ -259,6 +278,7 @@ func (q *Queries) LockRepository(ctx context.Context, repoID int64) (LockReposit
 	err := row.Scan(
 		&i.OwnerID,
 		&i.SeenAt,
+		&i.OwnerInDoubt,
 		&i.FullName,
 		&i.CurrentName,
 	)
