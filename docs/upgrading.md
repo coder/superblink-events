@@ -11,7 +11,7 @@ A subscription, the `repos` of a subscription, and a `repo:` grant now follow a 
 - **The migrations** are `000029_repo_names`, `000030_raw_lease_repos` and `000031_repo_grant_ids`. The first reads `faucet_events` once, for the names that its events carried. `faucet_repo_renames` stays and has no reader.
 - **A rolling deploy:** an instance of the build before that is already running keeps working, and renews by name as before. It reads no `repo:` grant with an ID, so set no `repo:` grant until every instance runs the new build. One that starts after the migrations can't (`no migration found for version 31`).
 - **A rollback** past these migrations must also apply their down files, the newest first (see [deploy.md](deploy.md#rolling-back)). They forget which repository each subscription had and take the IDs off the `repo:` grants.
-- **A host that embeds Superblink Events:** `Deps.Redelivered`, `Service.RedeliveryWants` and `Store.RenameRepository` are gone. Give `Service.RawWants` to `redelivery.Deps.Wants`. An `Authorizer` needs `RepoByIDFresh`, `EventFilter.Repos` replaces `RepoNames`, and a `Store` of your own must pass the new `storetest` subtests.
+- **A host that embeds Superblink Events:** `Service.RedeliveryWants` and `Store.RenameRepository` are gone. Give `Service.RawWants` to `redelivery.Deps.Wants`. An `Authorizer` needs `RepoByIDFresh`, `EventFilter.Repos` replaces `RepoNames`, and a `Store` of your own must pass the new `storetest` subtests.
 
 ## To one MCP endpoint for all webhook sources
 

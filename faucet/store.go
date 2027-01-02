@@ -436,14 +436,14 @@ type Store interface {
 	// RecordRepository records the names that a signed delivery gave repo at
 	// seenAt, the time of record. The latest delivery counts: a repository
 	// that the store holds under another name takes repo's, and its full name
-	// until then becomes a former one. When repo names an owner that the
-	// repository had before its current one, the owner is in doubt from then
-	// on: this call, and each later one that names another owner than the
-	// store holds, changes no name and returns ErrOwnerInDoubt. A store may leave
-	// seenAt up to
-	// RepositorySeenInterval behind when the names are the ones that it holds.
-	// The login of repo's owner is RecordOwner's or AddOwner's to record. It
-	// calls repo.Validate.
+	// until then becomes a former one. A call with a seenAt before the one that
+	// the store holds for the repository changes nothing. When repo names an
+	// owner that the repository had before its current one, the owner is in
+	// doubt from then on: this call, and each later one that names another
+	// owner than the store holds, changes no name and returns ErrOwnerInDoubt.
+	// A store may leave seenAt up to RepositorySeenInterval behind when the
+	// names are the ones that it holds. The login of repo's owner is
+	// RecordOwner's or AddOwner's to record. It calls repo.Validate.
 	RecordRepository(ctx context.Context, repo Repository, seenAt time.Time) error
 	// RecordOwner records that GitHub gives the account owner.ID the login
 	// owner.Login, and lifts its quarantine. The account keeps the login of

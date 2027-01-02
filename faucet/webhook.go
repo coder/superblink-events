@@ -99,7 +99,7 @@ func (s *Service) serveWebhook(w http.ResponseWriter, r *http.Request) {
 	logger := s.logger.With(slog.F("github_event", eventName), slog.F("delivery_id", deliveryID))
 
 	if s.recordRepos {
-		s.recordRepository(r.Context(), logger, body)
+		s.recordRepository(r.Context(), logger, deliveryID, body)
 	}
 	if eventName == "ping" {
 		logger.Debug(r.Context(), "webhook ping")

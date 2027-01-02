@@ -97,7 +97,7 @@ func TestARenewalIsRefusedWhenItsRepositoryCannotBeRead(t *testing.T) {
 func TestAPollLeaseFollowsTheRepositoriesItNames(t *testing.T) {
 	t.Parallel()
 	github := newNamesStub(t)
-	h := newRawPollHarness(t, asCaller(newServicePrincipal(t), orgGrants()), func(d *faucet.Deps) { d.RecordRepositories = true }, askingGitHub(github))
+	h := newRawPollHarness(t, asCaller(newServicePrincipal(t), orgGrants()), func(d *faucet.Deps) { d.RecordRepositories, d.Redelivered = true, noRedeliveries }, askingGitHub(github))
 	push := func(delivery string, r ownedRepo) string {
 		return h.deliver("push", delivery, raw(map[string]any{"ref": "refs/heads/main", "repository": r.repository()}))
 	}

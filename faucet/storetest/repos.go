@@ -190,6 +190,12 @@ func deliveriesThatDisagreeAboutTheOwnerLeaveItInDoubt(t *testing.T, s faucet.St
 	require.ErrorIs(t, s.RecordRepository(ctx, now, repositoryTime.Add(2*time.Hour)), faucet.ErrOwnerInDoubt)
 	requireInDoubt(2, "coder/tool")
 
+	// A delivery that is known to be older than the row raises none either.
+	recordDelivered(t, s, repositoryNamed(4, "coder/late"), repositoryTime)
+	recordDelivered(t, s, faucet.Repository{ID: 4, OwnerID: 8, OwnerLogin: "acme", FullName: "acme/late"}, repositoryTime.Add(time.Hour))
+	require.NoError(t, s.RecordRepository(ctx, repositoryNamed(4, "coder/late"), time.Unix(0, 0)))
+	requireRepositoryNamed(t, s, "acme/late", faucet.Repository{ID: 4, OwnerID: 8, OwnerLogin: "acme", FullName: "acme/late"})
+
 	// A rename under one owner raises no doubt.
 	recordDelivered(t, s, repositoryNamed(3, "coder/a"), repositoryTime)
 	recordDelivered(t, s, repositoryNamed(3, "coder/b"), repositoryTime.Add(time.Hour))

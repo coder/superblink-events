@@ -27,7 +27,7 @@ func (s *Store) RecordRepository(ctx context.Context, repo faucet.Repository, se
 	case xerrors.Is(err, sql.ErrNoRows):
 	case err != nil:
 		return xerrors.Errorf("read repository: %w", err)
-	case repo == deliveredNames(held) && seenAt.Sub(held.SeenAt) < faucet.RepositorySeenInterval:
+	case held.SeenAt.After(seenAt), repo == deliveredNames(held) && seenAt.Sub(held.SeenAt) < faucet.RepositorySeenInterval:
 		return nil
 	}
 	inDoubt := false
@@ -37,6 +37,9 @@ func (s *Store) RecordRepository(ctx context.Context, repo faucet.Repository, se
 			return xerrors.Errorf("lock repository: %w", err)
 		}
 		if err == nil {
+			if before.SeenAt.After(seenAt) {
+				return nil
+			}
 			if inDoubt, err = changeOwner(ctx, q, before, repo, seenAt); err != nil || inDoubt {
 				return err
 			}
@@ -64,7 +67,7 @@ func (s *Store) RecordRepository(ctx context.Context, repo faucet.Repository, se
 // names an owner that the repository left before, or the owner was in doubt
 // already.
 func changeOwner(ctx context.Context, q *database.Queries, held database.LockRepositoryRow, repo faucet.Repository, seenAt time.Time) (inDoubt bool, err error) {
-	if held.OwnerID == repo.OwnerID || held.SeenAt.After(seenAt) {
+	if held.OwnerID == repo.OwnerID {
 		return false, nil
 	}
 	former, err := q.IsFormerOwner(ctx, database.IsFormerOwnerParams{RepoID: repo.ID, OwnerID: repo.OwnerID})

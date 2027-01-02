@@ -24,6 +24,7 @@ func newRepositoryHarness(t *testing.T, mutate ...func(*faucet.Deps)) (*fakeStor
 	deps := testDeps(store)
 	deps.Clock = clock
 	deps.RecordRepositories = true
+	deps.Redelivered = noRedeliveries
 	askingGitHub(newNamesStub(t))(&deps)
 	for _, m := range mutate {
 		m(&deps)
@@ -32,6 +33,9 @@ func newRepositoryHarness(t *testing.T, mutate ...func(*faucet.Deps)) (*fakeStor
 	require.NoError(t, err)
 	return store, clock, svc.WebhookHandler()
 }
+
+// noRedeliveries is the Redelivered of a host that runs no redelivery.
+func noRedeliveries(context.Context, string) (bool, error) { return false, nil }
 
 func serveWebhook(handler http.Handler, req *http.Request) *httptest.ResponseRecorder {
 	rec := httptest.NewRecorder()
@@ -245,6 +249,33 @@ func requireUnbound(t *testing.T, store *fakeStore, fullName string) {
 	t.Helper()
 	_, err := store.RepositoryByName(context.Background(), fullName)
 	require.ErrorIs(t, err, faucet.ErrUnknownRepository, fullName)
+}
+
+// Superblink Events' own redelivery can bring a delivery from before a rename or
+// a transfer hours later. It is known to be late, so it adds a repository that
+// is missing and changes none. So does one that the host cannot tell.
+func TestARedeliveredDeliveryOnlyAddsARepository(t *testing.T) {
+	t.Parallel()
+	store, clock, handler := newRepositoryHarness(t, func(d *faucet.Deps) {
+		d.Redelivered = func(_ context.Context, id string) (bool, error) {
+			if id == "unknown" {
+				return false, xerrors.New("the store is down")
+			}
+			return strings.HasPrefix(id, "late-"), nil
+		}
+	})
+	requireAcknowledged(t, handler, "push", "d-1", pushNaming(5, 9, "coder/new"))
+	clock.Advance(time.Hour)
+	requireAcknowledged(t, handler, "push", "late-1", pushNaming(5, 9, "coder/old"))
+	requireAcknowledged(t, handler, "push", "late-2", pushNaming(5, 10, "acme/old"))
+	requireAcknowledged(t, handler, "push", "unknown", pushNaming(5, 9, "coder/old"))
+	requireBoundTo(t, store, "coder/new", faucet.Repository{ID: 5, OwnerID: 9, OwnerLogin: "coder", FullName: "coder/new"})
+	requireUnbound(t, store, "coder/old")
+
+	requireAcknowledged(t, handler, "push", "late-3", pushNaming(6, 9, "coder/before"))
+	requireBoundTo(t, store, "coder/before", faucet.Repository{ID: 6, OwnerID: 9, OwnerLogin: "coder", FullName: "coder/before"})
+	requireAcknowledged(t, handler, "push", "d-2", pushNaming(6, 9, "coder/after"))
+	requireBoundTo(t, store, "coder/before", faucet.Repository{ID: 6, OwnerID: 9, OwnerLogin: "coder", FullName: "coder/after"})
 }
 
 // GitHub's published samples of a transfer and a rename, from

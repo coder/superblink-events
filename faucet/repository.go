@@ -105,13 +105,14 @@ const RepositorySeenInterval = time.Minute
 // name back until a newer one corrects it. That moves nothing that holds the
 // repository's ID. An org grant covers a repository by its owner, so an owner
 // that the repository left does not come back that way: the owner is in doubt
-// then, and no org grant covers the repository (ErrOwnerInDoubt). The login of
-// an account
+// then, and no org grant covers the repository (ErrOwnerInDoubt). A delivery
+// that faucet's own redelivery asked for is known to be late, so it only adds a
+// repository that the store lacks. The login of an account
 // decides what an owner target and the owner part of a name mean, so it
 // changes only to the one that GitHub, asked for the ID, gives now
 // (recordOwner). A failed write is logged, and the delivery goes on: the next
 // one that names the repository writes it.
-func (s *Service) recordRepository(ctx context.Context, logger slog.Logger, payload []byte) {
+func (s *Service) recordRepository(ctx context.Context, logger slog.Logger, deliveryID string, payload []byte) {
 	repo, hasRepo := repositoryOf(payload)
 	var owners []Owner
 	if org, ok := organizationOf(payload); ok {
@@ -128,13 +129,29 @@ func (s *Service) recordRepository(ctx context.Context, logger slog.Logger, payl
 	if !hasRepo {
 		return
 	}
-	switch err := s.store.RecordRepository(ctx, repo, s.clock.Now()); {
+	seenAt := s.clock.Now()
+	if s.replayed(ctx, logger, deliveryID) {
+		seenAt = time.Unix(0, 0)
+	}
+	switch err := s.store.RecordRepository(ctx, repo, seenAt); {
 	case xerrors.Is(err, ErrOwnerInDoubt):
 		logger.Warn(ctx, "the owner of the repository is in doubt, so no org grant covers it until an operator settles the owner",
 			slog.F("repo_id", repo.ID), slog.F("owner_id", repo.OwnerID), slog.F("full_name", repo.FullName))
 	case err != nil:
 		logger.Warn(ctx, "could not record the repository", slog.Error(err))
 	}
+}
+
+// replayed reports whether redelivery asked GitHub to send the delivery of
+// deliveryID again. When it cannot tell, it says yes, and the next delivery
+// gives the repository its names.
+func (s *Service) replayed(ctx context.Context, logger slog.Logger, deliveryID string) bool {
+	replay, err := s.redelivered(ctx, deliveryID)
+	if err != nil {
+		logger.Warn(ctx, "could not tell whether the delivery is a redelivery, so it is taken as one", slog.Error(err))
+		return true
+	}
+	return replay
 }
 
 // nameRepos returns the repositories that names, in lower case, mean: the ID

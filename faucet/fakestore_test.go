@@ -68,10 +68,10 @@ func (s *fakeStore) RecordRepository(_ context.Context, repo faucet.Repository, 
 		return nil
 	}
 	held := s.repos[i]
-	if held.repo == repo && seenAt.Sub(held.seenAt) < faucet.RepositorySeenInterval {
+	if held.seenAt.After(seenAt) || held.repo == repo && seenAt.Sub(held.seenAt) < faucet.RepositorySeenInterval {
 		return nil
 	}
-	if held.repo.OwnerID != repo.OwnerID && !held.seenAt.After(seenAt) {
+	if held.repo.OwnerID != repo.OwnerID {
 		if s.formerOwners == nil {
 			s.formerOwners = map[[2]int64]bool{}
 		}
@@ -88,9 +88,7 @@ func (s *fakeStore) RecordRepository(_ context.Context, repo faucet.Repository, 
 		s.formerNames = slices.DeleteFunc(s.formerNames, func(f fakeFormerName) bool { return f.id == repo.ID && f.name == name })
 		s.formerNames = append(s.formerNames, fakeFormerName{id: repo.ID, name: name, leftAt: seenAt})
 	}
-	if !held.seenAt.After(seenAt) {
-		s.repos[i] = fakeRepo{repo: repo, seenAt: seenAt, inDoubt: held.inDoubt}
-	}
+	s.repos[i] = fakeRepo{repo: repo, seenAt: seenAt, inDoubt: held.inDoubt}
 	return nil
 }
 

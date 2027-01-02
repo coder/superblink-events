@@ -355,7 +355,7 @@ func TestRawIngestRecordsTheRepository(t *testing.T) {
 
 	github := newNamesStub(t)
 	recording := func(d *faucet.Deps) {
-		d.RecordRepositories = true
+		d.RecordRepositories, d.Redelivered = true, noRedeliveries
 		askingGitHub(github)(d)
 	}
 	named := func(fullName string) map[string]any {
